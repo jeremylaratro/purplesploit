@@ -13,11 +13,15 @@ from .test_t2a1_adcs import _setup, _Deny
 
 class _Runner(CommandRunner):
     def __init__(self, *, wrong_cert_upn=False, wrong_mapping=False,
-                 fail_restore=False, no_original=False):
+                 fail_restore=False, no_original=False, unreadable=False,
+                 fail_write=False):
         self.wrong_cert_upn = wrong_cert_upn
         self.wrong_mapping = wrong_mapping
         self.fail_restore = fail_restore
+        self.unreadable = unreadable
+        self.fail_write = fail_write
         self.upn = None if no_original else "operator@example.test"
+        self.original_upn = self.upn
         self.calls = []
         self.auth_input = None
         self.ctx = None
@@ -27,6 +31,8 @@ class _Runner(CommandRunner):
         if argv[1] != "auth":
             assert argv[argv.index("-u") + 1] == "operator@example.test"
         if argv[:3] == ["certipy-ad", "account", "read"]:
+            if self.unreadable:
+                return RunResult(0, stdout="[*] LDAP connection closed\n")
             if self.upn is None:
                 return RunResult(0, stdout="[*] Reading attributes for 'operator':\n")
             return RunResult(0, stdout=(
@@ -35,9 +41,11 @@ class _Runner(CommandRunner):
         if argv[:3] == ["certipy-ad", "account", "update"]:
             assert self.ctx._pending_teardown is not None
             upn = argv[argv.index("-upn") + 1]
+            if self.fail_write and upn == "Administrator@example.test":
+                return RunResult(1, stdout="[-] access denied")
             if self.fail_restore and upn == "operator@example.test":
                 return RunResult(1, stdout="[-] access denied")
-            self.upn = upn
+            self.upn = upn or None
             return RunResult(0, stdout="[*] Successfully updated 'operator'\n")
         if argv[:2] == ["certipy-ad", "req"]:
             assert self.upn == "Administrator@example.test"
@@ -50,7 +58,7 @@ class _Runner(CommandRunner):
                 f"[*] Got certificate with UPN '{cert_upn}'\n"
                 "[*] Wrote certificate and private key to 'administrator.pfx'\n"))
         if argv[:2] == ["certipy-ad", "auth"]:
-            assert self.upn == "operator@example.test"
+            assert self.upn == self.original_upn
             assert "-ldap-shell" in argv
             self.auth_input = input_data
             mapped = "operator" if self.wrong_mapping else "Administrator"
@@ -64,7 +72,7 @@ def test_esc10_restores_upn_before_schannel_and_destroys_pfx(tmp_path):
     runner = _Runner()
     ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
     assert is_implemented("ADCS-ESC10") and finding.technique == "ADCS-ESC10"
-    assert ex.verified_recipe is False and ex.recovers_credentials is False
+    assert ex.verified_recipe is True and ex.recovers_credentials is False
     plan = ex.plan(ctx, finding)
     assert len(plan.steps_preview) == 6
     result = ex.run_composable(ctx, finding)
@@ -94,12 +102,29 @@ def test_esc10_never_proves_wrong_or_dirty_mapping(tmp_path, kwargs):
         assert receipt["mutation"]["dirty"] is True
 
 
-def test_esc10_missing_original_or_denied_gate_has_no_write(tmp_path):
+def test_esc10_confirmed_missing_original_is_restored_by_deletion(tmp_path):
     runner = _Runner(no_original=True)
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
+    receipt = ex.run(ctx, finding)
+    assert receipt["terminal_fact"]["ok"] is True
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert runner.upn is None
+    assert any(c[-2:] == ["-upn", ""] for c in runner.calls)
+
+
+def test_esc10_unreadable_original_or_denied_gate_has_no_write(tmp_path):
+    runner = _Runner(unreadable=True)
     ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
     receipt = ex.run(ctx, finding)
     assert not receipt["mutation"]["applied"]
     assert len(runner.calls) == 1
+
+    runner = _Runner(no_original=True, fail_write=True)
+    ex, ctx, finding, _ = _setup(tmp_path / "write-denied", "ADCS-ESC10", runner)
+    receipt = ex.run(ctx, finding)
+    assert not receipt["mutation"]["applied"]
+    assert not receipt["mutation"].get("dirty")
+    assert runner.upn is None
 
     runner = _Runner()
     ex, ctx, finding, _ = _setup(tmp_path / "deny", "ADCS-ESC10", runner,
