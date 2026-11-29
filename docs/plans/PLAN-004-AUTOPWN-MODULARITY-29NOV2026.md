@@ -74,8 +74,9 @@ password, or hash. GOAD may supply live validation evidence only.
 | Two hops | Unit proven | Real SHARE-LOOT over SMB and NFS reads a named password, stores it privately, re-scopes, then real DCSYNC runs as the gained identity. |
 | Three/four hops | Unit proven | 39 fan-out routes at depths two through four; all six orders of SHARE-LOOT, ASREP, and a third typed producer on SMB and NFS; real DCSYNC terminal. Synthetic third producer proves engine interchangeability, not that every production recipe works. Existing autopwn tests cover bounds, fences, dirty rollback halt, incomplete outcomes, and visited identities. |
 | Full registry contract | Open | Four standalone techniques cannot be causal predecessors without a typed reusable output. The seven unverified recipes stay gated. A per-technique producer/consumer and real discovery matrix is still needed before claiming every compatible production pair. |
-| Portability / live proof | Partial | Runtime-literal test rejects concrete GOAD domain, host, principal, and IP targets; neutral `lab.example` fixtures pass. Prior live GOAD evidence proves SHARE-LOOT → ADCS-ESC1 → DCSYNC with production discovery and independent score. A live four-hop path has not been proved. |
+| Portability / live proof | Live four-hop proven; full portability still needs more labs | Runtime-literal test rejects concrete GOAD domain, host, principal, and IP targets; neutral `lab.example` fixtures pass. The owned lab reached `S_DA` through SHARE-LOOT → GENERIC-ALL → ADCS-ESC1 → DCSYNC, with both mutations verified rolled back and independent scoring `proved: 3`. The shipped CLI reached the same route using `--prefer-technique GENERIC-ALL`, without a custom Python discovery callback. The initial NFS secret was staged for the test, so this does not prove natural exposure or a selector-free route. |
 
 The implementation and test gate can be merged as an incremental milestone;
-the full registry and live four-hop gates remain open. Do not describe this as
-universal technique interchangeability until those gates close.
+the full registry gate remains open. Do not describe this as universal technique
+interchangeability until every compatible production producer/consumer route is
+audited.

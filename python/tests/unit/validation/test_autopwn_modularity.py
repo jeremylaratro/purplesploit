@@ -14,7 +14,7 @@ import re
 
 import pytest
 
-from purplesploit.validation import autopwn, states
+from purplesploit.validation import autopwn, cli, states
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import IMPLEMENTED
 from purplesploit.validation.executors.base import (
@@ -251,6 +251,67 @@ def test_each_compatible_successor_can_follow_a_gained_identity(
     assert [step["technique"] for step in report["executed_path"]] == [
         *(hop.technique for hop in hops), "DCSYNC"]
     assert [step["principal"] for step in report["executed_path"]] == names
+
+
+def test_operator_can_prefer_one_viable_successor_without_bypassing_gates(
+        tmp_path, monkeypatch):
+    first = _CredentialHop("FIRST", "operator", "pivot", EXEC_SECRET, "pivot-secret")
+    b = _CredentialHop("B", "pivot", "b_user", "pivot-secret", "b-secret")
+    c = _CredentialHop("C", "pivot", "c_user", "pivot-secret", "c-secret")
+    by_name = {edge.technique: edge for edge in (first, b, c)}
+    real_get = autopwn.get_executor
+    monkeypatch.setattr(autopwn, "get_executor",
+                        lambda technique: by_name.get(technique) or real_get(technique))
+    monkeypatch.setattr(autopwn, "IMPLEMENTED", autopwn.IMPLEMENTED | by_name.keys())
+    seen = []
+
+    def discover(ctx, hosts):
+        seen.append(ctx.config.username)
+        if ctx.config.username == "operator":
+            return [Verdict(first.technique, HOST)]
+        if ctx.config.username == "pivot":
+            return [Verdict(b.technique, HOST), Verdict(c.technique, HOST)]
+        if ctx.config.username == "c_user":
+            return [Verdict("DCSYNC", DC)]
+        return []
+
+    def hook(argv):
+        if argv[0] == "impacket-secretsdump":
+            assert argv[-1].split(":", 1)[0].endswith("/c_user")
+            return RunResult(0, stdout=(
+                "krbtgt:502:aad3b435b51404eeaad3b435b51404ee:"
+                "0123456789abcdef0123456789abcdef:::"))
+        return RunResult(0)
+
+    report = autopwn.execute(
+        exec_cfg(tmp_path), scope=[f"{DC},{HOST}"],
+        runner=ExecRunner(hook), discover=discover, dangerous=True,
+        warn_fn=lambda message: None, max_hops=3,
+        prefer_techniques=[c.technique])
+    assert report["status"] == "goal_reached"
+    assert seen == ["operator", "pivot", "c_user"]
+    assert [hop["technique"] for hop in report["executed_path"]] == [
+        first.technique, c.technique, "DCSYNC"]
+    assert b.technique not in [event["technique"] for event in report["events"]
+                               if event["outcome"] == "executed_hop"]
+
+
+def test_cli_exposes_operator_preference(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_execute(cfg, **kwargs):
+        captured.update(kwargs)
+        return {"status": "empty_frontier", "goal_reached": False}
+
+    monkeypatch.setattr(autopwn, "execute", fake_execute)
+    status = cli.main([
+        "autopwn", "--domain", "lab.example", "--dc-ip", DC,
+        "--scope", f"{DC},{HOST}", "--output", str(tmp_path),
+        "--yes", "--allow-destructive", "--execute", "--dangerous",
+        "--prefer-technique", "GENERIC-ALL", "--prefer-technique", "ADCS-ESC1",
+    ])
+    assert status == 0
+    assert captured["prefer_techniques"] == ["GENERIC-ALL", "ADCS-ESC1"]
 
 
 @pytest.mark.parametrize("protocol", ["smb", "nfs"])

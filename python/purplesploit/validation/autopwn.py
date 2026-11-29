@@ -504,7 +504,8 @@ def _execute_warning(fence, goal):
 def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S_DA,
             max_hops=1000, max_time=300, kill_file=None, params=None, runner=None,
             dangerous=False, warn_fn=None, prompt_fn=None, clock=time.monotonic,
-            discover=None, bloodhound_source=None, bloodhound_rescan=False):
+            discover=None, bloodhound_source=None, bloodhound_rescan=False,
+            prefer_techniques=()):
     """Run the fenced, gated autopwn EXECUTION loop. Returns a PUBLIC-only report
     and writes a PUBLIC-only append-only audit (``autopwn.execute.v1``).
 
@@ -526,6 +527,10 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     params = params or {}
     if set(params) - IMPLEMENTED:
         raise ValueError("unknown_technique")
+    preferred = tuple(dict.fromkeys(name.upper() for name in prefer_techniques))
+    if set(preferred) - IMPLEMENTED:
+        raise ValueError("unknown_technique")
+    priority = {name: index for index, name in enumerate(preferred)}
     admission = Admission(max_hops, max_time, kill_file, clock)
     warn_fn = warn_fn or (lambda s: print(s, file=sys.stderr))
     prompt_fn = prompt_fn if prompt_fn is not None else input
@@ -711,6 +716,12 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             if ranked != verdicts:
                                 event("path_candidates_ranked")
                             verdicts = ranked
+                        # Operator preference changes only the order of already
+                        # discovered verdicts. Probe eligibility, target fencing,
+                        # rollback, and the hop budget remain mandatory.
+                        if priority:
+                            verdicts.sort(key=lambda v: priority.get(
+                                getattr(v, "technique", None), len(priority)))
                         if identity.attempted:
                             verdicts = [v for v in verdicts
                                         if _verdict_key(v) not in identity.attempted]
