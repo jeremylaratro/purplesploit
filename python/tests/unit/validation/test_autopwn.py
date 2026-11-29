@@ -1219,6 +1219,38 @@ def test_bloodhound_rescan_refuses_unfenced_dc_before_collector_launch(tmp_path)
     assert not runner.calls
 
 
+def test_bloodhound_rescan_derives_fenced_fqdn_from_dc_ip(tmp_path):
+    from pathlib import Path
+    from zipfile import ZipFile
+    from purplesploit.validation.bloodhound_collect import collect_identity_graph
+
+    class CollectorRunner:
+        def __init__(self, domain="lab.example"):
+            self.calls = []
+            self.domain = domain
+
+        def run(self, argv, *, timeout=None, cwd=None):
+            self.calls.append(argv)
+            if argv[:2] == ["nxc", "ldap"]:
+                return RunResult(0, stdout=(
+                    f"LDAP 192.0.2.1 389 DC [*] (name:DC) (domain:{self.domain})"))
+            with ZipFile(Path(cwd) / "collection.zip", "w") as archive:
+                archive.writestr("users.json", json.dumps({
+                    "meta": {"type": "users"}, "data": []}))
+            return RunResult(0)
+
+    cfg = exec_cfg(tmp_path, dc_ip="192.0.2.1")
+    fence = autopwn.ScopeFence.parse(hosts=["192.0.2.1"], domains=["lab.example"])
+    runner = CollectorRunner()
+    assert collect_identity_graph(cfg, runner, fence, 30) is not None
+    assert runner.calls[0] == ["nxc", "ldap", "192.0.2.1"]
+    assert runner.calls[1][runner.calls[1].index("-dc") + 1] == "dc.lab.example"
+    assert runner.calls[1][runner.calls[1].index("-ns") + 1] == "192.0.2.1"
+    assert collect_identity_graph(cfg, CollectorRunner("other.example"), fence, 30) is None
+    assert collect_identity_graph(cfg, CollectorRunner(),
+                                  autopwn.ScopeFence.parse(hosts=["192.0.2.1"]), 30) is None
+
+
 @pytest.mark.parametrize("auth,flag,value", [
     ({"password": "collection-pw-93"}, "-p", "collection-pw-93"),
     ({"nt_hash": "a" * 32}, "--hashes", ":" + "a" * 32),

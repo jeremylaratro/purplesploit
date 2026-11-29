@@ -20,6 +20,7 @@ _USER_TAKEOVER_RIGHTS = frozenset({
 })
 _CREDENTIAL_TARGET_PARAM = {
     "ADCS-ESC1": "impersonate",
+    "ADCS-ESC7-OFFICER": "impersonate",
     "GENERIC-ALL": "target",
     "SHADOW-CREDS": "account",
     "FORCE-CHANGE-PASSWORD": "victim",
