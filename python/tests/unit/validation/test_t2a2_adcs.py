@@ -389,7 +389,7 @@ def test_esc7_registration_mapping_defaults_and_preview(tmp_path):
     ex, ctx, finding, runner = _setup(tmp_path, "ADCS-ESC7", _ESC7Runner())
     assert is_implemented("ADCS-ESC7")
     assert finding.technique == "ADCS-ESC7" and finding.technique_class == "adcs"
-    assert ex.mutating and ex.recovers_credentials and ex.verified_recipe is False
+    assert ex.mutating and ex.recovers_credentials and ex.verified_recipe is True
     plan = ex.plan(ctx, finding)
     assert plan.terminal_kind == "cert_issued_and_used"
     assert plan.params["template"].value == "ESC7-Template"
@@ -423,6 +423,9 @@ def test_esc7_enable_enroll_and_verified_revert(tmp_path):
     assert receipt["mutation"]["rollback"]["performed"] is True
     assert receipt["mutation"]["rollback"]["verified"] is True
     assert "revert CA enabled-template setting" in receipt["mutation"]["rollback"]["method"]
+    for call in runner.calls:
+        if call[:2] == ["certipy-ad", "ca"]:
+            assert call[call.index("-target") + 1] == HOST
     assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
     assert ctx._pending_teardown is None and result.teardown_obligation is None
     creds = [cap for cap in result.capabilities if isinstance(cap, Credential)]
