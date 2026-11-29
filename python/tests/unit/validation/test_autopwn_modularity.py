@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import base64
+import os
 from itertools import permutations, product
 from pathlib import Path
 import re
@@ -586,3 +587,55 @@ def test_compatible_credential_producers_are_order_independent(
     public = json.dumps(report) + "".join(
         path.read_text() for path in tmp_path.glob("autopwn-*.jsonl"))
     assert all(secret not in public for secret in credentials.values())
+
+
+def test_retained_esc13_ticket_rescans_same_principal_and_feeds_share_search(
+        tmp_path, monkeypatch):
+    """A real retained executor hands its ticket to a different real executor."""
+    from purplesploit.validation.executors.share_loot import ShareLootExecutor
+    from .test_share_loot import _FakeReader
+    from .test_t2a4_esc13 import _ESC13Runner
+
+    ca = "ca.example.test"
+    share = "files.example.test"
+    runner = _ESC13Runner()
+    share_reader = _FakeReader(["public"], {("public", ""): []})
+    scanned = []
+    share_auth = []
+
+    def reader_factory(cfg, host, timeout):
+        share_auth.append((cfg.username, cfg.use_kerberos_cache,
+                           bool(os.environ.get("KRB5CCNAME")),
+                           cfg.password is None, host))
+        return share_reader
+
+    monkeypatch.setattr(ShareLootExecutor, "reader_factory", staticmethod(reader_factory))
+
+    def discover(ctx, hosts):
+        runner.ctx = ctx
+        ctx._a1_technique = "ADCS-ESC13"
+        scanned.append((ctx.config.username, ctx.config.use_kerberos_cache))
+        assert set(hosts) == {"192.0.2.1", ca, share}
+        return [Verdict("SHARE-LOOT", share)] if ctx.config.use_kerberos_cache else [
+            Verdict("ADCS-ESC13", ca)]
+
+    cfg = exec_cfg(tmp_path, domain="example.test", dc_ip="192.0.2.1",
+                   password="private-operator-password", extra_targets=[ca, share],
+                   retain_access=True)
+    report = autopwn.execute(
+        cfg, scope=["192.0.2.1,ca.example.test,files.example.test"],
+        runner=runner, discover=discover, dangerous=True,
+        warn_fn=lambda message: None, max_hops=2,
+        params={"ADCS-ESC13": {"ca": "EXAMPLE-CA", "ca_host": ca,
+                               "template": "ESC13-Template", "target_host": ca}},
+    )
+    first_receipt = json.loads((tmp_path / report["executed_path"][0]["receipt"]).read_text())
+    assert [step["technique"] for step in report["executed_path"]] == [
+        "ADCS-ESC13", "SHARE-LOOT"]
+    assert scanned == [("operator", False), ("operator", True)]
+    assert share in {entry[4] for entry in share_auth}
+    assert all(entry[:4] == ("operator", True, True, True) for entry in share_auth)
+    assert report["executed_path"][0]["rollback"] == "retained"
+    assert report["executed_path"][1]["complete"] is True
+    assert first_receipt["complete"] is True
+    assert first_receipt["mutation"]["retained"] is True
