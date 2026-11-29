@@ -178,7 +178,8 @@ class CommandRunner(ABC):
 
     @abstractmethod
     def run(self, argv: list[str], *, env: Optional[dict[str, str]] = None,
-            timeout: Optional[int] = None, cwd: Optional[str] = None) -> RunResult:
+            timeout: Optional[int] = None, cwd: Optional[str] = None,
+            input_data: Optional[str] = None) -> RunResult:
         ...
 
 
@@ -194,7 +195,7 @@ class SubprocessRunner(CommandRunner):
         self.default_timeout = default_timeout
         self.base_env = base_env
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None) -> RunResult:
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
         import os
         merged = dict(os.environ if self.base_env is None else self.base_env)
         if env:
@@ -205,6 +206,7 @@ class SubprocessRunner(CommandRunner):
         try:
             proc = subprocess.run(
                 list(argv), capture_output=True, text=True, cwd=cwd, env=merged,
+                input=input_data,
                 timeout=timeout or self.default_timeout, check=False,
             )
             # Strip ANSI at the boundary so every executor's predicate matches
