@@ -43,8 +43,11 @@ Evidence root:
 `6a91825e086c2607316b089a8f5c16cbc6935ac4fab9fe1c48e5d595224ed501`.
 `generic-all-receipt.json` SHA-256:
 `e9c564406dc9e2145b9f12dd5e1ab565ac949f2fd384de903ea648782d24aa3d`.
+The independent ad-lab-harness scorer, with the live-verified GOAD truth
+anchor merged in PR #26, returned `proved: 1`, `not_proved: 0`,
+`inconclusive: 0`. `score.json` SHA-256:
+`e7473dec7c5ff06701edbb517ea1ec5e085d943de93c5dc61007d74e2b27f4e0`.
 
 The proof used a selected production NFS probe for the initial hop, then the
 new BloodHound projection without a selected ACL finding. A future run must
-show unrestricted discovery choosing a complete DA path and score the added
-GOAD GenericAll truth facet independently.
+show unrestricted discovery choosing a complete DA path.
