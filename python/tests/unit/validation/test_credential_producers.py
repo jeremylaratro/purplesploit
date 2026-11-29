@@ -199,7 +199,9 @@ def test_ticket_snapshot_lifetime_follows_threaded_value(tmp_path):
         copied = replace(cap, provenance=("RBCD",))
         threaded, env = ChainEngine._thread_caps(
             edge, {cap.state: _StateEntry(copied, "RBCD")})
-        path = Path(cap.value)
+        # Python 3.12+ Path can retain the original str subclass. Convert to
+        # a base str so this observation does not itself keep the owner alive.
+        path = Path(str(cap.value))
         assert path.read_bytes() == b"ticket bytes" and env["KRB5CCNAME"] == str(path)
         del cap, copied, artifact
         gc.collect()
