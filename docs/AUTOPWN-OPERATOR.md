@@ -36,6 +36,18 @@ requests, plus ADD-MEMBER group membership. Other mutating techniques are
 skipped before their first write in retain mode and emit
 `retention_unsupported`.
 
+For an automated chain whose gained credentials and share loot should not
+persist, add `--proof-only` to the execution command. The engine can use gained
+credentials and SHARE-LOOT findings during that invocation, but keeps their
+private stores in a temporary directory and removes it when execution ends,
+including on interruption. An existing credential store stays intact, and a
+selected `--as-cred` entry is copied into the temporary store for the run.
+`--proof-only` conflicts with `--retain-access`. Receipts and the public audit
+remain in `--output`; operator-supplied input files and tool-specific artifacts
+outside those private stores are outside this cleanup contract. For a single
+technique where no credential handoff is needed, `--no-collect-creds` also
+prevents credential collection.
+
 For ADD-MEMBER, a positive `memberOf` readback is required before membership
 is retained. When the added member is the operator account and authentication
 uses a password or NT hash, autopwn rescans that same account with fresh
