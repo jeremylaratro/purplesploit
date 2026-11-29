@@ -21,6 +21,9 @@ def test_adcs_standalone_binding_reaches_plan(tmp_path, technique):
                           output_dir=tmp_path)
     executor = get_executor(technique)
     params = {} if technique == "ADCS-ESC5" else {"ca": "EXAMPLE-CA"}
+    if technique in {"ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4",
+                     "ADCS-ESC9", "ADCS-ESC13"}:
+        params["template"] = "EngagementTemplate"
     if technique in {"ADCS-ESC9", "ADCS-ESC16"}:
         params["target_sid"] = "S-1-5-21-100-200-300-500"
     target = ("CN=NTAuthCertificates,CN=Public Key Services,CN=Services,CN=Configuration,DC=example,DC=test"

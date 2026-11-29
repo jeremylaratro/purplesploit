@@ -63,7 +63,7 @@ class _WeakMappingExecutor(ADCSRequestExecutor):
 class ADCSESC9Executor(_WeakMappingExecutor):
     technique = "ADCS-ESC9"
     verified_recipe = True
-    template_default = "ESC9"
+    template_default = ""
     template_description = "Enrollable client-auth template with NoSecurityExtension."
     recipe_ref = ("GOAD-verified ADCS-ESC9 + ESC6: certipy req -template <NoSecurityExtension> "
                   "-upn <target> -sid <target SID>; auth must show SAN URL SID and "

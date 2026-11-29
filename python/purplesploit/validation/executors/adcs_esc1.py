@@ -117,9 +117,9 @@ class ADCSESC1Executor(ValidationExecutor):
                 name="template", kind="free",
                 description="The vulnerable (ESC1) certificate template to request a "
                             "cert on.",
-                recommended=entity.get("template") or "ESC1",
-                rationale="The template aranum flagged as ESC1 (else the ESC1 "
-                          "convention name); override per the engagement (#66142).",
+                recommended=entity.get("template"),
+                rationale="Use the template identified in the finding or supply "
+                          "an explicit template for this engagement (#66142).",
             ),
             ParamSpec(
                 name="ca", kind="free",

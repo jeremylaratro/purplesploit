@@ -23,6 +23,7 @@ from purplesploit.validation.executors.base import (
     SecretReveal, ValidationExecutor,
 )
 from purplesploit.validation.findings import NormalizedFinding
+from purplesploit.validation.recommend import resolve_params, ParamValidationError
 
 from .test_autopwn import (DC, HOST, CRACKED, EXEC_SECRET, ExecRunner, Verdict,
                            _asrep_hook, exec_cfg)
@@ -101,6 +102,22 @@ def test_runtime_code_has_no_fixed_lab_targets():
                     and id(node) not in docs and fixed.search(node.value)):
                 offenders.append(f"{path.relative_to(root)}:{node.lineno}")
     assert not offenders, offenders
+
+
+@pytest.mark.parametrize("technique", ["ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3",
+                                           "ADCS-ESC4", "ADCS-ESC9", "ADCS-ESC13"])
+def test_adcs_lab_named_template_is_never_an_implicit_selector(tmp_path, technique):
+    edge = get_executor(technique)
+    cfg = exec_cfg(tmp_path)
+    ctx = ExecutorContext(cfg, ExecRunner(), AuthorizedLabProvider(True), tmp_path)
+    finding = NormalizedFinding(
+        source={}, finding_id="unbound-template", host=HOST, technique=technique,
+        technique_class=edge.technique_class, entity={})
+    specs = edge.param_specs(ctx, finding)
+    template = next(spec for spec in specs if spec.name == "template")
+    assert not template.recommended
+    with pytest.raises(ParamValidationError, match="template: a value is required"):
+        resolve_params(specs)
 
 
 class _CredentialHop(ValidationExecutor):

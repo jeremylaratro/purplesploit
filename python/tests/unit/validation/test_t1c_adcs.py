@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.findings import map_finding
 from purplesploit.validation.executors import get_executor, is_implemented
@@ -150,9 +152,9 @@ def test_adcs_maps_and_defaults(tmp_path):
     assert specs["ldap_scheme"].required is False
 
 
-def test_adcs_template_default_falls_back_to_esc1(tmp_path):
+def test_adcs_template_requires_finding_or_selector(tmp_path):
     # A promoted-adcs-tpl finding whose line carries no explicit "AD CS template"
-    # token -> template default falls back to the ESC1 convention name.
+    # token -> an operator must select a real template.
     f = map_finding({
         "finding_id": "AR-c2", "host": "braavos.essos.local", "category": "adcs",
         "rule_id": "promoted-adcs-tpl",
@@ -162,7 +164,13 @@ def test_adcs_template_default_falls_back_to_esc1(tmp_path):
     cfg = _essos_config()
     specs = {s.name: s for s in get_executor("ADCS-ESC1").param_specs(
         _ctx(cfg, _FakeCertipyRunner({}), tmp_path), f)}
-    assert specs["template"].recommended == "ESC1"
+    assert specs["template"].recommended is None
+    with pytest.raises(ValueError, match="template: a value is required"):
+        get_executor("ADCS-ESC1").plan(_ctx(cfg, _FakeCertipyRunner({}), tmp_path), f)
+    plan = get_executor("ADCS-ESC1").plan(
+        _ctx(cfg, _FakeCertipyRunner({}), tmp_path), f,
+        {"template": "ActualVulnerableTemplate"})
+    assert plan.params["template"].value == "ActualVulnerableTemplate"
 
 
 # ================================================================= proved-shaped receipt
