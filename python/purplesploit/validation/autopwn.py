@@ -896,7 +896,9 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         complete = bool(receipt.get("complete"))
         if goal in states.CAPABILITY_BACKED_BASE_STATES:
             reaches_goal = reaches_goal and any(
-                cap.state == goal and cap.secret and cap.value for cap in collected)
+                cap.state == goal and cap.value and
+                (cap.secret or goal == states.S_DOMAIN_HASHES)
+                for cap in collected)
         path.append({"technique": technique, "target": host, "principal": principal,
                      "mutating": bool(executor.mutating), "rollback": rollback,
                      "complete": complete, "reached_goal": reaches_goal and complete})
