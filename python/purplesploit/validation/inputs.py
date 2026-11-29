@@ -49,6 +49,7 @@ TARGET_PARAM = {
     "TIMEROAST": "dc_host",
     "HOST-FILE-SEARCH": "target_host",
     "CA-KEY-BACKUP": "ca_host",
+    "ADCS-ESC14": "ca_host",
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.
@@ -59,7 +60,7 @@ PUBLIC_ENTITY = frozenset({
     "share", "hosts", "account", "target_host", "self_host", "victim_dc", "relay_target",
     # T4 ticket-forging public params (never the signing key).
     "reauth_target", "service_host", "forged_user", "groups", "user_id", "ca_config",
-    "domain_sid", "user_sid", "impersonate",
+    "domain_sid", "user_sid", "impersonate", "target_account",
 })
 
 
