@@ -66,9 +66,12 @@ Every receipt asserts at most one terminal fact from this controlled set
 
 ## 2. Invoking the CLI
 
-The validation CLI is a module entry point (program name `purplesploit-validate`):
+The validation CLI is available from the main operator command. The installed
+`purplesploit-validate` entry point and Python module call are equivalent:
 
 ```bash
+purplesploit validate <mode> [options]
+purplesploit-validate <mode> [options]
 python -m purplesploit.validation.cli <mode> [options]
 ```
 

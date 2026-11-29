@@ -46,7 +46,7 @@ dev = [
 ]
 
 [project.scripts]
-purplesploit = "purplesploit.main:main"
+purplesploit = "purplesploit.entrypoint:main"
 purplesploit-api = "purplesploit.services.server:main"
 purplesploit-legacy-api = "purplesploit.api.server:main"
 purplesploit-web = "purplesploit.web.dashboard:main"
