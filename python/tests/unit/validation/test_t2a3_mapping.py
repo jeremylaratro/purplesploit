@@ -55,7 +55,7 @@ def test_mapping_path_requires_sid_and_proves_target_identity(tmp_path, techniqu
     ex, ctx, finding, runner = _setup(tmp_path, technique, _MappingRunner())
     assert is_implemented(technique)
     assert finding.technique == technique
-    assert ex.verified_recipe is (technique == "ADCS-ESC9")
+    assert ex.verified_recipe is True
     with pytest.raises(ParamValidationError, match="target_sid"):
         ex.plan(ctx, finding)
     plan = ex.plan(ctx, finding, {"target_sid": SID, "impersonate": "victim"})
