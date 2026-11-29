@@ -13,6 +13,7 @@
     {"id": "admin/1/0", "scope": "IMPLEMENTED", "executors": ["SAM-DUMP"]},
     {"id": "admin/2/0", "scope": "IMPLEMENTED", "executors": ["LSA-DUMP"]},
     {"id": "dom_admin/0/1", "scope": "PARTIAL", "executors": ["NTDS-DUMP"]},
+    {"id": "adcs/0/2", "scope": "IMPLEMENTED", "modules": ["validation/adcs_inventory"]},
     {"id": "adcs/1/0", "scope": "IMPLEMENTED", "executors": ["ESC8"]},
     {"id": "adcs/1/1", "scope": "IMPLEMENTED", "executors": ["ESC8"]},
     {"id": "adcs/1/5", "scope": "IMPLEMENTED", "executors": ["ESC8"]},

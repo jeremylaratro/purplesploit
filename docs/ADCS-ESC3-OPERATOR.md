@@ -7,6 +7,10 @@ a graph-confirmed target identity, and runs the two certificate requests. A
 successful certificate and ticket-backed access add the gained identity to the
 private credential store; the engine then rescans and continues toward DA.
 
+To inspect the current CA/template facts first, run `purplesploit-validate
+adcs-inventory` with the same domain, DC, and identity. The command saves a
+machine-readable summary; autopwn still performs its own fresh reads.
+
 For a credentialed start, supply the normal engagement values:
 
 Replace each angle-bracket placeholder with the engagement's value.
