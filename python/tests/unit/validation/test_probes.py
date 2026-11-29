@@ -371,7 +371,7 @@ def test_registry_covers_all_fifteen_techniques():
     assert set(probes.PROBE_REGISTRY) == {
         "KERBEROAST", "ASREP", "LAPS", "CONSTRAINED-DELEG-PT",
         "RBCD", "OPENSHARES-WRITE", "SHADOW-CREDS", "ADCS-ESC1",
-        "ESC8", "ESC11", "CERTIFRIED", "DCSYNC", "DPAPI-BACKUP-KEY",
+        "ESC8", "ESC11", "CERTIFRIED", "DCSYNC", "DPAPI-BACKUP-KEY", "NTDS-DUMP",
         "COERCION", "NTLM-RELAY", "UNCONSTRAINED-DELEG",       # PP: listener trio added
         "WRITE-DACL", "WRITE-OWNER", "ADD-MEMBER",
         "TARGETED-KERBEROAST", "FORCE-CHANGE-PASSWORD",

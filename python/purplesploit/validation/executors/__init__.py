@@ -46,6 +46,7 @@ from .esc11 import ESC11Executor
 from .certifried import CertifriedExecutor
 from .dcsync import DCSyncExecutor
 from .dpapi_backup_key import DPAPIBackupKeyExecutor
+from .ntds_dump import NTDSDumpExecutor
 from .write_dacl import WriteDaclExecutor
 from .write_owner import WriteOwnerExecutor
 from .add_member import AddMemberExecutor
@@ -77,7 +78,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     ADCSESC10Executor, ADCSESC13Executor, ADCSESC15Executor,
     # N1 -- ADCS relay fronts + the reusable DCSync terminal (b1).
     ESC8Executor, ESC11Executor, CertifriedExecutor, DCSyncExecutor,
-    DPAPIBackupKeyExecutor,
+    DPAPIBackupKeyExecutor, NTDSDumpExecutor,
     # T3 -- ACL / object-takeover edges. All 7 now real (GPO-ABUSE built last,
     # per the plan's own implementation order -- it was the most UNVERIFIED).
     WriteDaclExecutor, WriteOwnerExecutor, AddMemberExecutor,
@@ -133,6 +134,7 @@ __all__ = [
     "UnconstrainedDelegExecutor",
     "ESC8Executor", "ESC11Executor", "CertifriedExecutor", "DCSyncExecutor",
     "DPAPIBackupKeyExecutor",
+    "NTDSDumpExecutor",
     "GenericAllExecutor", "WriteDaclExecutor", "WriteOwnerExecutor",
     "GoldenCertExecutor",
     "AddMemberExecutor", "ForceChangePasswordExecutor",

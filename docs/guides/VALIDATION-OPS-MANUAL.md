@@ -554,6 +554,25 @@ later DPAPI consumer edges.
 - **GOAD proof:** read-only retrieval on `dc03` confirmed both key types without
   exporting a file; the public receipt contains no key value.
 
+### NTDS-DUMP (class `domain_dump`, terminal `replication_dump`, non-mutating, verified)
+
+Reads the full domain credential set through Impacket's DRSUAPI `-just-dc`
+mode. This is the Orange Cyberdefense `dom_admin / Dump ntds.dit` subject. A
+completed proof requires a normal tool exit, a complete `krbtgt` account
+record, and at least one other distinct account record. Account hashes and
+Kerberos keys remain in memory as typed credentials for later chain edges;
+the public receipt records only the account count.
+
+- **Prerequisites:** DA-equivalent replication rights or a threaded DC-context ticket.
+- **Run:** `--target` → `dc_host` (defaults to `--dc-ip`). Param: `dc_host`.
+  ```bash
+  python -m purplesploit.validation.cli run NTDS-DUMP \
+    --domain <d> --dc-ip <ip> --user <da_user> --password <p>
+  ```
+- **Chain edge:** `pre={dc_tgt, da_creds}` → `eff={S_domain_hashes, krbtgt}`.
+  The full-domain state requires a completed, typed capability. Recovered
+  account credentials can be selected by principal for downstream edges.
+
 ---
 
 ## 12. Kerberos ticket forging (T4)
