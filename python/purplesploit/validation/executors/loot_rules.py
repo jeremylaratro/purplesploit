@@ -33,7 +33,7 @@ _FILENAME_RULES: list[tuple[re.Pattern, str, bool]] = [
     (re.compile(r"\.(pem|key)$"), "private_key_file", True),
     (re.compile(r"(^|[\\/])(auto)?unattend\.xml$|(^|[\\/])sysprep\.(inf|xml)$"), "windows_unattend", True),
     (re.compile(r"(^|[\\/])web\.config$|(^|[\\/])app\.config$"), "dotnet_config", True),
-    (re.compile(r"(^|[\\/])\.env$|(^|[\\/])\.env\."), "dotenv", True),
+    (re.compile(r"(^|[\\/])\.env(?:$|\.)|\.env$"), "dotenv", True),
     (re.compile(r"(^|[\\/])groups\.xml$"), "gpp_groups", True),     # SYSVOL GPP cpassword
     (re.compile(r"(^|[\\/])\.aws[\\/]credentials$|(^|[\\/])\.git-credentials$"), "cloud_or_vcs_creds", True),
     (re.compile(r"(^|[\\/])vnc\.ini$|\.rdp$|(^|[\\/])\.pgpass$|(^|[\\/])\.my\.cnf$"), "service_config_creds", True),
@@ -186,9 +186,11 @@ class Credential(NamedTuple):
 
 
 def extract_credentials(path: str, data: bytes) -> list[Credential]:
-    """Parse USABLE (principal, secret) credentials from a fetched file -- today the
-    GPP ``cpassword`` case (decryptable to a named account's password). The secret is
-    OPERATOR-STORE / in-memory ONLY; it never reaches a receipt."""
+    """Parse named, usable account/password pairs from fetched GPP or dotenv files.
+
+    A lone password assignment remains a location-only reveal, never an auth
+    identity. Secrets stay in operator storage and memory, outside receipts.
+    """
     out: list[Credential] = []
     seen: set = set()
     # Decode to TEXT first (exact Unicode principals), then match with the str regex.
@@ -202,6 +204,60 @@ def extract_credentials(path: str, data: bytes) -> list[Credential]:
             pw = gpp_decrypt(cpw)
             if pw:
                 out.append(Credential(user or "(unknown)", pw, "gpp_cpassword"))
+        if _is_dotenv(path):
+            for cred in _dotenv_credentials(view):
+                key = (cred.principal, cred.secret, cred.source)
+                if key not in seen:
+                    seen.add(key)
+                    out.append(cred)
+    return out
+
+
+_ENV_ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$")
+_ENV_PAIRS = (("AD_USERNAME", "AD_PASSWORD"), ("AD_USER", "AD_PASS"),
+              ("DOMAIN_USERNAME", "DOMAIN_PASSWORD"), ("DOMAIN_USER", "DOMAIN_PASS"),
+              ("LDAP_USERNAME", "LDAP_PASSWORD"), ("LDAP_USER", "LDAP_PASS"),
+              ("USERNAME", "PASSWORD"), ("USER", "PASS"))
+_PLACEHOLDERS = frozenset({"changeme", "change_me", "placeholder", "example", "password",
+                           "your_password", "your_username", "username", "user", "none", "null"})
+
+
+def _is_dotenv(path: str) -> bool:
+    name = re.split(r"[/\\]", path)[-1].lower()
+    return name == ".env" or name.startswith(".env.") or name.endswith(".env")
+
+
+def _dotenv_credentials(view: str) -> list[Credential]:
+    fields: dict[str, str] = {}
+    for line in view.splitlines():
+        if len(line) > 4096:
+            continue
+        match = _ENV_ASSIGNMENT.fullmatch(line)
+        if not match:
+            continue
+        value = match.group(2).strip()
+        if value[:1] in ("'", '"'):
+            if len(value) < 2 or value[-1] != value[0]:
+                continue
+            value = value[1:-1]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        if (not value or len(value) > 1024 or "${" in value or
+                value.casefold() in _PLACEHOLDERS or
+                any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            continue
+        fields[match.group(1).upper()] = value
+    out: list[Credential] = []
+    for account_key, password_key in _ENV_PAIRS:
+        principal = fields.get(account_key, "")
+        secret = fields.get(password_key, "")
+        if not principal or not secret or re.search(r"[\s/]", principal):
+            continue
+        # Generic USERNAME/PASSWORD pairs can be app or database credentials.
+        # Require an explicit AD realm before using them for domain auth.
+        if account_key in ("USERNAME", "USER") and not ("@" in principal or "\\" in principal):
+            continue
+        out.append(Credential(principal, secret, "env_account_password"))
     return out
 
 

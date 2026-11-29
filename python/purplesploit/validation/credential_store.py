@@ -12,7 +12,15 @@ from typing import Iterable
 from .executors.base import Capability, Credential, CAP_CCACHE, CAP_PFX
 
 
-_METADATA = ("principal", "domain", "secret_type", "source_technique", "first_seen")
+_METADATA = ("principal", "domain", "secret_type", "source_technique",
+             "auth_usable", "first_seen")
+
+
+def _auth_usable(entry: dict) -> bool:
+    """Old stores had no flag; identify their location-only SHARE-LOOT entries."""
+    return entry.get("auth_usable", not (
+        entry.get("source_technique") == "SHARE-LOOT" and
+        "/" in entry.get("principal", "")))
 
 
 class CredentialStore:
@@ -71,6 +79,7 @@ class CredentialStore:
                 "is_machine": cap.is_machine,
                 "secret_type": cap.secret_type,
                 "source_technique": cap.source_technique,
+                "auth_usable": cap.auth_usable,
                 "value": value,
                 "first_seen": (previous["first_seen"] if previous else
                                datetime.now(timezone.utc).isoformat()),
@@ -79,7 +88,8 @@ class CredentialStore:
 
     def list(self) -> list[dict]:
         """Return only the explicit public metadata allowlist."""
-        return [{key: entry[key] for key in _METADATA} for entry in self.load()]
+        return [{key: _auth_usable(entry) if key == "auth_usable" else entry[key]
+                 for key in _METADATA} for entry in self.load()]
 
     def clear(self) -> None:
         self._save([])

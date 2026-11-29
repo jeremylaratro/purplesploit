@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .config import ValidationConfig
-from .credential_store import CredentialStore
+from .credential_store import CredentialStore, _auth_usable
 
 
 class CredentialScopeError(ValueError):
@@ -41,6 +41,8 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
         if len(matches) != 1:
             raise CredentialScopeError("as_cred_ambiguous: use principal@domain or a store index")
         credential = matches[0]
+        if not _auth_usable(credential):
+            raise CredentialScopeError("as_cred_unresolved_principal")
         if not all(isinstance(credential.get(key), str) for key in
                    ("principal", "domain", "source_technique", "secret_type", "value")):
             raise CredentialScopeError("as_cred_invalid_entry")

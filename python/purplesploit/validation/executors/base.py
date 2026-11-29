@@ -122,6 +122,7 @@ class Credential(Capability):
     File credentials hold a private snapshot path whose lifetime follows the
     value, so the original executor's cleanup cannot invalidate the credential.
     """
+    auth_usable: bool = True
 
 
 # Flags whose following token is a secret and must be masked in any stored argv.

@@ -79,6 +79,7 @@ def credentials_from_reveals(ctx, artifact: dict, *, finding, params) -> list[Cr
                 state=states.cred_for(principal), channel=channel, value=value,
                 principal=principal, domain=domain, is_machine=account.endswith("$"),
                 secret_type=secret_type, source_technique=reveal.technique,
+                auth_usable=not (reveal.technique == "SHARE-LOOT" and "/" in principal),
             )
         credential = cache[reveal]
         if credential not in credentials:
