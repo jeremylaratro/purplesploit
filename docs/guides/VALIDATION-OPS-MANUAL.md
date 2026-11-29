@@ -75,13 +75,16 @@ purplesploit-validate <mode> [options]
 python -m purplesploit.validation.cli <mode> [options]
 ```
 
-There are three modes. With no subcommand the parser defaults to `pipeline`.
+With no subcommand the parser defaults to `pipeline`.
 
 | Mode | Subcommand | What it does |
 |------|------------|--------------|
 | Enumeration pipeline | `pipeline` | enumerate findings (aranum) → plan → confirm → execute → score |
 | Individual run | `run <TECHNIQUE>` | dispatch exactly one technique against an operator-supplied target |
 | Composable chain | `chain` | compose a capability path toward a goal state from several edges |
+| Discovery | `discover` | probe registered techniques against the active identity and scope |
+| Recursive chain | `autopwn` | plan a fenced route or execute the gated scan → gain → rescan loop |
+| Credential store | `creds list` / `creds clear` | inspect metadata or clear stored credentials |
 
 ### Shared options (all modes)
 
