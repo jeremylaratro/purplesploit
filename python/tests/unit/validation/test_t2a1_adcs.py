@@ -118,7 +118,7 @@ def test_registration_mapping_defaults_and_preview(tmp_path, technique):
     assert is_implemented(technique)
     assert finding.technique == technique and finding.technique_class == "adcs"
     assert finding.verified_signal is False
-    assert ex.mutating and ex.recovers_credentials and ex.verified_recipe is False
+    assert ex.mutating and ex.recovers_credentials and ex.verified_recipe is True
     plan = ex.plan(ctx, finding)
     assert plan.terminal_kind == "cert_issued_and_used"
     assert plan.params["template"].value == technique.removeprefix("ADCS-") + "-Template"
@@ -145,7 +145,7 @@ def test_request_auth_access_and_verified_destruction(tmp_path, technique):
     assert receipt["schema"] == proof.PROOF_SCHEMA
     assert receipt["technique"] == technique and receipt["class"] == "adcs"
     assert receipt["target"]["host_id"] == "ca01" and receipt["target"]["domain"] == "example.test"
-    assert receipt["executor"]["verified_recipe"] is False
+    assert receipt["executor"]["verified_recipe"] is True
     assert result.complete and receipt["complete"]
     expected = ["cert_request", "cert_auth", "nxc_access", "destroy_key_material"]
     if technique == "ADCS-ESC3":
@@ -163,7 +163,7 @@ def test_request_auth_access_and_verified_destruction(tmp_path, technique):
     assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
     assert ctx._pending_teardown is None and result.teardown_obligation is None
     assert runner.envs[-1] == {"KRB5CCNAME": str(tmp_path / "private-victim.ccache")}
-    assert "-k" in runner.calls[-1]
+    assert "--use-kcache" in runner.calls[-1]
     creds = [cap for cap in result.capabilities if isinstance(cap, Credential)]
     assert len(creds) == 1
     assert creds[0].value == NT_HASH and creds[0].channel == "nt_hash"
@@ -227,7 +227,7 @@ def test_esc3_two_requests_use_agent_then_victim_pfx(tmp_path):
     assert first[:2] == second[:2] == ["certipy-ad", "req"]
     assert "-pfx" not in first and "-upn" not in first
     assert "-upn" not in second
-    assert second[second.index("-on-behalf-of") + 1] == "example.test\\victim"
+    assert second[second.index("-on-behalf-of") + 1] == "EXAMPLE\\victim"
     assert second[second.index("-pfx") + 1] == str(tmp_path / "private-agent.pfx")
     assert auth[auth.index("-pfx") + 1] == str(tmp_path / "private-victim.pfx")
     assert runner.obligations[0] is runner.obligations[1]

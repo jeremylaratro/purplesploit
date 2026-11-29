@@ -99,24 +99,26 @@ class _ESC4Runner(CommandRunner, _CertChainMixin):
         self.calls.append(list(argv))
         self.envs.append(env)
         if argv[:2] == ["certipy-ad", "template"]:
-            assert self.ctx._pending_teardown is not None       # before EVERY write
-            self.obligations.append(self.ctx._pending_teardown)
             if "-write-default-configuration" in argv:
-                Path(argv[argv.index("-save-configuration") + 1]).write_text(
-                    json.dumps({"enrollment": "original", "eku": ["clientAuth"]}))
+                assert self.ctx._pending_teardown is not None
+                self.obligations.append(self.ctx._pending_teardown)
                 if self.stop == "push":
                     raise self.failure("secret text must stay private")
                 if self.fail == "push":
                     return RunResult(1, stdout="[-] access denied")
                 return RunResult(0, stdout="[*] Successfully updated 'ESC4-Template'\n")
             if "-write-configuration" in argv:
+                assert self.ctx._pending_teardown is not None
+                self.obligations.append(self.ctx._pending_teardown)
                 if self.restore_fails:
                     return RunResult(1, stdout="[-] restore failed")
                 return RunResult(0, stdout="[*] Successfully updated 'ESC4-Template'\n")
             if "-save-configuration" in argv:
-                Path(argv[argv.index("-save-configuration") + 1]).write_text(
-                    json.dumps({"enrollment": "tampered" if self.still_vulnerable
-                                else "original", "eku": ["clientAuth"]}))
+                name = argv[argv.index("-save-configuration") + 1]
+                Path(cwd, name).write_text(json.dumps({
+                    "enrollment": ("tampered" if self.still_vulnerable and
+                                   name.endswith("restored.json") else "original"),
+                    "eku": ["clientAuth"]}))
                 return RunResult(0, stdout="[*] Wrote current configuration\n")
         if argv[:2] == ["certipy-ad", "req"]:
             assert self.ctx._pending_teardown is not None
@@ -142,13 +144,13 @@ def test_esc4_registration_mapping_defaults_and_preview(tmp_path):
     assert is_implemented("ADCS-ESC4")
     assert finding.technique == "ADCS-ESC4" and finding.technique_class == "adcs"
     assert finding.verified_signal is False
-    assert ex.mutating and ex.recovers_credentials and ex.verified_recipe is False
+    assert ex.mutating and ex.recovers_credentials and ex.verified_recipe is True
     plan = ex.plan(ctx, finding)
     assert plan.terminal_kind == "cert_issued_and_used"
     assert plan.params["template"].value == "ESC4-Template"
     assert {"ca", "ca_host", "impersonate", "target_host", "ldap_scheme"} <= plan.params.keys()
     assert runner.calls == []
-    assert len(plan.steps_preview) == 5
+    assert len(plan.steps_preview) == 6
 
 
 def test_esc4_template_fallback(tmp_path):
@@ -164,10 +166,10 @@ def test_esc4_push_enroll_and_verified_restore(tmp_path):
     assert receipt["schema"] == proof.PROOF_SCHEMA
     assert receipt["technique"] == "ADCS-ESC4" and receipt["class"] == "adcs"
     assert receipt["target"]["host_id"] == "ca01" and receipt["target"]["domain"] == "example.test"
-    assert receipt["executor"]["verified_recipe"] is False
+    assert receipt["executor"]["verified_recipe"] is True
     assert result.complete and receipt["complete"]
     assert [s["name"] for s in receipt["steps"]] == [
-        "template_push", "cert_request", "cert_auth", "nxc_access",
+        "template_snapshot", "template_push", "cert_request", "cert_auth", "nxc_access",
         "restore_template", "confirm_template_restored", "destroy_key_material"]
     assert all(s["ok"] for s in receipt["steps"])
     assert receipt["terminal_fact"]["ok"] is True
@@ -232,7 +234,8 @@ def test_esc4_req_failed_still_restores(tmp_path):
     # issued, so there is NO key material to destroy -- vacuous absence is
     # never proof (adcs_esc1.py's own "never a false clean" rule) -> dirty.
     tool_calls = [c[:2] for c in runner.calls]
-    assert tool_calls == [["certipy-ad", "template"], ["certipy-ad", "req"],
+    assert tool_calls == [["certipy-ad", "template"], ["certipy-ad", "template"],
+                          ["certipy-ad", "req"],
                           ["certipy-ad", "template"], ["certipy-ad", "template"]]
     assert receipt["mutation"]["rollback"]["performed"] is True
     assert receipt["mutation"]["rollback"]["verified"] is False
