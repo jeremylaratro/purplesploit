@@ -45,7 +45,7 @@ def parse_esc_templates(text, esc):
     within that template block and an issuing CA whose DNS appeared in the CA
     section. The raw tool output stays in memory and is never audited.
     """
-    if esc not in {"ESC1", "ESC2", "ESC3"}:
+    if esc not in {"ESC1", "ESC2", "ESC3", "ESC4"}:
         return []
     authorities = {}
     ca_counts = {}
@@ -334,6 +334,11 @@ def project_esc2_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
 def project_esc3_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
     return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
                                      "ADCS-ESC3", "ESC3", limit)
+
+
+def project_esc4_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
+    return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
+                                     "ADCS-ESC4", "ESC4", limit)
 
 
 def project_esc7_officer_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):

@@ -22,6 +22,7 @@ _CREDENTIAL_TARGET_PARAM = {
     "ADCS-ESC1": "impersonate",
     "ADCS-ESC2": "impersonate",
     "ADCS-ESC3": "impersonate",
+    "ADCS-ESC4": "impersonate",
     "ADCS-ESC7-OFFICER": "impersonate",
     "GENERIC-ALL": "target",
     "SHADOW-CREDS": "account",
