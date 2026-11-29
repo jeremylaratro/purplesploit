@@ -123,6 +123,8 @@ class _BgProc:
         try:
             if self.proc.stdout is not None:
                 self.proc.stdout.close()
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
         except OSError:
             pass
         return self.read()
@@ -153,7 +155,8 @@ class SubprocessProcessManager(ProcessManager):
                 if v is None:
                     merged.pop(k, None)  # honor an explicit unset (e.g. KRB5CCNAME)
         proc = subprocess.Popen(
-            list(argv), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            list(argv), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1, cwd=cwd, env=merged,
         )
         with self._lock:

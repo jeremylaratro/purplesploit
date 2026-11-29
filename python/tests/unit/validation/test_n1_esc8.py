@@ -120,7 +120,7 @@ def test_esc8_maps_and_defaults(tmp_path):
     specs = {s.name: s for s in get_executor("ESC8").param_specs(
         _ctx(cfg, _KeyRunner(), tmp_path, _FakePM()), f)}
     assert specs["ca_host"].recommended == f.host
-    assert specs["victim_dc"].recommended == f.host
+    assert specs["victim_dc"].recommended == cfg.dc_ip
     assert specs["template"].recommended == "DomainController"
     assert specs["listener_host"].recommended == ""
     assert specs["method"].recommended == "auto"
@@ -214,6 +214,20 @@ def test_esc8_operator_override_method_and_listener(tmp_path):
     trig = next(c for c in runner.calls if Path(c[0]).name == "coercer")
     assert trig[trig.index("--filter-method-name") + 1] == "EfsRpcOpenFileRaw"
     assert "10.0.0.250" in trig                             # coercion points at the operator listener
+
+
+def test_esc8_default_listener_routes_to_local_interface(tmp_path, monkeypatch):
+    from purplesploit.validation.executors import esc8
+
+    monkeypatch.setattr(esc8, "_routed_listener_ip", lambda _dc: "10.0.0.250")
+    cfg = _cfg(host_aliases=_ALIAS)
+    _issued(tmp_path)
+    pm = _FakePM(reads=["GOT certificate"])
+    runner = _KeyRunner({"certipy-ad": RunResult(0, stdout=_auth_stdout())})
+    get_executor("ESC8").run(_ctx(cfg, runner, tmp_path, pm), _esc8_finding())
+    trig = next(c for c in runner.calls if Path(c[0]).name == "coercer")
+    assert trig[trig.index("-l") + 1] == "10.0.0.250"
+    assert trig[trig.index("-t") + 1] == cfg.dc_ip
 
 
 def test_esc8_target_not_vulnerable_shape(tmp_path):
