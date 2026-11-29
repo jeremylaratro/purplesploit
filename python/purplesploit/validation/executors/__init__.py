@@ -37,6 +37,7 @@ from .adcs_esc7 import ADCSESC7Executor
 from .adcs_weak_mapping import ADCSESC9Executor, ADCSESC16Executor
 from .adcs_esc10 import ADCSESC10Executor
 from .adcs_esc15 import ADCSESC15Executor
+from .adcs_esc15_client_auth import ADCSESC15ClientAuthExecutor
 from .adcs_esc13 import ADCSESC13Executor
 from .coercion import CoercionExecutor
 from .ntlm_relay import NTLMRelayExecutor
@@ -84,6 +85,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     ADCSESC4Executor, ADCSESC5Executor, ADCSESC7Executor,
     ADCSESC9Executor, ADCSESC16Executor,
     ADCSESC10Executor, ADCSESC13Executor, ADCSESC15Executor,
+    ADCSESC15ClientAuthExecutor,
     # N1 -- ADCS relay fronts + the reusable DCSync terminal (b1).
     ESC8Executor, ESC11Executor, CertifriedExecutor, DCSyncExecutor,
     DPAPIBackupKeyExecutor, NTDSDumpExecutor,
@@ -146,6 +148,7 @@ __all__ = [
     "ADCSESC4Executor", "ADCSESC5Executor", "ADCSESC7Executor",
     "ADCSESC9Executor", "ADCSESC16Executor",
     "ADCSESC10Executor", "ADCSESC13Executor", "ADCSESC15Executor",
+    "ADCSESC15ClientAuthExecutor",
     "CoercionExecutor", "NTLMRelayExecutor",
     "UnconstrainedDelegExecutor",
     "ESC8Executor", "ESC11Executor", "CertifriedExecutor", "DCSyncExecutor",
