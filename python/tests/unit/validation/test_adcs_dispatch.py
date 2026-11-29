@@ -12,7 +12,7 @@ from purplesploit.validation.inputs import finding_from_inputs
 @pytest.mark.parametrize("technique", [
     "ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4", "ADCS-ESC5", "ADCS-ESC6",
     "ADCS-ESC7", "ADCS-ESC9", "ADCS-ESC10", "ADCS-ESC13",
-    "ADCS-ESC15", "ADCS-ESC16",
+    "ADCS-ESC15", "ADCS-ESC15-CLIENT-AUTH", "ADCS-ESC16",
 ])
 def test_adcs_standalone_binding_reaches_plan(tmp_path, technique):
     cfg = ValidationConfig(domain="example.test", dc_ip="192.0.2.10",
@@ -22,7 +22,7 @@ def test_adcs_standalone_binding_reaches_plan(tmp_path, technique):
     executor = get_executor(technique)
     params = {} if technique == "ADCS-ESC5" else {"ca": "EXAMPLE-CA"}
     if technique in {"ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4",
-                     "ADCS-ESC9", "ADCS-ESC13"}:
+                     "ADCS-ESC9", "ADCS-ESC13", "ADCS-ESC15-CLIENT-AUTH"}:
         params["template"] = "EngagementTemplate"
     if technique in {"ADCS-ESC9", "ADCS-ESC16"}:
         params["target_sid"] = "S-1-5-21-100-200-300-500"

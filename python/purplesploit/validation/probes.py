@@ -714,6 +714,11 @@ class ADCSESC15Probe(_ADCSRequestProbe):
     esc = "ESC15"
 
 
+class ADCSESC15ClientAuthProbe(_ADCSRequestProbe):
+    technique = "ADCS-ESC15-CLIENT-AUTH"
+    esc = "ESC15"
+
+
 class ADCSESC13Probe(_ADCSRequestProbe):
     technique = "ADCS-ESC13"
     esc = "ESC13"
@@ -1644,6 +1649,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
     ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC9Probe, ADCSESC10Probe, ADCSESC13Probe,
     ADCSESC15Probe,
+    ADCSESC15ClientAuthProbe,
     ADCSESC16Probe,
     # N1 -- ADCS relay fronts + the DCSync terminal.
     Esc8Probe, Esc11Probe, CertifriedProbe, DCSyncProbe, DPAPIBackupKeyProbe,
@@ -1759,7 +1765,9 @@ __all__ = [
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
     "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC9Probe", "ADCSESC10Probe",
     "ADCSESC13Probe",
-    "ADCSESC15Probe", "ADCSESC16Probe",
+    "ADCSESC15Probe",
+    "ADCSESC15ClientAuthProbe",
+    "ADCSESC16Probe",
     "Esc8Probe", "Esc11Probe", "CertifriedProbe", "DCSyncProbe",
     "CoercionProbe", "NTLMRelayProbe", "UnconstrainedDelegProbe",
     "WriteDaclProbe", "WriteOwnerProbe", "AddMemberProbe", "TargetedKerberoastProbe",

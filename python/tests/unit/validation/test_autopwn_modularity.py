@@ -36,7 +36,8 @@ def test_every_implemented_technique_has_a_discovery_and_handoff_contract(tmp_pa
     # These four prove posture/action but issue no reusable authentication or
     # control capability. They can be selected and run; they cannot truthfully
     # be a causal predecessor until they produce a typed output.
-    standalone = {"ADCS-ESC10", "COERCION", "OPENSHARES-WRITE", "SIGNING-RELAY"}
+    standalone = {"ADCS-ESC10", "ADCS-ESC15-CLIENT-AUTH", "COERCION",
+                  "OPENSHARES-WRITE", "SIGNING-RELAY"}
     assert IMPLEMENTED <= PROBE_REGISTRY.keys()
     candidates = discovery.candidate_findings(exec_cfg(tmp_path), [DC])
     assert {finding.technique for finding in candidates} == IMPLEMENTED
