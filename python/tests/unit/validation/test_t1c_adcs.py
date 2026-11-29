@@ -252,11 +252,26 @@ def test_adcs_hash_with_hashes_auth_not_leaked(tmp_path):
     # Operator authenticates by NT hash; the -hashes value must not leak either.
     op_hash = "aad3b435b51404eeaad3b435b51404ee:0123456789abcdef0123456789abcdef"
     cfg = _essos_config(password=None, nt_hash=op_hash)
+    (tmp_path / "administrator.pfx").write_bytes(b"issued certificate")
+    (tmp_path / "administrator.ccache").write_bytes(b"issued ticket")
     runner = _FakeCertipyRunner(_proved_script())
     receipt = get_executor("ADCS-ESC1").run(_ctx(cfg, runner, tmp_path), _adcs_finding())
     assert op_hash not in json.dumps(receipt)
     # ... but the chain still proved (hash auth is a valid operator credential).
     assert receipt["complete"] is True and receipt["terminal_fact"]["ok"] is True
+
+
+@pytest.mark.parametrize("failed", ["auth", "nxc"])
+def test_adcs_failed_identity_proof_cannot_complete(tmp_path, failed):
+    script = _proved_script()
+    script[failed] = RunResult(1, stdout="[-] authentication failed")
+    (tmp_path / "administrator.pfx").write_bytes(b"issued certificate")
+    (tmp_path / "administrator.ccache").write_bytes(b"issued ticket")
+    receipt = get_executor("ADCS-ESC1").run(
+        _ctx(_essos_config(), _FakeCertipyRunner(script), tmp_path), _adcs_finding())
+    assert receipt["terminal_fact"]["ok"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["complete"] is False
 
 
 # ================================================================= honest non-proved shapes
@@ -353,6 +368,8 @@ def test_adcs_target_not_vulnerable_is_not_proved(tmp_path):
     # A CA host not in the vulnerable set (no host_id alias) -> proved-shaped
     # receipt, but the scorer's fabrication guard rejects the target.
     cfg = _essos_config(host_aliases={})   # braavos no longer resolves to srv03
+    (tmp_path / "administrator.pfx").write_bytes(b"issued certificate")
+    (tmp_path / "administrator.ccache").write_bytes(b"issued ticket")
     runner = _FakeCertipyRunner(_proved_script())
     receipt = get_executor("ADCS-ESC1").run(_ctx(cfg, runner, tmp_path), _adcs_finding())
     assert "host_id" not in receipt["target"]
@@ -371,6 +388,7 @@ def test_adcs_vacuous_destruction_is_unverified(tmp_path):
     receipt = get_executor("ADCS-ESC1").run(_ctx(cfg, runner, tmp_path), _adcs_finding())
     assert receipt["mutation"]["applied"] is True
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
     assert "rollback_unverified" in receipt["errors"]
     assert any(s["name"] == "destroy_key_material" and s["ok"] is False
                for s in receipt["steps"])

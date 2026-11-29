@@ -323,7 +323,6 @@ class _ADCSRelayFrontExecutor(ValidationExecutor):
         capture_issued()
         auth_argv = ["certipy-ad", "auth", "-pfx", pfx, "-dc-ip", cfg.dc_ip]
         res = ctx.runner.run(auth_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
-        auth_ran = True
         auth_out = (res.stdout or "") + (res.stderr or "")
         auth_ok = bool(_RE_AUTH_OK.search(auth_out))
         authenticated_principal = _RE_AUTH_PRINCIPAL.search(auth_out)
@@ -362,7 +361,7 @@ class _ADCSRelayFrontExecutor(ValidationExecutor):
             steps.append(StepRecord(
                 name="rollback_deferred", ok=True, argv_display=[], returncode=None,
                 note="rollback DEFERRED to chain teardown (composed front)"))
-            complete = bool(captured and auth_ran)
+            complete = bool(cert_used_ok and ctx._pending_teardown is not None)
             finish_artifact(steps, gate, mutation, terminal_fact, complete, errors)
             # Secret paths for the engine's deferred teardown; in-memory products
             # for threading. Neither reaches the receipt (_receipt_from ignores
@@ -379,7 +378,7 @@ class _ADCSRelayFrontExecutor(ValidationExecutor):
         self._rollback(ctx, mutation, steps, errors, pfx, ccache)
         if mutation["applied"]:
             errors.append(f"advisory:rotate_credentials:{impersonated}@{cfg.domain}")
-        complete = bool(captured and auth_ran and mutation["rollback"]["performed"])
+        complete = bool(cert_used_ok and mutation["rollback"]["verified"])
         return finish_artifact(steps, gate, mutation, terminal_fact, complete, errors)
 
     # ---------------------------------------------------------------- composition (C)

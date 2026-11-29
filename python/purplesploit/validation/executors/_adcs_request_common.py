@@ -193,4 +193,4 @@ class ADCSRequestExecutor(ADCSESC1Executor):
         errors.append(f"advisory:rotate_credentials:{self._upn(v['impersonate'], cfg.domain)}")
         if serial:
             errors.append(f"advisory:ca_db_revocation_followup:serial={serial}")
-        return finish(terminal, bool(mutation["rollback"]["performed"]))
+        return finish(terminal, bool(auth_ok and access_ok and mutation["rollback"]["verified"]))

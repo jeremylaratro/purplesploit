@@ -205,7 +205,20 @@ def test_esc4_still_vulnerable_after_restore_is_unverified(tmp_path):
     receipt = ex.run(ctx, finding, {"impersonate": "victim"})
     assert receipt["terminal_fact"]["ok"] is True       # cert was still issued+used
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
     assert "rollback_unverified" in receipt["errors"]
+
+
+@pytest.mark.parametrize("technique,runner", [
+    ("ADCS-ESC4", _ESC4Runner), ("ADCS-ESC7", lambda **kw: _ESC7Runner(**kw))])
+@pytest.mark.parametrize("failed", ["auth", "nxc"])
+def test_esc4_esc7_failed_identity_proof_cannot_complete(
+        tmp_path, technique, runner, failed):
+    ex, ctx, finding, _ = _setup(tmp_path, technique, runner(fail=failed))
+    receipt = ex.run(ctx, finding, {"impersonate": "victim"})
+    assert receipt["terminal_fact"]["ok"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["complete"] is False
 
 
 def test_esc4_push_failed_never_fabricates_proof(tmp_path):
@@ -451,6 +464,7 @@ def test_esc7_still_vulnerable_after_revert_is_unverified(tmp_path):
     receipt = ex.run(ctx, finding, {"impersonate": "victim"})
     assert receipt["terminal_fact"]["ok"] is True
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
     assert "rollback_unverified" in receipt["errors"]
 
 

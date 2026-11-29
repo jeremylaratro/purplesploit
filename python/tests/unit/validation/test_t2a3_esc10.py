@@ -97,6 +97,7 @@ def test_esc10_never_proves_wrong_or_dirty_mapping(tmp_path, kwargs):
     ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
     receipt = ex.run(ctx, finding)
     assert receipt["terminal_fact"] is None or receipt["terminal_fact"]["ok"] is False
+    assert receipt["complete"] is False
     assert runner.upn == "operator@example.test" or kwargs.get("fail_restore")
     if kwargs.get("fail_restore"):
         assert receipt["mutation"]["dirty"] is True

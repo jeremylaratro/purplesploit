@@ -247,6 +247,7 @@ def test_failed_step_never_fabricates_proof(tmp_path, technique, failure):
     ex, ctx, finding, runner = _setup(tmp_path, technique, _Runner(fail=failure))
     receipt = ex.run(ctx, finding)
     assert not (receipt["terminal_fact"] or {}).get("ok")
+    assert receipt["complete"] is False
     if failure == "req1":
         assert receipt["terminal_fact"] is None and receipt["complete"] is False
         assert len(runner.calls) == 1

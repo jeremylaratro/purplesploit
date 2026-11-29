@@ -137,6 +137,16 @@ def test_esc11_proved_shaped_receipt_uses_rpc_transport(tmp_path):
     assert "certsrv/certfnsh.asp" not in started
 
 
+def test_esc11_failed_pkinit_cannot_complete(tmp_path):
+    cfg = _cfg(host_aliases=_ALIAS)
+    _issued(tmp_path)
+    pm = _FakePM(reads=["[*] GOT certificate via ICPR"])
+    runner = _KeyRunner({"certipy-ad": RunResult(1, stdout="[-] KDC error")})
+    receipt = get_executor("ESC11").run(_ctx(cfg, runner, tmp_path, pm), _esc11_finding())
+    assert receipt["terminal_fact"]["ok"] is False
+    assert receipt["complete"] is False
+
+
 def test_esc11_no_cert_is_inconclusive(tmp_path):
     cfg = _cfg(host_aliases=_ALIAS, tool_timeout_s=0)
     pm = _FakePM(reads=[""], poll_codes=[None])

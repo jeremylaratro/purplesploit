@@ -22,7 +22,7 @@ from purplesploit.validation.executors.base import (
     ExecutorContext, CommandRunner, RunResult, AuthorizedLabProvider,
 )
 from purplesploit.validation.executors.process_manager import ProcessManager, ProcHandle
-from purplesploit.validation import proof
+from purplesploit.validation import proof, states
 
 
 # ============================================================ fakes / helpers
@@ -150,6 +150,18 @@ def test_esc8_proved_shaped_receipt(tmp_path):
     assert pm.started and pm.stopped
     # the listener relayed to the HTTP Web-Enrollment endpoint.
     assert any("certsrv/certfnsh.asp" in " ".join(a) for a in pm.started)
+
+
+def test_esc8_failed_pkinit_cannot_complete_or_feed_composed_path(tmp_path):
+    cfg = _cfg(host_aliases=_ALIAS)
+    _issued(tmp_path)
+    pm = _FakePM(reads=["[*] GOT certificate for 'DC01$'"])
+    runner = _KeyRunner({"certipy-ad": RunResult(1, stdout="[-] KDC error")})
+    ctx = _ctx(cfg, runner, tmp_path, pm)
+    result = get_executor("ESC8").run_composable(ctx, _esc8_finding())
+    assert result.receipt["terminal_fact"]["ok"] is False
+    assert result.receipt["complete"] is False
+    assert not any(cap.state == states.DC_TGT for cap in result.capabilities)
 
 
 def test_esc8_no_cert_is_inconclusive(tmp_path):
