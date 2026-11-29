@@ -1366,15 +1366,21 @@ class SapphireTicketProbe(_ForgeTicketProbe):
 
 
 class ShareLootProbe(PreconditionProbe):
-    """SHARE-LOOT: read-only SMB share discovery + crawl. Viable when the operator
-    has SMB credentials to authenticate the enumeration. No network probe here (and
-    deliberately NOT the mutating ``nxc --shares``) -- the executor itself records
-    per-host reachability/denial, so this stays a cheap, read-only applicability
-    check."""
+    """SHARE-LOOT: read-only SMB or NFS discovery + crawl.
+
+    SMB requires authentication; NFS export discovery can start anonymously.
+    The executor records actual reachability and denial, so this check remains
+    a cheap applicability gate without network traffic.
+    """
     technique = "SHARE-LOOT"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         cfg = ctx.config
+        if cfg.share_protocol == "nfs":
+            return ProbeResult(
+                viable=True,
+                reason="NFS export discovery permits an anonymous starting identity",
+                evidence={"protocol": "nfs", "has_creds": cfg.has_credentials()})
         if cfg.username and cfg.has_credentials():
             return ProbeResult(
                 viable=True,
