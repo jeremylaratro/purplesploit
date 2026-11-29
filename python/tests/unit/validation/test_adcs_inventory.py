@@ -90,6 +90,7 @@ def test_inventory_requires_successful_auth_read_and_never_emits_password(tmp_pa
 def test_inventory_accepts_explicit_selected_ticket(tmp_path):
     ctx, runner = context(tmp_path, RunResult(0, stdout=FIND), password=None)
     ctx.config.use_kerberos_cache = True
+    ctx.config.kdc_host = "dc.lab.example"
     result = adcs_inventory.run_inventory(ctx)
     assert result["status"] == "complete"
     assert runner.calls[0][0][-2:] == ["-k", "-no-pass"]

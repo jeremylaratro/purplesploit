@@ -20,7 +20,27 @@ preflight, SPN/LDAP-vs-LDAPS/DC-vs-GC routing.
 from __future__ import annotations
 
 import re
+import ipaddress
 from typing import Optional
+
+
+_DC_BANNER = re.compile(r"\(name:([A-Za-z0-9-]{1,63})\).*?\(domain:([A-Za-z0-9.-]+)\)", re.I)
+
+
+def dc_fqdn(cfg, runner, timeout: int) -> Optional[str]:
+    """Resolve the configured DC name from a read-only LDAP banner when given an IP."""
+    dc = cfg.kdc_host or cfg.dc_ip
+    try:
+        ipaddress.ip_address(dc)
+    except ValueError:
+        return dc
+    result = runner.run(["nxc", "ldap", dc], timeout=min(timeout, 15))
+    if result.returncode != 0 or result.error or result.timed_out:
+        return None
+    match = _DC_BANNER.search((result.stdout or "") + "\n" + (result.stderr or ""))
+    if not match or match.group(2).casefold() != cfg.domain.casefold():
+        return None
+    return match.group(1).lower() + "." + cfg.domain.lower()
 
 
 # ---------------------------------------------------------------- name helpers

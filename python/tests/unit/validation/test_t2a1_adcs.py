@@ -29,6 +29,7 @@ HOST = "ca.example.test"
 def test_selected_cache_is_explicit_for_certipy_request_and_discovery(tmp_path):
     cfg = ValidationConfig(domain="example.test", dc_ip="10.0.0.11",
                            username="operator", use_kerberos_cache=True,
+                           kdc_host="dc.example.test",
                            output_dir=tmp_path)
     request_auth = get_executor("ADCS-ESC2")._op_auth_argv(cfg)
     assert request_auth == ["-u", "operator@example.test", "-k", "-no-pass"]
@@ -42,7 +43,38 @@ def test_selected_cache_is_explicit_for_certipy_request_and_discovery(tmp_path):
                           output_dir=tmp_path)
     _certipy_find(ctx)
     assert runner.argv == ["certipy-ad", "find", "-dc-ip", "10.0.0.11",
-                           "-stdout", "-u", "operator@example.test", "-k", "-no-pass"]
+                           "-stdout", "-u", "operator@example.test",
+                           "-dc-host", "dc.example.test", "-target", "dc.example.test",
+                           "-target-ip", "10.0.0.11", "-k", "-no-pass"]
+
+
+def test_selected_cache_resolves_dc_spn_from_ldap_banner(tmp_path):
+    cfg = ValidationConfig(domain="example.test", dc_ip="10.0.0.11",
+                           username="operator", use_kerberos_cache=True,
+                           output_dir=tmp_path)
+
+    class RecordingRunner(CommandRunner):
+        def __init__(self, domain="example.test"):
+            self.calls = []
+            self.domain = domain
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            self.calls.append(argv)
+            if argv[:2] == ["nxc", "ldap"]:
+                return RunResult(0, stdout=(
+                    f"LDAP 10.0.0.11 389 DC [*] (name:DC01) (domain:{self.domain})"))
+            return RunResult(0, stdout="Certificate Authorities")
+
+    runner = RecordingRunner()
+    ctx = ExecutorContext(cfg, runner=runner, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    _certipy_find(ctx)
+    assert runner.calls[0] == ["nxc", "ldap", "10.0.0.11"]
+    assert runner.calls[1][runner.calls[1].index("-target") + 1] == "dc01.example.test"
+    assert runner.calls[1][runner.calls[1].index("-target-ip") + 1] == "10.0.0.11"
+    wrong = RecordingRunner("outside.test")
+    ctx.runner = wrong
+    assert _certipy_find(ctx).error == "dc_hostname_unresolved"
+    assert len(wrong.calls) == 1
 
 
 def _finding(technique):
