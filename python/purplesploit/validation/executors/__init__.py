@@ -63,6 +63,7 @@ from .share_loot import ShareLootExecutor
 from .bronze_bit import BronzeBitExecutor
 from .s4u2self import S4U2SelfExecutor
 from .signing_relay import SigningRelayExecutor
+from .gmsa_read import GMSAReadExecutor
 from .stubs import STUB_EXECUTORS
 
 # Full executors win over any stub key of the same technique.
@@ -95,6 +96,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     # SIGNING-RELAY -- SMB/LDAP signing-posture + relay/reflection exposure (CVE-2025-33073 /
     # -54918 surface). Read-only detection of where signing is not enforced (relayable).
     SigningRelayExecutor,
+    GMSAReadExecutor,
 )
 
 # Technique -> executor class.
@@ -140,4 +142,5 @@ __all__ = [
     "AddMemberExecutor", "ForceChangePasswordExecutor",
     "TargetedKerberoastExecutor", "GpoAbuseExecutor",
     "REGISTRY", "IMPLEMENTED", "get_executor", "is_implemented",
+    "GMSAReadExecutor",
 ]

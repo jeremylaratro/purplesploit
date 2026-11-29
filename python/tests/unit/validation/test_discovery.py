@@ -72,12 +72,14 @@ def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
         by_tech.setdefault(finding.technique, []).append(finding.host)
     assert by_tech["ADCS-ESC1"] == ["192.168.56.23"]
     assert by_tech["DCSYNC"] == ["192.168.56.11"]
+    assert by_tech["GMSA-READ"] == ["192.168.56.11"]
     assert by_tech["SHARE-LOOT"] == ["192.168.118.184"]
     assert "ESC8" not in by_tech                 # no probe of an out-of-scope override
     assert by_tech["KERBEROAST"] == hosts         # unbound techniques still scan the scope
     unbound = discovery.candidate_findings(_cfg(tmp_path), hosts,
                                            route_by_params=True)
     assert [f.host for f in unbound if f.technique == "DCSYNC"] == ["192.168.56.11"]
+    assert [f.host for f in unbound if f.technique == "GMSA-READ"] == ["192.168.56.11"]
 
 
 def test_eligibility_gate(tmp_path, monkeypatch):
@@ -89,6 +91,7 @@ def test_eligibility_gate(tmp_path, monkeypatch):
         "ASREP": ProbeResult(viable=False, reason="preauth on"),          # not viable
         "LAPS": ProbeResult(viable=True, unknown=True, reason="?"),        # unknown
         "SHARE-LOOT": ProbeResult(viable=True, reason="share read applicable"),
+        "GMSA-READ": ProbeResult(viable=True, reason="managed password readable"),
     }
     monkeypatch.setattr(discovery.probes_mod, "run_probes",
                         _fake_probes(mapping, ProbeResult(viable=True, unknown=True, reason="?")))
@@ -101,6 +104,7 @@ def test_eligibility_gate(tmp_path, monkeypatch):
     assert v["ASREP"].eligible_for_autoexploit is False and v["ASREP"].viable is False
     assert v["LAPS"].eligible_for_autoexploit is False and v["LAPS"].unknown is True                # review #2
     assert v["SHARE-LOOT"].eligible_for_autoexploit is True and v["SHARE-LOOT"].mutating is False
+    assert v["GMSA-READ"].eligible_for_autoexploit is True and v["GMSA-READ"].mutating is False
 
 
 def test_mutating_eligible_only_with_allow_destructive(tmp_path, monkeypatch):

@@ -1402,6 +1402,45 @@ class ShareLootProbe(PreconditionProbe):
             evidence={"has_creds": False})
 
 
+class GMSAReadProbe(PreconditionProbe):
+    """Check the current identity's actual gMSA read entitlement.
+
+    This read can expose an NT hash in the runner's private result, so it is
+    deliberately excluded from POSTURE_PROBES and the secret-free planner.
+    """
+    technique = "GMSA-READ"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        from .executors.gmsa_read import GMSAReadExecutor, parse_gmsa
+
+        dc = ctx.config.dc_ip
+        argv = GMSAReadExecutor().read_argv(ctx, dc)
+        if argv is None:
+            return ProbeResult(viable=False, reason="no LDAP authentication identity",
+                               evidence={"has_auth": False})
+        res = ctx.runner.run(argv, env=dict(ctx.env) if ctx.env else None,
+                             timeout=ctx.config.tool_timeout_s)
+        if res.returncode != 0 or res.error or res.timed_out:
+            return ProbeResult(viable=True, unknown=True,
+                               reason="gMSA LDAP read failed; entitlement unknown",
+                               evidence={"read_complete": False})
+        records = parse_gmsa((res.stdout or "") + "\n" + (res.stderr or ""))
+        selected = ((finding.entity or {}).get("gmsa_account") or "").strip()
+        if selected:
+            records = {name: value for name, value in records.items()
+                       if name.rstrip("$").casefold() == selected.rstrip("$").casefold()}
+        readable = sum(value is not None for value in records.values())
+        if readable:
+            return ProbeResult(viable=True, reason="gMSA managed password readable",
+                               evidence={"readable_accounts": readable})
+        if records:
+            return ProbeResult(viable=False, reason="gMSA listed without password-read rights",
+                               evidence={"listed_accounts": len(records)})
+        return ProbeResult(viable=True, unknown=True,
+                           reason="no selected gMSA account observed; entitlement unknown",
+                           evidence={"listed_accounts": 0})
+
+
 class BronzeBitProbe(PreconditionProbe):
     """BRONZE-BIT (CVE-2020-17049): the service account (operator default) should hold
     ``msDS-AllowedToDelegateTo``; the no-protocol-transition case is Bronze Bit's
@@ -1512,6 +1551,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     BronzeBitProbe, S4U2SelfProbe,
     # SIGNING-RELAY (27NOV2026) -- SMB/LDAP signing-posture read.
     SigningRelayProbe,
+    GMSAReadProbe,
 )
 
 # Technique -> probe class.

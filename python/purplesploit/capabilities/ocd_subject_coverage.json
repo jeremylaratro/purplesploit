@@ -39,6 +39,7 @@
     {"category": "acl", "subject": "On Computer", "module_scope": "PARTIAL", "executors": ["RBCD", "GENERIC-ALL"]},
     {"category": "acl", "subject": "On User", "module_scope": "PARTIAL", "executors": ["GENERIC-ALL", "FORCE-CHANGE-PASSWORD", "TARGETED-KERBEROAST"]},
     {"category": "acl", "subject": "Get LAPS passwords", "module_scope": "PARTIAL", "executors": ["LAPS"]},
+    {"category": "acl", "subject": "ReadGMSAPassword", "module_scope": "COMPLETE", "executors": ["GMSA-READ"]},
     {"category": "acl", "subject": "GPO", "module_scope": "PARTIAL", "executors": ["GPO-ABUSE"]},
     {"category": "persistence", "subject": "ADD DA", "module_scope": "PARTIAL", "executors": ["ADD-MEMBER"]},
     {"category": "persistence", "subject": "Golden ticket", "module_scope": "PARTIAL", "executors": ["GOLDEN-TICKET"]},
