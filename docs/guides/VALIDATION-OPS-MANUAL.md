@@ -536,6 +536,24 @@ Admin proof and the reusable terminal the chain engine composes toward.
 - **Chain edge:** `pre={dc_tgt, da_creds}` (either satisfies) → `eff={krbtgt, S_DA}`. This is the standard chain goal terminal.
 - **Receipt:** `replication_dump`; the replicated krbtgt secret is scrubbed.
 
+### DPAPI-BACKUP-KEY (class `dpapi`, terminal `secret_recovered`, non-mutating, verified)
+
+Reads the domain DPAPI preferred and legacy backup keys through Impacket's LSA
+RPC client. A completed proof requires a full preferred key blob; the receipt
+records presence only. The key material stays in memory for opt-in reveal and
+later DPAPI consumer edges.
+
+- **Prerequisites:** DA-equivalent LSA access or a threaded DC-context ticket.
+- **Run:** `--target` → `dc_host` (defaults to `--dc-ip`). Param: `dc_host`.
+  ```bash
+  python -m purplesploit.validation.cli run DPAPI-BACKUP-KEY \
+    --domain <d> --dc-ip <ip> --user <da_user> --password <p>
+  ```
+- **Chain edge:** `pre={dc_tgt, da_creds}` → `eff={S_dpapi_backup_key}`. The effect
+  requires a real typed secret capability, not only a declared state.
+- **GOAD proof:** read-only retrieval on `dc03` confirmed both key types without
+  exporting a file; the public receipt contains no key value.
+
 ---
 
 ## 12. Kerberos ticket forging (T4)
@@ -636,7 +654,7 @@ is writable without leaving an artifact.
   ```
 - **Receipt:** `file_write_readback`; `mutation.rollback.verified=true`.
 
-### SHARE-LOOT (class `share_loot`, terminal `share_inventory`, non-mutating, read-only, **unverified**)
+### SHARE-LOOT (class `share_loot`, terminal `share_inventory`, non-mutating, read-only, verified for bounded SMB/NFS reads)
 
 The first joint **Windows/Linux** module. Discovers SMB **or** NFS shares across a
 host scope, crawls them **read-only** with hard bounds, builds an inventory under
