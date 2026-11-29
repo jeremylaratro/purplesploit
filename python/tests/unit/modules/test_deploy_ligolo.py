@@ -149,16 +149,35 @@ class TestDeployViaNxc:
     def test_successful_nxc_deployment(self, configured_ligolo_module):
         """Test successful NXC deployment."""
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
+            mock_run.side_effect = [MagicMock(
                 returncode=0,
-                stdout="Upload successful\nAgent started",
+                stdout="SMB [+] Created file agent.exe on \\\\C$\\Windows\\Temp\\ligolo-agent.exe",
                 stderr=""
-            )
+            ), MagicMock(returncode=0, stdout="SMB [+] Executed command via wmiexec", stderr="")]
 
             result = configured_ligolo_module.deploy_via_nxc()
             assert result["success"] is True
             assert result["method"] == "nxc"
             assert "remote_path" in result
+            assert mock_run.call_args_list[0].args[0][-3:] == [
+                "--put-file", "/path/to/ligolo-agent.exe", "Windows\\Temp\\ligolo-agent.exe"]
+
+    def test_nxc_zero_exit_with_smb_upload_error_is_failure(self, configured_ligolo_module):
+        """NetExec can return zero even when its per-host file write fails."""
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=0, stdout="SMB [-] Error writing file to share C$", stderr="")
+            result = configured_ligolo_module.deploy_via_nxc()
+            assert result["success"] is False
+            assert mock_run.call_count == 1
+
+    def test_nxc_zero_exit_without_launch_ack_is_failure(self, configured_ligolo_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="SMB [+] Created file agent.exe", stderr=""),
+                MagicMock(returncode=0, stdout="SMB [-] WMIEXEC failed", stderr=""),
+            ]
+            assert configured_ligolo_module.deploy_via_nxc()["success"] is False
 
     def test_nxc_deployment_with_hash(self, ligolo_module):
         """Test NXC deployment with NTLM hash."""
@@ -168,7 +187,10 @@ class TestDeployViaNxc:
         ligolo_module.set_option("LOCAL_FILE", "/path/to/agent.exe")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="SMB [+] Created file agent.exe", stderr=""),
+                MagicMock(returncode=0, stdout="SMB [+] Executed command via wmiexec", stderr=""),
+            ]
             result = ligolo_module.deploy_via_nxc()
             assert result["success"] is True
 
@@ -177,7 +199,10 @@ class TestDeployViaNxc:
         configured_ligolo_module.set_option("DOMAIN", "TESTDOMAIN")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="SMB [+] Created file agent.exe", stderr=""),
+                MagicMock(returncode=0, stdout="SMB [+] Executed command via wmiexec", stderr=""),
+            ]
             result = configured_ligolo_module.deploy_via_nxc()
             assert result["success"] is True
 
@@ -199,7 +224,10 @@ class TestDeployViaNxc:
         configured_ligolo_module.set_option("LIGOLO_SERVER", "10.0.0.1:8443")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="SMB [+] Created file agent.exe", stderr=""),
+                MagicMock(returncode=0, stdout="SMB [+] Executed command via wmiexec", stderr=""),
+            ]
             result = configured_ligolo_module.deploy_via_nxc()
             assert result["success"] is True
             # Verify custom server was used in command
