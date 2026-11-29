@@ -64,6 +64,7 @@ from .bronze_bit import BronzeBitExecutor
 from .s4u2self import S4U2SelfExecutor
 from .signing_relay import SigningRelayExecutor
 from .gmsa_read import GMSAReadExecutor
+from .sam_dump import SAMDumpExecutor
 from .stubs import STUB_EXECUTORS
 
 # Full executors win over any stub key of the same technique.
@@ -97,6 +98,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     # -54918 surface). Read-only detection of where signing is not enforced (relayable).
     SigningRelayExecutor,
     GMSAReadExecutor,
+    SAMDumpExecutor,
 )
 
 # Technique -> executor class.
@@ -143,4 +145,5 @@ __all__ = [
     "TargetedKerberoastExecutor", "GpoAbuseExecutor",
     "REGISTRY", "IMPLEMENTED", "get_executor", "is_implemented",
     "GMSAReadExecutor",
+    "SAMDumpExecutor",
 ]

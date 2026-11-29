@@ -287,6 +287,27 @@ a DC to authenticate, captures its machine-account ccache, and DCSyncs with it.
 
 ## 7. Credential exposure
 
+### SAM-DUMP (class `credential_access`, terminal `secret_recovered`, non-mutating, verified)
+
+Reads local SAM hashes from a member host where the current identity has local
+administrator rights. A separate SMB login tests the RID-500 hash before that
+credential is marked usable in a chain. Other recovered account hashes remain
+private and are not marked authenticated. The public receipt records only the
+account count and whether the local Administrator login succeeded.
+
+- **Run:** `--target` selects `target_host`.
+  ```bash
+  python -m purplesploit.validation.cli run SAM-DUMP \
+    --domain <d> --dc-ip <ip> --user <admin_user> --password <p> \
+    --target <member_host>
+  ```
+- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds}` plus
+  host-qualified NT-hash credentials. A successful RID-500 login also produces
+  `local_admin:<host>`.
+- **GOAD proof:** the ESSOS admin identity read four SAM hashes on `braavos`
+  (`srv03`); the recovered local Administrator hash authenticated over SMB with
+  admin rights.
+
 ### GMSA-READ (class `credential_access`, terminal `secret_recovered`, non-mutating, verified)
 
 Reads a gMSA managed-password NT hash through NetExec LDAP under an identity
@@ -845,6 +866,7 @@ receipt = edge.run(ctx, finding)
 | UNCONSTRAINED-DELEG | delegation | replication_dump | – | – | **no** | `victim_dc` | run/pipeline only |
 | LAPS | laps | authn_success | – | – | **no** | `target_host` | run/pipeline only |
 | GMSA-READ | credential_access | secret_recovered | – | – | yes | `dc_host` | S0_user_creds → S_looted_creds |
+| SAM-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds + local_admin:host |
 | SHADOW-CREDS | shadow_creds | secret_recovered | yes | – | yes | `account` | run/pipeline only |
 | WRITE-DACL | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |
 | WRITE-OWNER | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |

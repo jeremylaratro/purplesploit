@@ -92,6 +92,7 @@ def test_eligibility_gate(tmp_path, monkeypatch):
         "LAPS": ProbeResult(viable=True, unknown=True, reason="?"),        # unknown
         "SHARE-LOOT": ProbeResult(viable=True, reason="share read applicable"),
         "GMSA-READ": ProbeResult(viable=True, reason="managed password readable"),
+        "SAM-DUMP": ProbeResult(viable=True, reason="local administrator"),
     }
     monkeypatch.setattr(discovery.probes_mod, "run_probes",
                         _fake_probes(mapping, ProbeResult(viable=True, unknown=True, reason="?")))
@@ -105,6 +106,7 @@ def test_eligibility_gate(tmp_path, monkeypatch):
     assert v["LAPS"].eligible_for_autoexploit is False and v["LAPS"].unknown is True                # review #2
     assert v["SHARE-LOOT"].eligible_for_autoexploit is True and v["SHARE-LOOT"].mutating is False
     assert v["GMSA-READ"].eligible_for_autoexploit is True and v["GMSA-READ"].mutating is False
+    assert v["SAM-DUMP"].eligible_for_autoexploit is True and v["SAM-DUMP"].mutating is False
 
 
 def test_mutating_eligible_only_with_allow_destructive(tmp_path, monkeypatch):
