@@ -1,5 +1,6 @@
 """SAM extraction emits only host-scoped, verified credentials to a chain."""
 import json
+from pathlib import Path
 
 from purplesploit.validation import states
 from purplesploit.validation.autopwn import _extend_frontier
@@ -30,9 +31,16 @@ class Runner:
     def __init__(self, sam=SAM_OUTPUT, login=LOGIN_OUTPUT):
         self.sam, self.login = sam, login
         self.calls = []
+        self.nxc_paths = []
 
     def run(self, argv, **kwargs):
         self.calls.append(list(argv))
+        if "--sam" in argv or ("--local-auth" in argv and "-H" in argv):
+            nxc_path = kwargs["env"]["NXC_PATH"]
+            assert Path(nxc_path).is_dir()
+            Path(nxc_path, "secret.sam").write_text("transient secret")
+            self.nxc_path = nxc_path
+            self.nxc_paths.append(nxc_path)
         if "--sam" in argv:
             return RunResult(0, stdout=self.sam)
         return RunResult(0, stdout=self.login)
@@ -68,6 +76,9 @@ def test_sam_hashes_private_and_local_admin_bound_to_host(tmp_path):
     assert not guest.auth_usable
     assert by_state[states.local_admin_for(HOST)].value == ADMIN_HASH
     assert ctx.runner.calls[0][-1] == "--sam"
+    assert not Path(ctx.runner.nxc_path).exists()
+    assert len(ctx.runner.nxc_paths) == 2
+    assert len(set(ctx.runner.nxc_paths)) == 1
     assert "--local-auth" in ctx.runner.calls[1]
     frontier = []
     store = CredentialStore(tmp_path / "private" / "creds.json")
