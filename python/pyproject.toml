@@ -51,6 +51,7 @@ purplesploit-api = "purplesploit.services.server:main"
 purplesploit-legacy-api = "purplesploit.api.server:main"
 purplesploit-web = "purplesploit.web.dashboard:main"
 purplesploit-report = "purplesploit.reporting.cli:main"
+purplesploit-validate = "purplesploit.validation.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/jeremylaratro/purplesploit"
