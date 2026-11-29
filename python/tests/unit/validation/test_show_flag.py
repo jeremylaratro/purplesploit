@@ -51,7 +51,7 @@ class _Runner(CommandRunner):
         self.deny_crack = deny_crack
         self.calls = []
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None):
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
         self.calls.append(list(argv))
         tool = Path(argv[0]).name
         if tool == "impacket-secretsdump":
@@ -527,7 +527,7 @@ class _CoverageRunner(CommandRunner):
             return [("crackable_hash", "svc_sql", self.hash), ("password", "svc_sql", self.password)]
         return [("password", "svc_sql", self.password)]
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None):
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
         self.calls.append(list(argv))
         tool = Path(argv[0]).name
         if tool == "impacket-dacledit":

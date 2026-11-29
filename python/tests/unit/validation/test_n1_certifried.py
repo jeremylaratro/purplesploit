@@ -30,9 +30,11 @@ class _CertipyRunner(CommandRunner):
     def __init__(self, script):
         self.script = script
         self.calls: list[list[str]] = []
+        self.inputs: list[str | None] = []
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None) -> RunResult:
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
         self.calls.append(list(argv))
+        self.inputs.append(input_data)
         return self.script.get(self._key(argv), RunResult(returncode=0, stdout=""))
 
     @staticmethod
@@ -93,7 +95,7 @@ def _script(nxc_out=None, **over):
         "auth": RunResult(0, stdout="[*] Got TGT\n"
                                     "[*] Saved credential cache to 'certifried.ccache'\n"
                                     f"[*] Got hash for 'meereen$': {_FAKE_NT_HASH}\n"),
-        "account:delete": RunResult(0, stdout=f"[*] Successfully deleted account '{_NEW}$'"),
+        "account:delete": RunResult(0, stdout=f"[*] Successfully deleted '{_NEW}$'"),
         "nxc": RunResult(0, stdout=(nxc_out if nxc_out is not None else
                                     "LDAP  10.0.1.10  389  MEEREEN  [+] essos.local\\khal\n"
                                     "sAMAccountName: meereen$\n")),
@@ -157,6 +159,7 @@ def test_certifried_proved_shaped_receipt_keys_on_ca_host(tmp_path):
     acct_ops = [c[2] for c in runner.calls
                 if Path(c[0]).name == "certipy-ad" and c[1] == "account"]
     assert acct_ops == ["create", "delete"]
+    assert "y\n" in runner.inputs
 
 
 def test_certifried_no_secret_in_receipt(tmp_path):

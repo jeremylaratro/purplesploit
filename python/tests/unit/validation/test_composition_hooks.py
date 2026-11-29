@@ -39,7 +39,7 @@ class _EnvRunner(CommandRunner):
         self.script = script or {}
         self.calls: list[tuple[list[str], dict]] = []
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None) -> RunResult:
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
         self.calls.append((list(argv), dict(env or {})))
         return self.script.get(Path(argv[0]).name, RunResult(returncode=0, stdout=""))
 
