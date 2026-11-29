@@ -74,13 +74,14 @@ class _CredentialHop(ValidationExecutor):
     technique_class = "test_credential_hop"
 
     def __init__(self, index, source, target, source_secret, target_secret,
-                 *, auth_usable=True):
+                 *, auth_usable=True, complete=True):
         self.technique = f"SYNTHETIC-HOP-{index}"
         self.source = source
         self.target = target
         self.source_secret = source_secret
         self.target_secret = target_secret
         self.auth_usable = auth_usable
+        self.complete = complete
         # Identity pivots cross scan rounds. They are not a single ChainEngine
         # state path discovered from one identity's findings.
         self.pre = frozenset()
@@ -104,18 +105,19 @@ class _CredentialHop(ValidationExecutor):
         )
         if ctx.on_capabilities is not None:
             ctx.on_capabilities([credential])
-        return {"technique": self.technique, "complete": True}
+        return {"technique": self.technique, "complete": self.complete}
 
 
 def _run_identity_chain(tmp_path, monkeypatch, depth, *, unusable_at=None,
-                        max_hops=None):
+                        incomplete_at=None, max_hops=None):
     names = ["operator", "pivot_one", "pivot_two", "pivot_three"][:depth]
     secrets = {name: f"synthetic-secret-{index}-keep-private"
                for index, name in enumerate(names)}
     cfg = exec_cfg(tmp_path, username=names[0], password=secrets[names[0]])
     hops = [
         _CredentialHop(index, source, target, secrets[source], secrets[target],
-                       auth_usable=index != unusable_at)
+                       auth_usable=index != unusable_at,
+                       complete=index != incomplete_at)
         for index, (source, target) in enumerate(zip(names, names[1:]), start=1)
     ]
     by_name = {hop.technique: hop for hop in hops}
@@ -182,6 +184,20 @@ def test_unusable_credential_does_not_start_the_next_scan(tmp_path, monkeypatch)
     assert [step["technique"] for step in report["executed_path"]] == [
         hops[0].technique, hops[1].technique]
     assert not calls
+
+
+def test_incomplete_producer_does_not_start_the_next_scan(tmp_path, monkeypatch):
+    report, scanned, calls, hops, cfg = _run_identity_chain(
+        tmp_path, monkeypatch, 3, incomplete_at=1)
+    assert report["status"] == "empty_frontier"
+    assert scanned == ["operator"]
+    assert [step["technique"] for step in report["executed_path"]] == [
+        hops[0].technique]
+    assert report["executed_path"][0]["complete"] is False
+    assert not calls
+    # The recovered material is available only to the operator for inspection.
+    assert [entry["principal"] for entry in CredentialStore.from_config(cfg).list()] == [
+        "pivot_one"]
 
 
 def test_hop_budget_blocks_a_fourth_execution(tmp_path, monkeypatch):
