@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import discovery, probes, states
+from .bloodhound_rank import BloodHoundRanker
 from .credential_store import CredentialStore
 from .executors import IMPLEMENTED, get_executor
 from .executors.acl_common import dacledit_read_argv
@@ -28,6 +29,7 @@ from .engine import ChainEngine
 from .findings import NormalizedFinding
 from .identity import credential_scope
 from .recommend import resolve_params
+from purplesploit.interop.bloodhound import import_bloodhound
 
 
 def host_name(value):
@@ -486,7 +488,7 @@ def _execute_warning(fence, goal):
 def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S_DA,
             max_hops=1000, max_time=300, kill_file=None, params=None, runner=None,
             dangerous=False, warn_fn=None, prompt_fn=None, clock=time.monotonic,
-            discover=None):
+            discover=None, bloodhound_source=None):
     """Run the fenced, gated autopwn EXECUTION loop. Returns a PUBLIC-only report
     and writes a PUBLIC-only append-only audit (``autopwn.execute.v1``).
 
@@ -558,6 +560,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     store = CredentialStore.from_config(base_cfg)
     status = "empty_frontier"
     goal_reached = False
+    bh_graph = None
 
     def in_fence_hosts(active_cfg):
         return sorted({h for h in (fence.hosts | fence.enumerated_hosts |
@@ -599,6 +602,16 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             _enumerate_into_fence(boot_ctx, admission, fence, enum_domains)
             open_audit()
             event("warning_accepted")
+            if bloodhound_source is not None:
+                try:
+                    admission.check()
+                    bh_graph = import_bloodhound(bloodhound_source)
+                    admission.check()
+                    event("path_data_loaded")
+                except PlanStopped:
+                    raise
+                except Exception:
+                    event("path_data_unavailable")
 
             visited = set()
             frontier = [_Identity(None, start_principal, base_cfg.domain,
@@ -628,6 +641,12 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             continue
                         event("identity_entered", in_scope=True)
                         verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
+                        if bh_graph is not None and goal == states.S_DA:
+                            ranked = BloodHoundRanker(bh_graph, active_cfg.domain).rank(
+                                verdicts, params)
+                            if ranked != verdicts:
+                                event("path_candidates_ranked")
+                            verdicts = ranked
                         goal_reached = _run_composed_paths(
                             ctx, active_cfg, fence, admission, goal, params,
                             verdicts, store, frontier, visited, event, path, ctx_holder)

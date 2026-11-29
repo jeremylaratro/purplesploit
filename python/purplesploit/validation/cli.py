@@ -252,6 +252,9 @@ def build_parser() -> argparse.ArgumentParser:
     autopwn.add_argument("--max-hops", type=int, default=1000,
                          help="maximum candidate expansions, including skipped candidates")
     autopwn.add_argument("--max-time", type=float, default=300)
+    autopwn.add_argument("--bloodhound-zip", metavar="ZIP",
+                         help="local BloodHound collector archive for advisory DA path ranking "
+                              "in --execute mode; runtime probes still decide viability")
     autopwn.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                          help="public per-technique selectors; never executed")
     chain = commands.add_parser("chain", parents=[shared], help="compose a capability path")
@@ -341,6 +344,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             if missing:
                 parser.error("autopwn --execute requires " + ", ".join(missing)
                              + " (a scope fence is --scope / --scope-domain / --scope-enumerate)")
+        elif args.bloodhound_zip:
+            parser.error("--bloodhound-zip requires autopwn --execute")
         if not args.domain or not args.dc_ip:
             parser.error("autopwn requires --domain and --dc-ip")
         if args.as_cred or args.forge_key_file or args.forge_key_nt_file or args.ca_pfx_file or args.show_flag:
@@ -357,7 +362,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 report = execute(build_config(args), scope=args.scope,
                                  scope_domain=args.scope_domain, scope_enumerate=args.scope_enumerate,
                                  goal=args.goal, max_hops=args.max_hops, max_time=args.max_time,
-                                 kill_file=args.kill_file, params=scoped, dangerous=args.dangerous)
+                                 kill_file=args.kill_file, params=scoped, dangerous=args.dangerous,
+                                 bloodhound_source=args.bloodhound_zip)
                 status = 2 if report["status"] in (
                     "acceptance_declined", "execution_failed") else 0
             else:
