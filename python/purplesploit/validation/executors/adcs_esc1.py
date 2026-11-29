@@ -18,13 +18,12 @@ rollback -- destroying the issued key material -- is required):
         CA-DB revocation (certutil -revoke <serial> 6 / MS-CSRA) is an ADR-002 N3
         follow-up, not required for functional rollback.
 
-Proven end-to-end on GOAD ESSOS (ESSOS-CA, ESC1 template, high-value SAN); the
-ADCS-ESC1 truth-vuln set is ``{host_id: srv03, domain: essos.local}`` (#66146 C1).
+The end-to-end request, PKINIT, and access path was proved in an authorized lab.
 This executor is target-agnostic: the template, CA, CA host, impersonated
 principal (the high-value SAN/UPN), the ticket-backed target and the LDAP scheme
 are all recommended-default + operator-overridable params (the UX from #66142).
 
-GOTCHA (#66146): the ESSOS CA runs on a Win2016 host where certipy's LDAPS can
+On some Windows Server 2016 CAs, certipy's LDAPS connection can
 reset the connection. ``ldap_scheme`` exposes an operator-overridable
 ``-ldap-scheme`` override (default auto/off; set ``"ldap"`` to force plain LDAP).
 
@@ -38,7 +37,7 @@ local vars / argv, are masked by :func:`redact_argv` (``-pfx`` / ``-hashes`` /
 ``-p``), and never reach the receipt (which also scrubs any pfx/hash/ccache key
 defensively). The terminal fact's token is over public identifiers only.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): ADCS-ESC1 keys on
+Scoring identity (the operator-supplied proof-truth facet): ADCS-ESC1 keys on
 ``{host_id, domain}``. ``target_identity`` returns the CA host identity (resolved
 through ``config.host_aliases``) merged with the config domain so the receipt
 target carries BOTH ``host_id`` and ``domain``.
@@ -106,7 +105,7 @@ class ADCSESC1Executor(ValidationExecutor):
                   "<impersonate>@<dom> -ca <CA> -target <cahost> [-ldap-scheme ldap] "
                   "(issue pfx+serial) ; certipy-ad auth -pfx -> PKINIT TGT+NThash ; "
                   "nxc smb --use-kcache ; ROLLBACK destroy issued .pfx/.ccache key material "
-                  "(certipy has no revoke; #66157) (PROVED essos ESSOS-CA)")
+                  "(certipy has no revoke; #66157) (proved with an operator-supplied CA)")
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:

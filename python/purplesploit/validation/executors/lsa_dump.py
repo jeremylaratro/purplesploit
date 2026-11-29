@@ -44,7 +44,7 @@ def parse_lsa_credentials(output: str) -> list[SecretReveal]:
 
 class LSADumpExecutor(SAMDumpExecutor):
     technique = "LSA-DUMP"
-    verified_recipe = True  # GOAD braavos: LSA read and two independent SMB logins
+    verified_recipe = True  # an authorized lab member host: LSA read and two independent SMB logins
     recipe_ref = ("nxc smb <member> <admin auth> --lsa; parse service password and "
                   "machine NT hash; verify each through a separate SMB login")
 

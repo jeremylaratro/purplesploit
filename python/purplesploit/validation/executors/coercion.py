@@ -17,7 +17,7 @@ object is written), so there is no rollback. A timeout with no captured auth is
 an honest ``inconclusive`` (collection incomplete), never a proof.
 
 ``verified_recipe = False``: the recipe is known but NOT proven end-to-end on
-GOAD (#66146 C8). It ships honest -- ``AutoConfirm`` skips it unless the operator
+an authorized lab (#66146 C8). It ships honest -- ``AutoConfirm`` skips it unless the operator
 passes ``include_unverified`` -- and all tool invocations + success markers are
 UNVERIFIED (flagged below, to be pinned at the first real lab run).
 
@@ -26,8 +26,8 @@ presence-detected only; nothing secret reaches the receipt. The predicate is the
 non-secret machine-account name appearing in an authentication line; the proof
 token is over public identifiers only.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): COERCION keys on
-``{host_id}`` (dc01/dc02/dc03). ``target_identity`` resolves the (overridable)
+Scoring identity (the operator-supplied proof-truth facet): COERCION keys on
+``{host_id}`` for operator-supplied DCs. ``target_identity`` resolves the (overridable)
 ``victim_dc`` host through ``config.host_aliases`` so the receipt target carries
 ``host_id``.
 

@@ -4882,7 +4882,7 @@ class CommandHandler:
 
         Examples:
             spray 192.168.1.100
-            spray dc01.corp.local --protocol kerberos --domain CORP
+            spray example-dc.corp.local --protocol kerberos --domain CORP
             spray 10.0.0.1 -u admin,user -p Summer2024,P@ssw0rd
             spray 10.0.0.1 --pattern low_and_slow --delay 30
         """

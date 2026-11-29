@@ -5,7 +5,7 @@ template, then requests a directly issued SAN certificate. It disables only
 the template it added and verifies absence with a second CA template listing.
 Pending-request approval and officer self-assignment are separate ESC7 paths
 and are not implemented here. The publication path was proved in a reversible
-GOAD fixture on 2026-11-29.
+an authorized lab fixture on 2026-11-29.
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ class ADCSESC7Executor(ADCSRequestExecutor):
     template_default = "SubCA"
     template_description = ("The (high-privilege) certificate template to enable on the "
                             "CA via ManageCA, then request a cert on.")
-    recipe_ref = ("GOAD-fixture-verified ADCS-ESC7 ManageCA direct-issue path: certipy-ad ca "
+    recipe_ref = ("Lab-fixture-verified ADCS-ESC7 ManageCA direct-issue path: certipy-ad ca "
                   "-list-templates (baseline) ; -enable-template <T> ; certipy-ad req "
                   "-template <T> -upn <impersonate> -> auth (PKINIT) -> nxc smb --use-kcache ; "
                   "ROLLBACK -disable-template <T> + independent -list-templates "

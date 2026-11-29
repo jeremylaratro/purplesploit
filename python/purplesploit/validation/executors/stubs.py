@@ -12,7 +12,7 @@ All eleven PROVEN/recipe-known techniques (claude-mem #66146) now have a full
   :class:`~purplesploit.validation.executors.process_manager.ProcessManager`
   chassis.
 
-The T1c-2 trio ships ``verified_recipe=False`` (recipe-known-not-run on GOAD,
+The T1c-2 trio ships ``verified_recipe=False`` (recipe-known-not-run on an authorized lab,
 #66146 C2/C5/C8): honest / opt-in, with all tool invocations + success markers
 flagged UNVERIFIED in-module for lab-pinning.
 

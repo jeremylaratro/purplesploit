@@ -62,7 +62,7 @@ class GMSAReadExecutor(ValidationExecutor):
     technique_class = "credential_access"
     terminal_kind = "secret_recovered"
     mutating = False
-    verified_recipe = True  # GOAD dc03: braavos$ read gmsaDragon$, then LDAP auth succeeded
+    verified_recipe = True  # an authorized lab DC: <machine-account>$ read <managed-account>$, then LDAP auth succeeded
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_LOOTED_CREDS})
     recipe_ref = ("nxc ldap <dc> <authorized identity> --gmsa; parse a 32-hex NTLM "

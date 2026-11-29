@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import base64
-import ast
 from itertools import permutations, product
 from pathlib import Path
 import re
@@ -77,32 +76,19 @@ def test_every_declared_recoverer_emits_the_same_typed_credential_contract(
 
 
 def test_runtime_code_has_no_fixed_lab_targets():
-    """Keep concrete GOAD infrastructure out of executable runtime literals.
-
-    Historical lab provenance in comments and docstrings is permitted. A
-    domain, address, host, or principal in executable strings would bind the
-    engine to that lab and fail this gate.
-    """
+    """Keep owned-lab names out of all shipped runtime source and descriptions."""
     import purplesploit.validation as validation
 
-    root = Path(validation.__file__).parent
+    root = Path(validation.__file__).parent.parent
     fixed = re.compile(
-        r"essos\.local|sevenkingdoms\.local|192\.168\.56\.\d+|"
-        r"\b(?:braavos|castelblack|winterfell|meereen|tywin|hodor)\b", re.I)
+        r"192\.168\.56\.\d+|"
+        r"\b(?:goad|essos|sevenkingdoms|winterfell|meereen|braavos|"
+        r"pentos|castelblack|lannister|stark|targaryen|missandei|"
+        r"srv0[1-9]|tywin|hodor)\b", re.I)
     offenders = []
     for path in root.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        docs = {id(node.value) for owner in ast.walk(tree)
-                if isinstance(owner, (ast.Module, ast.ClassDef,
-                                      ast.FunctionDef, ast.AsyncFunctionDef))
-                for node in owner.body[:1]
-                if isinstance(node, ast.Expr) and
-                   isinstance(node.value, ast.Constant) and
-                   isinstance(node.value.value, str)}
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                    and id(node) not in docs and fixed.search(node.value)):
-                offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+        if fixed.search(path.read_text(encoding="utf-8")):
+            offenders.append(str(path.relative_to(root)))
     assert not offenders, offenders
 
 

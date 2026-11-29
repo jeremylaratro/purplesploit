@@ -46,7 +46,7 @@ class SigningRelayExecutor(ValidationExecutor):
     technique_class = "relay"
     terminal_kind = "relay_exposure"
     mutating = False
-    verified_recipe = True        # PROVED on GOAD: braavos SMB signing off; DCs LDAP signing not required
+    verified_recipe = True        # Proved in an authorized lab: a member host SMB signing off; DCs LDAP signing not required
     pre = frozenset({states.S0_USER_CREDS})
     recipe_ref = ("SIGNING-RELAY = nxc smb/ldap <host> -> parse SMB signing + LDAP signing + "
                   "channel binding -> classify relay/reflection exposure (CVE-2025-33073 / -54918 "

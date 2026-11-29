@@ -59,7 +59,7 @@ class SecretReveal:
 CAP_CCACHE = "ccache"       # a Kerberos credential-cache PATH -> KRB5CCNAME + ccache param
 CAP_NT_HASH = "nt_hash"     # an NT hash (SECRET) -> -hashes, in-memory only
 CAP_AES_KEY = "aes_key"     # an AES key (SECRET) -> -aesKey -k, in-memory only
-CAP_PRINCIPAL = "principal" # the principal a cred acts as (e.g. "dc01$") -> target principal
+CAP_PRINCIPAL = "principal" # the principal a cred acts as (e.g. "<dc-account>$") -> target principal
 CAP_CONTROL = "control"   # a typed, object/right-bound grant, never an auth credential
 CAP_PASSWORD = "password"   # a recovered cleartext password (SECRET) -> looted credential
 CAP_PFX = "pfx"             # a recovered certificate/private-key bundle (SECRET)
@@ -95,7 +95,7 @@ class Capability:
     ``channel``    -- how the engine feeds it downstream (one of ``CAP_*``).
     ``value``      -- the concrete artifact (a ccache PATH, an NT hash, ...). May
                       be a SECRET (see :data:`_SECRET_CHANNELS`).
-    ``principal``  -- the principal this credential acts as (e.g. ``dc01$``), so a
+    ``principal``  -- the principal this credential acts as (e.g. ``<dc-account>$``), so a
                       downstream DCSync authenticates as the right identity (B1).
     """
     state: str

@@ -265,7 +265,7 @@ def _ace_block_fields(block: str) -> tuple[bool, list[str]]:
 def _principal_matches(principals: list[str], trustee_lower: str) -> bool:
     """True iff some principal equals the trustee exactly (case-insensitive), or
     its ``DOMAIN\\name`` component does. Exact match -- never a substring -- so
-    "jon.snow" does not pick up "jon.snow.backup" (or "jon.snow'backup")."""
+    "alice" does not pick up "alice.backup" (or "alice'backup")."""
     for p in principals:
         pl = p.lower()
         if pl == trustee_lower or pl.rsplit("\\", 1)[-1] == trustee_lower:

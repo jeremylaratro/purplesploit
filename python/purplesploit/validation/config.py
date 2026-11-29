@@ -2,8 +2,7 @@
 
 The UX (claude-mem #66142) requires the operator to set *all* inputs up front:
 domain, DC IP, credentials, extra targets, output dir. This dataclass is that
-single config object. It is target-agnostic -- nothing here is GOAD-specific;
-GOAD is only the authorized lab the recipes were proven against.
+single config object. Lab identities and targets are supplied by the operator.
 
 Secrets (password / NT hash / AES key) live here only to be passed to the
 Kerberos/impacket tooling; :meth:`ValidationConfig.redacted` strips them for any
@@ -25,7 +24,7 @@ _SAFE_LABEL = re.compile(r"[^A-Za-z0-9._-]+")
 def principal_base(username: Optional[str]) -> str:
     """The bare, lowercased account label used to derive recommended names.
 
-    ``NORTH\\joe`` / ``joe@north.local`` / ``joe`` all collapse to ``joe``. This
+    ``EXAMPLE\\joe`` / ``joe@example.test`` / ``joe`` all collapse to ``joe``. This
     is the seed for recommended defaults like ``<user>_escalation_test`` and
     ``<user>_cmp_delegation`` (the owner worked example, #66142).
     """
@@ -102,7 +101,7 @@ class ValidationConfig:
     # Raw-host -> canonical identity attributes for scoring. The proof-truth
     # facet keys on identity attributes (host_id/domain/principal/share). For a
     # generic target the operator maps each raw host/IP to the attributes the
-    # facet uses, e.g. {"192.168.56.10": {"host_id": "dc01"}}. Optional: when a
+    # facet uses, e.g. {"192.0.2.10": {"host_id": "example-dc"}}. Optional: when a
     # host is unmapped the receipt target carries the raw host only.
     host_aliases: dict[str, dict[str, Any]] = field(default_factory=dict)
 

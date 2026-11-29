@@ -985,7 +985,7 @@ class NTLMRelayProbe(PreconditionProbe):
     Review HIGH-1: this probe NEVER returns ``viable=False`` on signing alone.
     SMB-signing-True does NOT rule the technique out -- the executor also relays
     over LDAP (ntlm_relay ldap_rbcd), and DCs (which REQUIRE SMB signing) are the
-    prime LDAP/relay targets (GOAD truth: DCs via LDAP). So a positive signal
+    prime LDAP/relay targets (lab evidence: DCs via LDAP). So a positive signal
     (SMB off, or LDAP channel-binding/signing not enforced) -> ``viable``; anything
     else (signing enforced / unread) -> ``unknown`` (attempt anyway), so a real
     relay path is never wrongly skipped."""

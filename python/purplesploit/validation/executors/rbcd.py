@@ -8,8 +8,8 @@ Encodes the PROVEN RBCD recipe (claude-mem #66146), parameterized:
     nxc smb <victim> -k --use-kcache                  (ticket-backed access = PROOF)
     ROLLBACK: impacket-rbcd -action flush  +  impacket-addcomputer -delete  (verified)
 
-Proven + rolled back on GOAD meereen; the RBCD truth-vuln set is dc01/dc02
-(#66146). This executor is target-agnostic: the victim host, the new computer
+Proven and rolled back in an authorized lab; the proof-truth facet is
+operator-supplied. The victim host, the new computer
 name, the impersonated principal and the SPN are all recommended-default +
 operator-overridable params (the UX from #66142).
 

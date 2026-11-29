@@ -13,7 +13,7 @@ non-secret token over public identifiers only.
 Two honesty points carried from #66146:
 
 * ``verified_recipe = False`` -- the ms-Mcs-AdmPwd *read* is proven, but the
-  *login* was inconclusive on GOAD (the AD attribute is not synced to the
+  *login* was inconclusive on an authorized lab (the AD attribute is not synced to the
   member's local SAM, a lab quirk). The executor still attempts the full chain
   and records the real login predicate; when the quirk makes login fail the
   harness correctly returns ``not-proved`` -- the executor never fakes it.
@@ -22,8 +22,8 @@ Two honesty points carried from #66146:
   reads as ``inconclusive`` -- the executor surfaces the denial, never works
   around it.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): LAPS keys on
-``{host_id}`` (members srv02/srv03). ``target_identity`` resolves the finding
+Scoring identity (the operator-supplied proof-truth facet): LAPS keys on
+``{host_id}`` for operator-supplied members. ``target_identity`` resolves the finding
 host through ``config.host_aliases`` so the receipt target carries that
 ``host_id``.
 """
@@ -57,7 +57,7 @@ class LAPSExecutor(ValidationExecutor):
     technique_class = "laps"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = False      # read proved; login inconclusive on GOAD (#66146)
+    verified_recipe = False      # read proved; login inconclusive on an authorized lab (#66146)
     recipe_ref = ("LAPS = impacket-GetLAPSPassword -> local login "
                   "(read proven; local login has not been confirmed)")
 

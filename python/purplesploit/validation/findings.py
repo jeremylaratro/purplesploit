@@ -11,7 +11,7 @@ severity rules and are classified by ``category`` + the line marker.
 
 This module normalizes each raw finding into :class:`NormalizedFinding` and
 attaches the proof technique it can be validated by (matching the technique keys
-in ad-lab-harness ``truth/GOAD-proof.json``). Signals verified against aranum's
+in the operator-supplied proof-truth facet). Signals verified against aranum's
 ``report.py`` carry ``verified=True``; a few (CONSTRAINED-DELEG-PT,
 OPENSHARES-WRITE) are mapped on category + a plausible line marker and flagged
 ``verified=False`` -- see the architecture doc's "unverified assumptions".

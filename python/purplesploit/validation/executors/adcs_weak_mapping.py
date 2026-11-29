@@ -6,7 +6,7 @@ request alone is not proof. Authentication output must name the requested SAN
 URL SID and mapped principal, with no conflicting security-extension SID; the
 issued ticket must then authenticate to the target host. The operator supplies
 the target SID because the current finding schema does not carry it reliably.
-ESC9 was proved against GOAD on 2026-11-29. ESC16 additionally requires a
+ESC9 was proved against an authorized lab on 2026-11-29. ESC16 additionally requires a
 CA-level disabled-SID-extension marker before a request is attempted.
 """
 from __future__ import annotations
@@ -65,7 +65,7 @@ class ADCSESC9Executor(_WeakMappingExecutor):
     verified_recipe = True
     template_default = ""
     template_description = "Enrollable client-auth template with NoSecurityExtension."
-    recipe_ref = ("GOAD-verified ADCS-ESC9 + ESC6: certipy req -template <NoSecurityExtension> "
+    recipe_ref = ("Lab-verified ADCS-ESC9 + ESC6: certipy req -template <NoSecurityExtension> "
                   "-upn <target> -sid <target SID>; auth must show SAN URL SID and "
                   "mapped target principal; nxc -k proves ticket-backed access; "
                   "destroy issued key material")
@@ -73,10 +73,10 @@ class ADCSESC9Executor(_WeakMappingExecutor):
 
 class ADCSESC16Executor(_WeakMappingExecutor):
     technique = "ADCS-ESC16"
-    verified_recipe = True  # GOAD CA-wide fixture proved; stock CA has no ESC16 flag
+    verified_recipe = True  # an authorized lab CA-wide fixture proved; stock CA has no ESC16 flag
     template_default = "User"
     template_description = "Client-auth template on a CA with SID extension globally disabled; prefer V2."
-    recipe_ref = ("GOAD-fixture-verified ADCS-ESC16 + ESC6: certipy req -template <client-auth> "
+    recipe_ref = ("Lab-fixture-verified ADCS-ESC16 + ESC6: certipy req -template <client-auth> "
                   "-upn <target> -sid <target SID>; auth must show SAN URL SID and "
                   "mapped target principal; nxc -k proves ticket-backed access; "
                   "destroy issued key material")

@@ -126,7 +126,7 @@ class GenericAllExecutor(ValidationExecutor):
     mutating = True
     destructive = True        # conservative class-level flag -- see module docstring
     crack_dependent = True    # ditto (the spn_kerberoast pivot)
-    verified_recipe = True        # lab-proven on GOAD 26NOV2026 (shadow_creds pivot, essos/jorah.mormont, scored proved+clean)
+    verified_recipe = True        # validated in an authorized lab 26NOV2026 (shadow_creds pivot, a test principal, scored proved+clean)
     pre = frozenset({states.S0_USER_CREDS, states.S_ACL_CONTROL})
     eff = frozenset({states.S_ACL_CRED, states.S_IMPERSONATION_TGT})
     recipe_ref = ("T3 GENERIC-ALL = dacledit read (confirm precondition GenericAll/"
