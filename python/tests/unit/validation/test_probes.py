@@ -391,6 +391,21 @@ def test_get_probe_unknown_technique_is_none():
     assert get_probe(None) is None
 
 
+def test_share_loot_nfs_starts_without_credentials(tmp_path):
+    runner = _Runner()
+    finding = _kerb_finding()
+    anonymous_nfs = get_probe("SHARE-LOOT").check(
+        _ctx(_cfg(username=None, password=None, share_protocol="nfs"), runner, tmp_path),
+        finding)
+    anonymous_smb = get_probe("SHARE-LOOT").check(
+        _ctx(_cfg(username=None, password=None, share_protocol="smb"), runner, tmp_path),
+        finding)
+    assert anonymous_nfs.viable and not anonymous_nfs.unknown
+    assert anonymous_nfs.evidence["protocol"] == "nfs"
+    assert not anonymous_smb.viable and not anonymous_smb.unknown
+    assert runner.calls == []
+
+
 def test_dcsync_probe_confirms_direct_domain_admin_member(tmp_path):
     output = ("LDAP dc 389 [+] Response for object: CN=da\n"
               "LDAP dc 389 sAMAccountName da\n"

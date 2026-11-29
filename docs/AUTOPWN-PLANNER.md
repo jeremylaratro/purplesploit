@@ -1,4 +1,4 @@
-# Autopwn planner (ADR-003 Phase 4a)
+# Autopwn planner and execution loop (ADR-003 Phase 4)
 
 `purplesploit-validate autopwn` inspects posture from the configured start identity
 and prints eligible projected alternatives, whether each technique could produce
@@ -40,8 +40,21 @@ reads only. LAPS password reads, credential-store selection (`--as-cred`), signi
 key file reads, reveal options, ADCS endpoint discovery, and active coercion scans
 are excluded. Unavailable or unverified posture cannot become an eligible hop.
 
-`--execute` always errors with `execution not yet supported (Phase 4b)`, including
-when execution authorization flags are supplied. There is no execution loop.
+`--execute` enables the separate, gated execution loop. It requires `--yes`,
+`--allow-destructive`, and an explicit scope. The loop prints a warning and
+requires the `EXECUTE` acceptance phrase unless `--dangerous` is also supplied.
+It probes each identity, executes only eligible credential-producing or
+goal-reaching edges, stores recovered credentials privately, and re-scopes to
+each gained identity. Annotated capability edges can also form a causal path
+through the modular chain engine. Every dispatched destination is fenced; a
+mutating hop with unverified rollback halts the run.
+
+For `SHARE-LOOT`, anonymous NFS export discovery is eligible without an
+initial SMB credential. A named credential found in a fetched NFS file can
+enter the same private credential frontier as any other producer. A share
+inventory without a usable credential does not establish the looted-credential
+goal. A bounded GOAD lab proof of a staged NFS credential through ESC1 to
+DCSync is recorded in the sibling harness repository.
 
 SIGINT, `--kill-file <sentinel>`, `--max-hops`, and `--max-time` are checked before
 every candidate expansion and tool launch. The hop budget counts candidate
