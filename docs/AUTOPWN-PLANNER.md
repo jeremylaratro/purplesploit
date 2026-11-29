@@ -76,6 +76,12 @@ inventory without a usable credential does not establish the looted-credential
 goal. A bounded GOAD lab proof of a staged NFS credential through ESC1 to
 DCSync is recorded in the sibling harness repository.
 
+For ADCS ESC1/2/3/4/9/13, the `ESC` number identifies a weakness, not a
+certificate template name. The engine uses a template named in the finding or
+requires an explicit `--param ADCS-ESC1.template=ActualTemplate` selector
+(replace the technique and name for the selected route). It will not try a
+lab-specific `ESC1`/`ESC2`/`ESC3`/`ESC4`/`ESC9`/`ESC13` name by default.
+
 SIGINT, `--kill-file <sentinel>`, `--max-hops`, and `--max-time` are checked before
 every candidate expansion and tool launch. The hop budget counts candidate
 expansions, including skipped candidates; tool timeouts are capped by the remaining

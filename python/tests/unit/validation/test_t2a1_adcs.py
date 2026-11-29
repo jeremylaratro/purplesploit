@@ -130,11 +130,19 @@ def test_registration_mapping_defaults_and_preview(tmp_path, technique):
         assert "-on-behalf-of" in plan.steps_preview[1]
 
 
-@pytest.mark.parametrize("technique,default", zip(TECHNIQUES, ["ESC2", "ESC3", "User"]))
-def test_template_fallback(tmp_path, technique, default):
+@pytest.mark.parametrize("technique", ["ADCS-ESC2", "ADCS-ESC3"])
+def test_named_template_is_required_without_a_finding(tmp_path, technique):
     ex, ctx, finding, _ = _setup(tmp_path, technique)
     finding.entity.pop("template")
-    assert ex.plan(ctx, finding).params["template"].value == default
+    with pytest.raises(ValueError, match="template: a value is required"):
+        ex.plan(ctx, finding)
+    assert ex.plan(ctx, finding, {"template": "EngagementTemplate"}).params["template"].value == "EngagementTemplate"
+
+
+def test_standard_user_template_fallback(tmp_path):
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC6")
+    finding.entity.pop("template")
+    assert ex.plan(ctx, finding).params["template"].value == "User"
 
 
 @pytest.mark.parametrize("technique", TECHNIQUES)

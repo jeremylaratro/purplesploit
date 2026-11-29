@@ -16,7 +16,7 @@ from ._adcs_request_common import ADCSRequestExecutor
 class ADCSESC3Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC3"
     verified_recipe = True
-    template_default = "ESC3"
+    template_default = ""
     template_description = "Enrollment Agent template used for the first certificate."
     recipe_ref = ("GOAD-verified ADCS-ESC3: req Enrollment Agent -> req -pfx <EA> "
                   "-on-behalf-of <DOMAIN\\victim> -> auth (PKINIT) -> nxc smb --use-kcache; "

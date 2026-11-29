@@ -131,8 +131,10 @@ def test_operator_params_complete_discovery_eligibility(tmp_path, monkeypatch):
             ctx, ["winterfell"], allow_destructive=True, params=params)
             if v.technique == "ADCS-ESC1")
     assert "ca" in esc1().missing_params
-    assert esc1({"ADCS-ESC1": {"ca": "north-CA"}}).eligible_for_autoexploit
-    invalid = esc1({"ADCS-ESC1": {"ca": "north-CA", "invalid": "secret"}})
+    assert "template" in esc1({"ADCS-ESC1": {"ca": "north-CA"}}).missing_params
+    assert esc1({"ADCS-ESC1": {"ca": "north-CA", "template": "DiscoveredTemplate"}}).eligible_for_autoexploit
+    invalid = esc1({"ADCS-ESC1": {"ca": "north-CA", "template": "DiscoveredTemplate",
+                                     "invalid": "secret"}})
     assert invalid.missing_params == ["<invalid_params>"]
     assert "secret" not in str(invalid.to_dict())
 

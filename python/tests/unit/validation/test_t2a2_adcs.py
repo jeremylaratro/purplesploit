@@ -153,10 +153,12 @@ def test_esc4_registration_mapping_defaults_and_preview(tmp_path):
     assert len(plan.steps_preview) == 6
 
 
-def test_esc4_template_fallback(tmp_path):
+def test_esc4_template_requires_finding_or_selector(tmp_path):
     ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC4", _ESC4Runner())
     finding.entity.pop("template")
-    assert ex.plan(ctx, finding).params["template"].value == "ESC4"
+    with pytest.raises(ValueError, match="template: a value is required"):
+        ex.plan(ctx, finding)
+    assert ex.plan(ctx, finding, {"template": "WritableTemplate"}).params["template"].value == "WritableTemplate"
 
 
 def test_esc4_push_enroll_and_verified_restore(tmp_path):

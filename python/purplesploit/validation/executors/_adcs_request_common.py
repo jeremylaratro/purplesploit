@@ -28,7 +28,7 @@ from .base import StepRecord, redact_argv
 
 
 class ADCSRequestExecutor(ADCSESC1Executor):
-    """ESC1 flow with recipe-specific template defaults and request stages."""
+    """ESC1 flow with finding-bound templates and recipe-specific request stages."""
 
     verified_recipe = False
     template_default = ""
@@ -56,8 +56,8 @@ class ADCSRequestExecutor(ADCSESC1Executor):
                         recommended=(finding.entity or {}).get("template")
                         or self.template_default,
                         description=self.template_description,
-                        rationale="Finding's template, else the recipe convention; "
-                                  "override for the engagement.")
+                        rationale="Use the finding's template or supply an explicit "
+                                  "engagement selector if none was discovered.")
                 if spec.name == "template" else spec
                 for spec in super().param_specs(ctx, finding)]
 

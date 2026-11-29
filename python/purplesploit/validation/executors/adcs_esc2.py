@@ -12,7 +12,7 @@ from ._adcs_request_common import ADCSRequestExecutor
 class ADCSESC2Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC2"
     verified_recipe = True
-    template_default = "ESC2"
+    template_default = ""
     template_description = "Any-Purpose / no-EKU certificate template to request."
     recipe_ref = ("GOAD-verified ADCS-ESC2: certipy-ad req -template <ESC2> -upn <victim> "
                   "-> auth (PKINIT) -> nxc smb --use-kcache; verified key-material destruction")

@@ -28,7 +28,7 @@ class ADCSESC4Executor(ADCSRequestExecutor):
 
     technique = "ADCS-ESC4"
     verified_recipe = True
-    template_default = "ESC4"
+    template_default = ""
     template_description = ("The certificate template whose PKI configuration will be "
                             "rewritten (an ESC4 writable-ACL template).")
     recipe_ref = ("GOAD-verified ADCS-ESC4: certipy-ad template -template <T> "

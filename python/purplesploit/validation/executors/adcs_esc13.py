@@ -26,7 +26,7 @@ _PRINCIPAL = re.compile(r"Using principal:\s*['\"]?([^'\"\s]+)", re.I)
 class ADCSESC13Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC13"
     verified_recipe = True
-    template_default = "ESC13"
+    template_default = ""
     template_description = "Client-authentication template with issuance-policy linked group."
     recipe_ref = ("GOAD-verified ADCS-ESC13: confirm linked group and baseline non-admin "
                   "access; request own ESC13 certificate -> PKINIT -> require new "
