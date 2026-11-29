@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import discovery, probes, states
+from .bloodhound_collect import collect_identity_graph
 from .bloodhound_rank import BloodHoundRanker
 from .credential_store import CredentialStore
 from .executors import IMPLEMENTED, get_executor
@@ -420,7 +421,7 @@ def recognized_destinations(argv):
         for token in argv:
             if isinstance(token, str) and "/" in token and "@" in token.split("/", 1)[1]:
                 hosts.append(token.rsplit("@", 1)[1])
-    for flag in ("-dc-ip", "-target-ip"):
+    for flag in ("-dc-ip", "-target-ip", "-dc", "-ns", "-gc"):
         if flag in argv:
             i = argv.index(flag)
             if i + 1 < len(argv):
@@ -488,7 +489,7 @@ def _execute_warning(fence, goal):
 def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S_DA,
             max_hops=1000, max_time=300, kill_file=None, params=None, runner=None,
             dangerous=False, warn_fn=None, prompt_fn=None, clock=time.monotonic,
-            discover=None, bloodhound_source=None):
+            discover=None, bloodhound_source=None, bloodhound_rescan=False):
     """Run the fenced, gated autopwn EXECUTION loop. Returns a PUBLIC-only report
     and writes a PUBLIC-only append-only audit (``autopwn.execute.v1``).
 
@@ -640,6 +641,24 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                     event("skipped_out_of_scope", target=host_name(h), in_scope=False)
                             continue
                         event("identity_entered", in_scope=True)
+                        if bloodhound_rescan and goal == states.S_DA:
+                            try:
+                                admission.check()
+                                remaining = min(active_cfg.tool_timeout_s,
+                                    max(0.001, admission.max_time -
+                                        (admission.clock() - admission.started)))
+                                refreshed = collect_identity_graph(active_cfg, safe, fence,
+                                                                    remaining)
+                                admission.check()
+                                if refreshed is not None:
+                                    bh_graph = refreshed
+                                    event("path_data_refreshed")
+                                elif active_cfg.username:
+                                    event("path_data_unavailable")
+                            except PlanStopped:
+                                raise
+                            except Exception:
+                                event("path_data_unavailable")
                         verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
                         if bh_graph is not None and goal == states.S_DA:
                             ranked = BloodHoundRanker(bh_graph, active_cfg.domain).rank(

@@ -161,6 +161,15 @@ def test_execute_all_gate_flags_present_dispatches(monkeypatch, tmp_path, capsys
     assert SECRET not in out
 
 
+def test_bloodhound_rescan_requires_execute_before_config_read(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "build_config", forbid)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+                  "--bloodhound-rescan"])
+    assert exc.value.code == 2
+    assert "require autopwn --execute" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("option", ["--as-cred", "--forge-key-file", "--forge-key-nt-file"])
 def test_cli_never_loads_secret_files_or_store(option, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_read_key", forbid)
@@ -976,6 +985,88 @@ def test_missing_bloodhound_archive_keeps_runtime_probe_authority(tmp_path):
     assert report["executed_path"][0]["technique"] == "DCSYNC"
     assert any(e["outcome"] == "path_data_unavailable" for e in report["events"])
     assert "missing.zip" not in json.dumps(report) + audit_text(tmp_path)
+
+
+def test_bloodhound_rescan_uses_each_scoped_identity_and_removes_archives(tmp_path):
+    from pathlib import Path
+    from zipfile import ZipFile
+
+    class CollectorRunner(ExecRunner):
+        def __init__(self):
+            super().__init__()
+            self.collectors = []
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            self.calls.append(list(argv))
+            if argv[0] == "bloodhound-python":
+                self.collectors.append((argv[argv.index("-u") + 1], timeout))
+                with ZipFile(Path(cwd) / "collection.zip", "w") as archive:
+                    archive.writestr("users.json", json.dumps({
+                        "meta": {"type": "users"}, "data": [{"ObjectIdentifier": "svc",
+                        "Properties": {"name": "SVC@LAB.EXAMPLE"}}]}))
+                return RunResult(0)
+            return _asrep_hook(argv)
+
+    runner = CollectorRunner()
+    def discover(ctx, hosts):
+        return ([Verdict("ASREP", HOST)] if ctx.config.username == "operator" else
+                [Verdict("DCSYNC", DC)] if ctx.config.username == "svc" else [])
+
+    report = run_exec(tmp_path, discover, runner, bloodhound_rescan=True,
+                      params={"ASREP": {"principal": "svc"}}, max_hops=2)
+    assert report["status"] == "goal_reached"
+    assert [name for name, _ in runner.collectors] == ["operator", "svc"]
+    assert all(0 < timeout <= 30 for _, timeout in runner.collectors)
+    assert sum(e["outcome"] == "path_data_refreshed" for e in report["events"]) == 2
+    assert not list(tmp_path.glob(".bh-*"))
+    assert all(secret not in json.dumps(report) + audit_text(tmp_path)
+               for secret in (EXEC_SECRET, CRACKED))
+
+
+def test_bloodhound_rescan_refuses_unfenced_dc_before_collector_launch(tmp_path):
+    from purplesploit.validation.bloodhound_collect import collect_identity_graph
+
+    cfg = exec_cfg(tmp_path, kdc_host=OUT)
+    runner = ExecRunner()
+    graph = collect_identity_graph(cfg, runner,
+                                   autopwn.ScopeFence.parse(hosts=[DC, HOST]), 30)
+    assert graph is None
+    assert not runner.calls
+
+
+@pytest.mark.parametrize("auth,flag,value", [
+    ({"password": "collection-pw-93"}, "-p", "collection-pw-93"),
+    ({"nt_hash": "a" * 32}, "--hashes", ":" + "a" * 32),
+    ({"aes_key": "b" * 64}, "-aesKey", "b" * 64),
+    ({}, "-k", "-no-pass"),
+])
+def test_bloodhound_rescan_routes_auth_in_private_collector_only(
+        tmp_path, monkeypatch, auth, flag, value):
+    from pathlib import Path
+    from zipfile import ZipFile
+    from purplesploit.validation.bloodhound_collect import collect_identity_graph
+
+    class CollectorRunner:
+        def __init__(self):
+            self.argv = None
+
+        def run(self, argv, *, timeout=None, cwd=None):
+            self.argv = argv
+            with ZipFile(Path(cwd) / "collection.zip", "w") as archive:
+                archive.writestr("users.json", json.dumps({
+                    "meta": {"type": "users"}, "data": []}))
+            return RunResult(0)
+
+    if flag == "-k":
+        monkeypatch.setenv("KRB5CCNAME", str(tmp_path / "private.ccache"))
+    cfg_opts = {"password": None, **auth}
+    cfg = exec_cfg(tmp_path, **cfg_opts)
+    runner = CollectorRunner()
+    graph = collect_identity_graph(cfg, runner,
+                                   autopwn.ScopeFence.parse(hosts=[DC, HOST]), 5)
+    assert graph is not None
+    assert runner.argv[runner.argv.index(flag) + 1] == value
+    assert not list(tmp_path.glob(".bh-*"))
 
 
 def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):
