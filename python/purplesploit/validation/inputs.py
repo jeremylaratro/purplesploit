@@ -29,6 +29,7 @@ TARGET_PARAM = {
     "ADCS-ESC1": "ca_host", "ADCS-ESC2": "ca_host", "ADCS-ESC3": "ca_host",
     "ADCS-ESC4": "ca_host", "ADCS-ESC5": "pki_object_dn", "ADCS-ESC6": "ca_host", "ADCS-ESC7": "ca_host",
     "ADCS-ESC7-PENDING": "ca_host",
+    "ADCS-ESC7-OFFICER": "ca_host",
     "ADCS-ESC9": "ca_host", "ADCS-ESC10": "ca_host",
     "ADCS-ESC16": "ca_host", "ADCS-ESC13": "ca_host", "ADCS-ESC15": "ca_host",
     "ADCS-ESC15-CLIENT-AUTH": "ca_host",

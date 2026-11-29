@@ -73,7 +73,8 @@ def candidate_findings(cfg, hosts, *, params=None,
                 ex = get_executor(tech)
                 out.append(NormalizedFinding(
                     source={}, finding_id=f"discover-{tech}", host=host,
-                    technique=tech, technique_class=ex.technique_class, entity={}))
+                    technique=tech, technique_class=ex.technique_class, entity={},
+                    _overrides=(params or {}).get(tech) or {}))
         return out
     for tech in sorted(IMPLEMENTED):
         selected = host_list
@@ -102,7 +103,8 @@ def candidate_findings(cfg, hosts, *, params=None,
             ex = get_executor(tech)
             out.append(NormalizedFinding(
                 source={}, finding_id=f"discover-{tech}", host=host,
-                technique=tech, technique_class=ex.technique_class, entity={}))
+                technique=tech, technique_class=ex.technique_class, entity={},
+                _overrides=bound))
     return out
 
 
@@ -297,8 +299,12 @@ def build_verdicts(ctx, hosts, allow_destructive: bool = False,
     allow = bool(getattr(ctx.config, "allow_destructive", False) or allow_destructive)
     pctx = _probe_ctx(ctx, probe_timeout)
     r = recon(pctx)                                          # shared, once
-    cands = (candidate_findings(ctx.config, hosts, params=params, route_by_params=True)
-             if route_by_params else candidate_findings(ctx.config, hosts))
+    if route_by_params:
+        cands = candidate_findings(ctx.config, hosts, params=params, route_by_params=True)
+    elif params:
+        cands = candidate_findings(ctx.config, hosts, params=params)
+    else:
+        cands = candidate_findings(ctx.config, hosts)
     verdicts: list[Optional[TechniqueVerdict]] = [None] * len(cands)
     to_probe: list[int] = []
     for i, finding in enumerate(cands):

@@ -705,6 +705,34 @@ class ADCSESC7PendingProbe(_ADCSRequestProbe):
     esc = "ESC7"
 
 
+class ADCSESC7OfficerProbe(PreconditionProbe):
+    """Read exact CA roles; group-derived ManageCA remains unknown."""
+    technique = "ADCS-ESC7-OFFICER"
+
+    def check(self, ctx, finding):
+        from .executors.adcs_esc7_officer import ADCSESC7OfficerExecutor, _has_direct_member
+
+        ex = ADCSESC7OfficerExecutor()
+        selectors = {**(finding.entity or {}), **(finding._overrides or {})}
+        ca = selectors.get("ca")
+        account = ex._officer(ctx.config)
+        if not ca or not account:
+            return ProbeResult(True, "CA or operator identity unavailable", unknown=True)
+        scheme = selectors.get("ldap_scheme")
+        managers = ex._read_ca_role(ctx, ca, scheme, role="ManageCa")
+        officers = ex._read_ca_role(ctx, ca, scheme)
+        if managers is None or officers is None:
+            return ProbeResult(True, "CA ACL read unavailable", unknown=True)
+        if _has_direct_member(officers, account):
+            return ProbeResult(False, "operator already has officer role; use pending route",
+                               {"officer_present": True})
+        if _has_direct_member(managers, account):
+            return ProbeResult(True, "operator has direct ManageCA and no officer role",
+                               {"manage_ca_direct": True, "officer_present": False})
+        return ProbeResult(True, "ManageCA may be granted through a group", unknown=True,
+                           evidence={"manage_ca_direct": False, "officer_present": False})
+
+
 class ADCSESC9Probe(_ADCSRequestProbe):
     technique = "ADCS-ESC9"
     esc = "ESC9"
@@ -1654,6 +1682,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     ADCSESC2Probe, ADCSESC3Probe, ADCSESC6Probe,
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
     ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC7PendingProbe,
+    ADCSESC7OfficerProbe,
     ADCSESC9Probe, ADCSESC10Probe, ADCSESC13Probe,
     ADCSESC15Probe,
     ADCSESC15ClientAuthProbe,
