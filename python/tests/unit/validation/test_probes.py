@@ -382,7 +382,8 @@ def test_registry_covers_all_fifteen_techniques():
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure
-        "ADCS-ESC4", "ADCS-ESC7", "ADCS-ESC9", "ADCS-ESC10", "ADCS-ESC16"}  # T2: ADCS additions
+        "ADCS-ESC4", "ADCS-ESC7", "ADCS-ESC9", "ADCS-ESC10",
+        "ADCS-ESC15", "ADCS-ESC16"}  # T2: ADCS additions
 
 
 def test_get_probe_unknown_technique_is_none():

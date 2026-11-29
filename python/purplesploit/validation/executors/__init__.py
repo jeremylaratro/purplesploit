@@ -35,6 +35,7 @@ from .adcs_esc4 import ADCSESC4Executor
 from .adcs_esc7 import ADCSESC7Executor
 from .adcs_weak_mapping import ADCSESC9Executor, ADCSESC16Executor
 from .adcs_esc10 import ADCSESC10Executor
+from .adcs_esc15 import ADCSESC15Executor
 from .coercion import CoercionExecutor
 from .ntlm_relay import NTLMRelayExecutor
 from .unconstrained_deleg import UnconstrainedDelegExecutor
@@ -69,7 +70,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     # ADCS T2 A2 -- template and CA changes (recipe-known; not yet lab-proven).
     ADCSESC4Executor, ADCSESC7Executor,
     ADCSESC9Executor, ADCSESC16Executor,
-    ADCSESC10Executor,
+    ADCSESC10Executor, ADCSESC15Executor,
     # N1 -- ADCS relay fronts + the reusable DCSync terminal (b1).
     ESC8Executor, ESC11Executor, CertifriedExecutor, DCSyncExecutor,
     # T3 -- ACL / object-takeover edges. All 7 now real (GPO-ABUSE built last,
@@ -122,7 +123,7 @@ __all__ = [
     "ADCSESC1Executor", "ADCSESC2Executor", "ADCSESC3Executor", "ADCSESC6Executor",
     "ADCSESC4Executor", "ADCSESC7Executor",
     "ADCSESC9Executor", "ADCSESC16Executor",
-    "ADCSESC10Executor",
+    "ADCSESC10Executor", "ADCSESC15Executor",
     "CoercionExecutor", "NTLMRelayExecutor",
     "UnconstrainedDelegExecutor",
     "ESC8Executor", "ESC11Executor", "CertifriedExecutor", "DCSyncExecutor",

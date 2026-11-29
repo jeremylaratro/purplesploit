@@ -38,6 +38,14 @@ class ADCSRequestExecutor(ADCSESC1Executor):
         """Allow a recipe to demand evidence of the certificate's mapped identity."""
         return True
 
+    def _certificate_check(self, name, pfx):
+        """Optional local certificate check after issuance, before the next request.
+
+        Return (step name, positive predicate) or None. A negative predicate
+        stops the chain while the registered key-material teardown still runs.
+        """
+        return None
+
     def param_specs(self, ctx, finding):
         return [replace(spec,
                         recommended=(finding.entity or {}).get("template")
@@ -130,6 +138,14 @@ class ADCSRequestExecutor(ADCSESC1Executor):
                 errors.append(f"{name}_failed")
                 return finish()
             mutation["applied"] = True
+            check = self._certificate_check(name, pfx)
+            if check is not None:
+                check_name, check_ok = check
+                steps.append(StepRecord(name=check_name, ok=check_ok,
+                                        argv_display=[], returncode=None))
+                if not check_ok:
+                    errors.append(f"{check_name}_failed")
+                    return finish()
 
         argv = ["certipy-ad", "auth", "-pfx", pfx, "-dc-ip", cfg.dc_ip]
         res = ctx.runner.run(argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
