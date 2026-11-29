@@ -20,6 +20,7 @@
     {"id": "adcs/2/1", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC1"]},
     {"id": "adcs/2/3", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC2"]},
     {"id": "adcs/2/4", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC3"]},
+    {"id": "adcs/2/7", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC3"]},
     {"id": "adcs/2/8", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC3"]},
     {"id": "adcs/2/9", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC13"]},
     {"id": "adcs/2/10", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC13"]},
