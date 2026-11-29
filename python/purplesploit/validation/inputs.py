@@ -18,6 +18,7 @@ TARGET_PARAM = {
     "ADD-MEMBER": "group", "TARGETED-KERBEROAST": "victim",
     "WRITE-DACL": "target", "WRITE-OWNER": "target", "GENERIC-ALL": "target",
     "FORCE-CHANGE-PASSWORD": "victim", "DCSYNC": "dc_host",
+    "NTDS-DUMP": "dc_host", "DPAPI-BACKUP-KEY": "dc_host",
     "KERBEROAST": "principal", "ASREP": "principal", "SHADOW-CREDS": "account",
     "LAPS": "target_host", "RBCD": "delegate_to",
     "CONSTRAINED-DELEG-PT": "target_host", "OPENSHARES-WRITE": "share",
@@ -61,7 +62,7 @@ def finding_from_inputs(ctx, edge, target=None, params=None):
     target_param = TARGET_PARAM[edge.technique]
     if target is not None:
         overrides.setdefault(target_param, target)
-    if edge.technique == "DCSYNC":
+    if edge.technique in {"DCSYNC", "NTDS-DUMP", "DPAPI-BACKUP-KEY"}:
         overrides.setdefault("dc_host", ctx.config.dc_ip)
     host = overrides.get(target_param) or ""
     entity = {}

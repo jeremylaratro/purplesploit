@@ -27,7 +27,9 @@ def test_base_states_are_distinct_nonempty_strings():
             # SHARELOOT S4 addition (usable looted credential).
             states.S_LOOTED_CREDS,
             # Domain DPAPI backup key, held as a secret-bearing capability.
-            states.S_DPAPI_BACKUP_KEY]
+            states.S_DPAPI_BACKUP_KEY,
+            # Full-domain replication, backed by a completed dump capability.
+            states.S_DOMAIN_HASHES]
     assert all(isinstance(s, str) and s for s in base)
     assert len(set(base)) == len(base)                   # no collisions
     assert set(base) == set(states.BASE_STATES)
