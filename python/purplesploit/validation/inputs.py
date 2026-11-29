@@ -48,6 +48,7 @@ TARGET_PARAM = {
     "SIGNING-RELAY": "hosts",
     "TIMEROAST": "dc_host",
     "HOST-FILE-SEARCH": "target_host",
+    "CA-KEY-BACKUP": "ca_host",
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.
@@ -57,7 +58,7 @@ PUBLIC_ENTITY = frozenset({
     "spn", "pivot", "host", "ca_host", "ca", "template", "pki_object_dn", "gpo_guid", "linked_host",
     "share", "hosts", "account", "target_host", "self_host", "victim_dc", "relay_target",
     # T4 ticket-forging public params (never the signing key).
-    "reauth_target", "service_host", "forged_user", "groups", "user_id",
+    "reauth_target", "service_host", "forged_user", "groups", "user_id", "ca_config",
     "domain_sid", "user_sid", "impersonate",
 })
 

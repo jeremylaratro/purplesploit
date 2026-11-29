@@ -377,6 +377,7 @@ def test_registry_covers_all_implemented_techniques():
         "TARGETED-KERBEROAST", "FORCE-CHANGE-PASSWORD",
         "GENERIC-ALL", "GPO-ABUSE",                              # T3: ACL edges (all 7)
         "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
+        "CA-KEY-BACKUP",                                        # CA signing-key producer
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
         "SHARE-LOOT", "GMSA-READ", "SAM-DUMP", "LSA-DUMP",     # credential reads
         "PASS-THE-HASH",                                         # NT-hash login

@@ -44,7 +44,7 @@ from .. import states
 from ..executors.base import (
     ValidationExecutor, ExecutorContext, Capability,
     CAP_CCACHE, CAP_NT_HASH, CAP_AES_KEY, CAP_PASSWORD, CAP_PRINCIPAL, CAP_NONE,
-    CAP_CONTROL, CAP_DPAPI_KEY, ControlGrant,
+    CAP_CONTROL, CAP_DPAPI_KEY, CAP_PFX, ControlGrant,
 )
 
 OPERATOR_SEED = "operator-seed"
@@ -214,6 +214,8 @@ class ChainEngine:
                 input_caps["password"] = cap.value
             elif cap.channel == CAP_DPAPI_KEY and cap.value:
                 input_caps["dpapi_backup_key"] = cap.value
+            elif cap.channel == CAP_PFX and cap.value:
+                input_caps["pfx"] = cap.value
             elif cap.channel == CAP_PRINCIPAL and cap.value:
                 input_caps["principal"] = cap.value
             if cap.principal and "principal" not in input_caps:
@@ -233,7 +235,7 @@ class ChainEngine:
             if st.startswith("control:"):
                 if entry.capability is None or not edge.accepts_control(ctx, finding, entry.capability):
                     continue
-            elif st == states.KRBTGT:
+            elif st in (states.KRBTGT, states.S_CA_SIGNING_KEY):
                 # H4: a signing-key state (krbtgt) is consumable only when the edge
                 # positively ACCEPTS the threaded key -- channel + key format + not a
                 # placeholder + principal/domain binding. A valueless/placeholder key

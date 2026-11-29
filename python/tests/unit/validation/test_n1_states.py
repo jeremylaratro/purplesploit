@@ -30,6 +30,8 @@ def test_base_states_are_distinct_nonempty_strings():
             states.S_NT_HASH_CREDS,
             # Domain DPAPI backup key, held as a secret-bearing capability.
             states.S_DPAPI_BACKUP_KEY,
+            # Verified CA signing-key PFX, routed privately into Golden Certificate.
+            states.S_CA_SIGNING_KEY,
             # Full-domain replication, backed by a completed dump capability.
             states.S_DOMAIN_HASHES]
     assert all(isinstance(s, str) and s for s in base)
