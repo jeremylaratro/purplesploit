@@ -1,4 +1,9 @@
 """Tests for the OCD AD mind-map capability registry."""
+import json
+from pathlib import Path
+
+import pytest
+
 from purplesploit.capabilities import ocd
 
 
@@ -22,3 +27,45 @@ def test_coverage_report_runs():
     report = ocd.coverage_report()
     assert "capability coverage" in report
     assert "crack_hash" in report
+    assert "Subject audit:" in report
+
+
+def test_subject_audit_matches_source_taxonomy():
+    source = Path(__file__).resolve().parents[4] / "docs/research/data/ocd-ad-mindmap-2025.03.taxonomy.json"
+    taxonomy = json.loads(source.read_text())
+    expected = {(key, subject["title"])
+                for key, category in taxonomy["categories"].items() if key != "authors"
+                for subject in category["subjects"]}
+    rows = ocd.subject_coverage()
+    assert len(rows) == len(expected) == 128
+    assert {(row.category, row.subject) for row in rows} == expected
+    assert sum(row.module_scope == "UNMAPPED" for row in rows) > 0
+    assert "OCD subjects: 128 total" in ocd.subject_report()
+
+
+def test_subject_audit_rejects_stale_executor_and_duplicate(tmp_path):
+    claim = {"category": "valid_user", "subject": "ASREPRoast",
+             "module_scope": "COMPLETE", "executors": ["NO-SUCH-EXECUTOR"]}
+    path = tmp_path / "claims.json"
+    path.write_text(json.dumps({"schema": "ocd-subject-coverage/1", "claims": [claim]}))
+    with pytest.raises(ValueError, match="unimplemented executors"):
+        ocd.subject_coverage(path)
+    claim["executors"] = ["ASREP"]
+    path.write_text(json.dumps({"schema": "ocd-subject-coverage/1",
+                                "claims": [claim, claim]}))
+    with pytest.raises(ValueError, match="duplicate subject"):
+        ocd.subject_coverage(path)
+    claim["executors"] = []
+    claim["modules"] = ["recon/does_not_exist"]
+    path.write_text(json.dumps({"schema": "ocd-subject-coverage/1", "claims": [claim]}))
+    with pytest.raises(ValueError, match="absent modules"):
+        ocd.subject_coverage(path)
+
+
+def test_subject_recipe_verification_does_not_inflate_broad_scope():
+    by_key = {(row.category, row.subject): row for row in ocd.subject_coverage()}
+    certifried = by_key[("know_vuln_auth", "Certifried (CVE-2022-26923)")]
+    assert certifried.module_scope == "PARTIAL"
+    assert certifried.recipe_verified is False
+    assert by_key[("adcs", "Misconfigured Certificate Authority")].module_scope == "PARTIAL"
+    assert by_key[("no_creds", "Poisoning")].module_scope == "UNMAPPED"
