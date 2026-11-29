@@ -302,7 +302,16 @@ def test_close_unmounts_when_flag_unset_but_really_mounted(tmp_path, monkeypatch
 def test_contained_dir_construction_failure_closes_root_fd(tmp_path, monkeypatch):
     # review HIGH: a post-open fstat failure must not leak the root fd.
     before = len(os.listdir("/proc/self/fd"))
-    monkeypatch.setattr(mount_reader.os, "fstat", lambda fd: (_ for _ in ()).throw(OSError("ESTALE")))
+    # Keep the injected failure local to mount_reader: patching os.fstat on the
+    # shared os module can also break pytest's own fd bookkeeping on CI.
+    class _OsWithStaleFstat:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def fstat(self, fd):
+            raise OSError("ESTALE")
+
+    monkeypatch.setattr(mount_reader, "os", _OsWithStaleFstat())
     with pytest.raises(OSError):
         _ContainedDir(str(tmp_path))
     assert len(os.listdir("/proc/self/fd")) <= before         # no descriptor leaked

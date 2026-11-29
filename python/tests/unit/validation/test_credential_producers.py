@@ -202,7 +202,9 @@ def test_ticket_snapshot_lifetime_follows_threaded_value(tmp_path):
     del cap, copied, artifact
     gc.collect()
     assert Path(threaded["ccache"]).read_bytes() == b"ticket bytes"
-    del threaded, env
+    # Drop the ancillary objects too: different Python versions retain a
+    # temporary reference to the test call's cache until the frame unwinds.
+    del threaded, env, ctx, edge, finding, overrides, runner
     gc.collect()
     assert not path.exists()
 
