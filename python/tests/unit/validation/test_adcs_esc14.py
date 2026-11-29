@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.serialization.pkcs12 import serialize_key_an
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import ADCSESC14Executor
 from purplesploit.validation.executors.base import (
     CAP_CCACHE,
@@ -88,7 +90,7 @@ class _Runner:
         raise AssertionError(argv[:2])
 
 
-def _run(tmp_path, runner):
+def _run(tmp_path, runner, *, retain=False):
     edge = ADCSESC14Executor()
     cfg = ValidationConfig(
         domain="example.test",
@@ -96,6 +98,7 @@ def _run(tmp_path, runner):
         username="victim$",
         password="fixture-password",
         output_dir=tmp_path,
+        retain_access=retain,
     )
     ctx = ExecutorContext(cfg, runner, AuthorizedLabProvider(True), tmp_path)
     finding = NormalizedFinding(
@@ -158,6 +161,40 @@ def test_esc14_failed_target_login_restores_populated_baseline(tmp_path):
     assert receipt["mutation"]["rollback"]["verified"]
     assert runner.mapping == ["X509:<SKI>prior", "X509:<I>second"]
     assert "esc14_target_login_failed" in receipt["errors"]
+
+
+def test_esc14_retain_access_keeps_mapping_and_private_bearers(tmp_path):
+    runner = _Runner(_pfx(), occupied=True)
+    _, ctx, _, receipt = _run(tmp_path, runner, retain=True)
+    assert receipt["complete"] and receipt["mutation"]["retained"]
+    assert not receipt["mutation"]["dirty"]
+    assert runner.set_calls == 1
+    assert runner.mapping[:2] == ["X509:<SKI>prior", "X509:<I>second"]
+    assert len(runner.mapping) == 3
+    store = CredentialStore.from_config(ctx.config)
+    entries = store.load()
+    assert {item["secret_type"] for item in entries} == {"pfx", "ccache"}
+    assert all(base64.b64decode(item["value"]) for item in entries)
+    assert store.path.stat().st_mode & 0o777 == 0o600
+    public = json.dumps(receipt)
+    assert "X509:<SKI>" not in public
+    assert "X509:<I>" not in public
+    assert "target ticket fixture" not in public
+    assert not list(tmp_path.glob(".esc14-*/*.pfx"))
+
+
+def test_esc14_failed_retention_restores_baseline(tmp_path, monkeypatch):
+    def fail_store(*args, **kwargs):
+        raise OSError("fixture failure")
+
+    monkeypatch.setattr(ADCSESC14Executor, "_retain_credentials", fail_store)
+    runner = _Runner(_pfx(), occupied=True)
+    _, ctx, _, receipt = _run(tmp_path, runner, retain=True)
+    assert not receipt["complete"]
+    assert receipt["mutation"]["rollback"]["verified"]
+    assert runner.mapping == ["X509:<SKI>prior", "X509:<I>second"]
+    assert "retention_persistence_failed" in receipt["errors"]
+    assert not CredentialStore.from_config(ctx.config).load()
 
 
 def test_esc14_rejects_upn_san_before_mapping(tmp_path):
