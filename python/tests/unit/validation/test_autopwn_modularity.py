@@ -11,21 +11,24 @@ import ast
 from itertools import permutations, product
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import pytest
 
-from purplesploit.validation import autopwn, cli, states
+from purplesploit.validation import autopwn, cli, discovery, states
 from purplesploit.validation.credential_store import CredentialStore
-from purplesploit.validation.executors import IMPLEMENTED
+from purplesploit.validation.executors import IMPLEMENTED, get_executor
 from purplesploit.validation.executors.base import (
-    CAP_PASSWORD, Credential, RunResult, ValidationExecutor,
+    CAP_PASSWORD, AuthorizedLabProvider, Credential, ExecutorContext, RunResult,
+    SecretReveal, ValidationExecutor,
 )
+from purplesploit.validation.findings import NormalizedFinding
 
 from .test_autopwn import (DC, HOST, CRACKED, EXEC_SECRET, ExecRunner, Verdict,
                            _asrep_hook, exec_cfg)
 
 
-def test_every_implemented_technique_has_a_discovery_and_handoff_contract():
+def test_every_implemented_technique_has_a_discovery_and_handoff_contract(tmp_path):
     from purplesploit.validation.probes import PROBE_REGISTRY
 
     # These four prove posture/action but issue no reusable authentication or
@@ -33,9 +36,41 @@ def test_every_implemented_technique_has_a_discovery_and_handoff_contract():
     # be a causal predecessor until they produce a typed output.
     standalone = {"ADCS-ESC10", "COERCION", "OPENSHARES-WRITE", "SIGNING-RELAY"}
     assert IMPLEMENTED <= PROBE_REGISTRY.keys()
+    candidates = discovery.candidate_findings(exec_cfg(tmp_path), [DC])
+    assert {finding.technique for finding in candidates} == IMPLEMENTED
     assert {name for name in IMPLEMENTED
             if not (autopwn.get_executor(name).recovers_credentials or
                     autopwn.get_executor(name).eff)} == standalone
+
+
+@pytest.mark.parametrize("technique", sorted(
+    name for name in IMPLEMENTED if get_executor(name).recovers_credentials))
+def test_every_declared_recoverer_emits_the_same_typed_credential_contract(
+        tmp_path, technique):
+    """The generic engine can consume every declared producer's runtime type.
+
+    Actual extraction and authentication predicates have their own executor
+    tests. This gate pins the shared, named-secret handoff across the registry.
+    """
+    edge = get_executor(technique)
+    cfg = exec_cfg(tmp_path)
+    ctx = ExecutorContext(cfg, ExecRunner(), AuthorizedLabProvider(True), tmp_path)
+    finding = NormalizedFinding(
+        source={}, finding_id="contract", host=HOST, technique=technique,
+        technique_class=edge.technique_class, entity={})
+    principal = "LAB\\pivot"
+    secret = "neutral-typed-handoff-secret"
+    artifact = {"complete": False, "_verified_admin": "pivot",
+                "_verified": {principal.casefold()}, "_host": HOST,
+                "_reveal": [SecretReveal(technique, "password", principal, secret)]}
+    params = {"victim": SimpleNamespace(value=principal)}
+    credentials = [cap for cap in edge.produced(ctx, finding, params, artifact)
+                   if isinstance(cap, Credential)]
+    assert len(credentials) == 1
+    cap = credentials[0]
+    assert (cap.state, cap.channel, cap.principal, cap.value,
+            cap.source_technique, cap.auth_usable) == (
+        states.cred_for(principal), CAP_PASSWORD, principal, secret, technique, True)
 
 
 def test_runtime_code_has_no_fixed_lab_targets():
