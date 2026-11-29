@@ -17,7 +17,7 @@ class ADCSESC3Executor(ADCSRequestExecutor):
     template_default = "ESC3"
     template_description = "Enrollment Agent template used for the first certificate."
     recipe_ref = ("UNVERIFIED ADCS-ESC3: req Enrollment Agent -> req -pfx <EA> "
-                  "-on-behalf-of <DOMAIN\\victim> -> auth (PKINIT) -> nxc smb -k; "
+                  "-on-behalf-of <DOMAIN\\victim> -> auth (PKINIT) -> nxc smb --use-kcache; "
                   "verified destruction of both issued PFXs and the cache")
 
     def param_specs(self, ctx, finding):

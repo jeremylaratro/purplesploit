@@ -163,7 +163,7 @@ def test_request_auth_access_and_verified_destruction(tmp_path, technique):
     assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
     assert ctx._pending_teardown is None and result.teardown_obligation is None
     assert runner.envs[-1] == {"KRB5CCNAME": str(tmp_path / "private-victim.ccache")}
-    assert "-k" in runner.calls[-1]
+    assert "--use-kcache" in runner.calls[-1]
     creds = [cap for cap in result.capabilities if isinstance(cap, Credential)]
     assert len(creds) == 1
     assert creds[0].value == NT_HASH and creds[0].channel == "nt_hash"

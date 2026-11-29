@@ -198,7 +198,7 @@ def test_adcs_emits_proved_shaped_receipt(tmp_path):
     # certipy was invoked only as req + auth (no revoke -- certipy has none); nxc used the ticket.
     subs = [c[1] for c in runner.calls if Path(c[0]).name == "certipy-ad"]
     assert subs == ["req", "auth"]
-    assert any(Path(c[0]).name == "nxc" and "-k" in c for c in runner.calls)
+    assert any(Path(c[0]).name == "nxc" and "--use-kcache" in c for c in runner.calls)
 
 
 def test_adcs_operator_override_changes_impersonation(tmp_path):

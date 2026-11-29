@@ -16,4 +16,4 @@ class ADCSESC6Executor(ADCSRequestExecutor):
     template_description = "Authentication template normally forbidding requester-supplied SAN."
     recipe_ref = ("UNVERIFIED ADCS-ESC6: CA EDITF_ATTRIBUTESUBJECTALTNAME2; "
                   "certipy-ad req -template <User> -upn <victim> -> auth (PKINIT) "
-                  "-> nxc smb -k; verified key-material destruction")
+                  "-> nxc smb --use-kcache; verified key-material destruction")
