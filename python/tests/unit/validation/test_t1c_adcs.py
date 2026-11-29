@@ -21,6 +21,8 @@ only, which cannot tell the certipy calls apart).
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,8 @@ from purplesploit.validation.executors.base import (
     ExecutorContext, CommandRunner, RunResult, AuthorizedLabProvider,
 )
 from purplesploit.validation import proof
+from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.identity import credential_scope
 
 
 # ----------------------------------------------------------------- certipy fake runner
@@ -207,6 +211,81 @@ def test_adcs_emits_proved_shaped_receipt(tmp_path):
     subs = [c[1] for c in runner.calls if Path(c[0]).name == "certipy-ad"]
     assert subs == ["req", "auth"]
     assert any(Path(c[0]).name == "nxc" and "--use-kcache" in c for c in runner.calls)
+
+
+def test_esc1_retains_proved_ticket_for_later_cli_identity(tmp_path):
+    cfg = _essos_config(retain_access=True, output_dir=tmp_path)
+    pfx = tmp_path / "administrator.pfx"
+    ccache = tmp_path / "administrator.ccache"
+    pfx.write_bytes(b"private-pfx")
+    ccache.write_bytes(b"private-cache")
+    ctx = _ctx(cfg, _FakeCertipyRunner(_proved_script()), tmp_path)
+    edge = get_executor("ADCS-ESC1")
+    receipt = edge.run(ctx, _adcs_finding())
+    assert receipt["complete"] is True
+    assert receipt["mutation"]["retained"] is True
+    assert receipt["mutation"]["dirty"] is False
+    assert receipt["mutation"]["rollback"]["performed"] is False
+    assert pfx.read_bytes() == b"private-pfx"
+    assert ccache.read_bytes() == b"private-cache"
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in (pfx, ccache))
+    entries = CredentialStore.from_config(cfg).list()
+    assert {(entry["principal"], entry["secret_type"]) for entry in entries} == {
+        ("Administrator@essos.local", "pfx"),
+        ("Administrator@essos.local", "ccache"),
+    }
+    assert "private-pfx" not in json.dumps(receipt)
+    assert "private-cache" not in json.dumps(receipt)
+    with credential_scope(cfg, "Administrator@essos.local") as (selected, entry):
+        assert entry["secret_type"] == "ccache"
+        assert selected.username == "Administrator" and selected.use_kerberos_cache
+        assert os.path.isfile(os.environ["KRB5CCNAME"])
+
+
+def test_esc1_retention_failed_proof_still_destroys_bearer(tmp_path):
+    cfg = _essos_config(retain_access=True, output_dir=tmp_path)
+    (tmp_path / "administrator.pfx").write_bytes(b"private-pfx")
+    (tmp_path / "administrator.ccache").write_bytes(b"private-cache")
+    script = _proved_script()
+    script["nxc"] = RunResult(1, stdout="[-] access denied")
+    receipt = get_executor("ADCS-ESC1").run(
+        _ctx(cfg, _FakeCertipyRunner(script), tmp_path), _adcs_finding())
+    assert receipt["complete"] is False
+    assert receipt["mutation"].get("retained") is not True
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
+    assert not CredentialStore.from_config(cfg).load()
+
+
+def test_esc1_retention_composed_path_fails_before_write(tmp_path):
+    cfg = _essos_config(retain_access=True, output_dir=tmp_path)
+    runner = _FakeCertipyRunner(_proved_script())
+    ctx = _ctx(cfg, runner, tmp_path)
+    ctx.composed = True
+    receipt = get_executor("ADCS-ESC1").run(ctx, _adcs_finding())
+    assert receipt["complete"] is False
+    assert "retention_unsupported_in_composed_chain" in receipt["errors"]
+    assert runner.calls == []
+
+
+def test_esc1_retention_store_failure_cleans_up_without_claiming_retention(
+        tmp_path, monkeypatch):
+    cfg = _essos_config(retain_access=True, output_dir=tmp_path)
+    (tmp_path / "administrator.pfx").write_bytes(b"private-pfx")
+    (tmp_path / "administrator.ccache").write_bytes(b"private-cache")
+
+    def fail_store(self, caps):
+        raise OSError("private write detail")
+
+    monkeypatch.setattr(CredentialStore, "upsert", fail_store)
+    receipt = get_executor("ADCS-ESC1").run(
+        _ctx(cfg, _FakeCertipyRunner(_proved_script()), tmp_path), _adcs_finding())
+    assert receipt["complete"] is False
+    assert "retention_persistence_failed" in receipt["errors"]
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["mutation"].get("retained") is not True
+    assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
+    assert "private write detail" not in json.dumps(receipt)
 
 
 def test_adcs_operator_override_changes_impersonation(tmp_path):

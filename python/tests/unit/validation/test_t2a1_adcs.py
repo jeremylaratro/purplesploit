@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from purplesploit.validation import proof
+from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.executors import get_executor, is_implemented
 from purplesploit.validation.executors.base import (
@@ -239,6 +240,39 @@ def test_request_auth_access_and_verified_destruction(tmp_path, technique):
         for flag in ("-pfx", "-p", "-hashes"):
             if flag in call:
                 assert display[display.index(flag) + 1] == "***"
+
+
+def test_shared_request_retention_store_failure_is_incomplete_and_clean(
+        tmp_path, monkeypatch):
+    ex, ctx, finding, runner = _setup(tmp_path, "ADCS-ESC2")
+    ctx.config.retain_access = True
+    ctx.config.output_dir = tmp_path
+
+    def fail_store(self, caps):
+        raise OSError("private write detail")
+
+    monkeypatch.setattr(CredentialStore, "upsert", fail_store)
+    receipt = ex.run(ctx, finding)
+    assert receipt["complete"] is False
+    assert "retention_persistence_failed" in receipt["errors"]
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["mutation"].get("retained") is not True
+    assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
+    assert "private write detail" not in json.dumps(receipt)
+
+
+def test_shared_request_retention_produces_one_of_each_bearer(tmp_path):
+    ex, ctx, finding, runner = _setup(tmp_path, "ADCS-ESC2")
+    ctx.config.retain_access = True
+    ctx.config.output_dir = tmp_path
+    result = ex.run_composable(ctx, finding)
+    assert result.receipt["complete"] is True
+    assert result.receipt["mutation"]["retained"] is True
+    bearer = [cap for cap in result.capabilities
+              if isinstance(cap, Credential) and cap.secret_type in {"pfx", "ccache"}]
+    assert sorted(cap.secret_type for cap in bearer) == ["ccache", "pfx"]
+    assert sorted(entry["secret_type"] for entry in CredentialStore.from_config(
+        ctx.config).list()) == ["ccache", "pfx"]
 
 
 @pytest.mark.parametrize("technique", TECHNIQUES)
