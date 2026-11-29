@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -22,13 +23,23 @@ def test_certipy_five_written_file_markers_are_parsed():
 
 class _MappingRunner(_Runner):
     def __init__(self, *, san_sid=SID, principal="victim@example.test",
-                 security_extension=False, **kwargs):
+                 security_extension=False, esc16_flag=True, **kwargs):
         super().__init__(**kwargs)
         self.san_sid = san_sid
         self.principal = principal
         self.security_extension = security_extension
+        self.esc16_flag = esc16_flag
 
     def run(self, argv, *, env=None, timeout=None, cwd=None):
+        if argv[:2] == ["certipy-ad", "find"]:
+            self.calls.append(list(argv))
+            (Path(cwd) / "ca-preflight_Certipy.json").write_text(json.dumps({
+                "Certificate Authorities": {"0": {
+                    "CA Name": "EXAMPLE-CA",
+                    "[!] Vulnerabilities": {"ESC16": "SID extension disabled"}
+                    if self.esc16_flag else {},
+                }}}))
+            return RunResult(0, stdout="Certipy find completed")
         result = super().run(argv, env=env, timeout=timeout, cwd=cwd)
         if argv[:2] != ["certipy-ad", "auth"] or result.returncode != 0:
             return result
@@ -44,11 +55,11 @@ def test_mapping_path_requires_sid_and_proves_target_identity(tmp_path, techniqu
     ex, ctx, finding, runner = _setup(tmp_path, technique, _MappingRunner())
     assert is_implemented(technique)
     assert finding.technique == technique
-    assert ex.verified_recipe is False
+    assert ex.verified_recipe is (technique == "ADCS-ESC9")
     with pytest.raises(ParamValidationError, match="target_sid"):
         ex.plan(ctx, finding)
     plan = ex.plan(ctx, finding, {"target_sid": SID, "impersonate": "victim"})
-    assert "-sid " + SID in plan.steps_preview[0]
+    assert any("-sid " + SID in step for step in plan.steps_preview)
     result = ex.run_composable(ctx, finding, {"target_sid": SID, "impersonate": "victim"})
     receipt = result.receipt
     assert receipt["terminal_fact"]["ok"] is True
@@ -72,6 +83,17 @@ def test_mapping_mismatch_never_proves_target(tmp_path, technique, change):
     assert "cert_auth_failed" in result.receipt["errors"]
     assert not result.capabilities
     assert not any(call[0] == "nxc" for call in runner.calls)
+
+
+def test_esc16_without_ca_flag_stops_before_enrollment(tmp_path):
+    ex, ctx, finding, runner = _setup(
+        tmp_path, "ADCS-ESC16", _MappingRunner(esc16_flag=False))
+    receipt = ex.run(ctx, finding, {"target_sid": SID, "impersonate": "victim"})
+    assert receipt["terminal_fact"] is None
+    assert receipt["complete"] is False
+    assert receipt["mutation"]["applied"] is False
+    assert "ca_esc16_flag_unconfirmed" in receipt["errors"]
+    assert not any(call[:2] == ["certipy-ad", "req"] for call in runner.calls)
 
 
 @pytest.mark.parametrize("bad", ["", "S-1-5-21-1-2-3", "not-a-sid"])

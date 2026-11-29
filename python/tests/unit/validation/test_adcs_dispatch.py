@@ -11,7 +11,8 @@ from purplesploit.validation.inputs import finding_from_inputs
 
 @pytest.mark.parametrize("technique", [
     "ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4", "ADCS-ESC6",
-    "ADCS-ESC7", "ADCS-ESC9", "ADCS-ESC10", "ADCS-ESC16",
+    "ADCS-ESC7", "ADCS-ESC9", "ADCS-ESC10", "ADCS-ESC13",
+    "ADCS-ESC15", "ADCS-ESC16",
 ])
 def test_adcs_standalone_binding_reaches_plan(tmp_path, technique):
     cfg = ValidationConfig(domain="example.test", dc_ip="192.0.2.10",
