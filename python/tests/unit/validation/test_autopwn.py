@@ -941,6 +941,43 @@ def test_completed_ntds_dump_reaches_capability_backed_goal(tmp_path):
     assert "1" * 32 not in json.dumps(report) + audit_text(tmp_path)
 
 
+def test_bloodhound_archive_ranks_eligible_hops_before_execution(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    archive = tmp_path / "collection.zip"
+    with ZipFile(archive, "w") as out:
+        out.writestr("users.json", json.dumps({"meta": {"type": "users"}, "data": [
+            {"ObjectIdentifier": "da", "Properties": {"name": "DA@LAB.EXAMPLE"}}]}))
+        out.writestr("groups.json", json.dumps({"meta": {"type": "groups"}, "data": [
+            {"ObjectIdentifier": "admins", "Properties": {"name": "DOMAIN ADMINS@LAB.EXAMPLE"},
+             "Members": [{"ObjectIdentifier": "da", "ObjectType": "User"}]}]}))
+    seen = []
+    monkeypatch.setattr(autopwn, "_run_composed_paths", lambda *args: False)
+    def capture(*args):
+        seen.extend(v.technique for v in args[6])
+        return False
+    monkeypatch.setattr(autopwn, "_run_identity_hops", capture)
+    runner = ExecRunner()
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict("SHARE-LOOT", HOST),
+                                                    Verdict("ADCS-ESC1", HOST)],
+                      runner, bloodhound_source=archive,
+                      params={"ADCS-ESC1": {"impersonate": "da"}})
+    assert seen == ["ADCS-ESC1", "SHARE-LOOT"]
+    assert not runner.calls
+    assert any(e["outcome"] == "path_candidates_ranked" for e in report["events"])
+    assert "collection.zip" not in json.dumps(report) + audit_text(tmp_path)
+
+
+def test_missing_bloodhound_archive_keeps_runtime_probe_authority(tmp_path):
+    runner = ExecRunner()
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict("DCSYNC", HOST)],
+                      runner, bloodhound_source=tmp_path / "missing.zip")
+    assert report["status"] == "empty_frontier"
+    assert report["executed_path"][0]["technique"] == "DCSYNC"
+    assert any(e["outcome"] == "path_data_unavailable" for e in report["events"])
+    assert "missing.zip" not in json.dumps(report) + audit_text(tmp_path)
+
+
 def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):
     from .test_chain_engine import _FakeEdge
     front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
