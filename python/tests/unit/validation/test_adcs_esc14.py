@@ -51,26 +51,28 @@ def _pfx(*, upn=False):
 
 
 class _Runner:
-    def __init__(self, pfx, *, occupied=False, sticky=False, login="target"):
+    def __init__(self, pfx, *, occupied=False, sticky=False, login="target", foreign=False):
         self.pfx = pfx
-        self.mapping = "X509:<SKI>prior" if occupied else None
+        self.mapping = ["X509:<SKI>prior", "X509:<I>second"] if occupied else []
         self.sticky = sticky
         self.login = login
+        self.foreign = foreign
         self.set_calls = 0
 
     def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
         if argv[0] == "bloodyAD":
             if "get" in argv:
                 text = "distinguishedName: CN=target,CN=Users,DC=example,DC=test\n"
-                if self.mapping:
-                    text += "altSecurityIdentities: " + self.mapping + "\n"
+                for mapping in self.mapping:
+                    text += "altSecurityIdentities: " + mapping + "\n"
                 return RunResult(0, text)
             if "set" in argv:
                 self.set_calls += 1
-                if "-v" in argv:
-                    self.mapping = argv[argv.index("-v") + 1]
-                elif not self.sticky:
-                    self.mapping = None
+                requested = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-v"]
+                if not self.sticky or self.set_calls == 1:
+                    self.mapping = requested
+                if self.foreign and self.set_calls == 1:
+                    self.mapping.append("X509:<I>concurrent")
                 return RunResult(0, "set")
         if argv[:2] == ["certipy-ad", "req"]:
             (Path(cwd) / "enrolled.pfx").write_bytes(self.pfx)
@@ -119,7 +121,7 @@ def test_esc14_proves_target_and_produces_typed_ticket(tmp_path):
     runner = _Runner(_pfx())
     edge, ctx, finding, receipt = _run(tmp_path, runner)
     assert receipt["complete"] and receipt["mutation"]["rollback"]["verified"]
-    assert runner.mapping is None and runner.set_calls == 2
+    assert runner.mapping == [] and runner.set_calls == 2
     products = edge.produced(ctx, finding, edge._params(ctx, finding), ctx._last_artifact)
     assert len(products) == 1 and isinstance(products[0], Credential)
     assert products[0].channel == CAP_CCACHE
@@ -130,12 +132,32 @@ def test_esc14_proves_target_and_produces_typed_ticket(tmp_path):
     assert "X509:<SKI>" not in public
 
 
-def test_esc14_rejects_preexisting_mapping_without_write(tmp_path):
+def test_esc14_preserves_multiple_preexisting_mappings(tmp_path):
     runner = _Runner(_pfx(), occupied=True)
     _, _, _, receipt = _run(tmp_path, runner)
+    assert receipt["complete"] and receipt["mutation"]["rollback"]["verified"]
+    assert runner.mapping == ["X509:<SKI>prior", "X509:<I>second"]
+    assert runner.set_calls == 2
+    assert "X509:<SKI>prior" not in json.dumps(receipt)
+    assert "X509:<I>second" not in json.dumps(receipt)
+
+
+def test_esc14_concurrent_mapping_change_is_dirty_without_clobber(tmp_path):
+    runner = _Runner(_pfx(), occupied=True, foreign=True)
+    _, _, _, receipt = _run(tmp_path, runner)
+    assert not receipt["complete"] and receipt["mutation"]["dirty"]
+    assert runner.set_calls == 1
+    assert "X509:<I>concurrent" in runner.mapping
+    assert "esc14_restore_unverified" in receipt["errors"]
+
+
+def test_esc14_failed_target_login_restores_populated_baseline(tmp_path):
+    runner = _Runner(_pfx(), occupied=True, login="target2")
+    _, _, _, receipt = _run(tmp_path, runner)
     assert not receipt["complete"]
-    assert runner.set_calls == 0
-    assert "target_mapping_occupied" in receipt["errors"]
+    assert receipt["mutation"]["rollback"]["verified"]
+    assert runner.mapping == ["X509:<SKI>prior", "X509:<I>second"]
+    assert "esc14_target_login_failed" in receipt["errors"]
 
 
 def test_esc14_rejects_upn_san_before_mapping(tmp_path):
@@ -158,5 +180,5 @@ def test_esc14_rejects_different_cache_identity(tmp_path):
     runner = _Runner(_pfx(), login="target2")
     _, _, _, receipt = _run(tmp_path, runner)
     assert not receipt["complete"]
-    assert runner.mapping is None
+    assert runner.mapping == []
     assert "esc14_target_login_failed" in receipt["errors"]

@@ -3,8 +3,10 @@
 The operator selects the CA, a client authentication template, a writable
 target account, and a host that can verify the target ticket. The command
 enrolls a certificate, temporarily adds a strong SKI mapping, authenticates as
-the target, and verifies removal of the mapping before yielding a credential.
-The target's `altSecurityIdentities` attribute must be empty at baseline.
+the target, and verifies restoration of the target's prior mappings before
+yielding a credential. Existing `altSecurityIdentities` values are preserved.
+An unexpected change to those values stops the run and reports unverified
+rollback for operator review.
 
 ```sh
 purplesploit validate run ADCS-ESC14 \
@@ -58,6 +60,10 @@ engine does not consider the other fenced hosts as issuing CAs.
 
 The first command is the established live operator path. The automatic ESC14
 handoff has a regression test with the real executors and an injected command
-runner. The executor covers ESC14 Scenario A with an empty mapping baseline;
-other ESC14 scenarios remain open. Never reuse the temporary issued PFX or
-ticket files: the command destroys them after collecting the private ticket.
+runner. The executor covers ESC14 Scenario A with empty or populated mapping
+baselines; other ESC14 scenarios remain open. The command destroys temporary
+PFX and ticket files after collecting the private ticket for the credential
+store. A concurrent change between the final baseline check and the directory
+write cannot be prevented by the tool's replace operation; the readback and
+rollback checks detect many such races, and a dirty result needs operator
+review before continuing.
