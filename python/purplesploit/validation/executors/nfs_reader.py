@@ -30,7 +30,9 @@ export stay opaque (``loc:<rand>``) exactly as on the SMB path.
 """
 from __future__ import annotations
 
+import errno
 import re
+import socket
 from typing import Any, Optional
 
 # NFSv3 file types (RFC 1813 ftype3).
@@ -221,8 +223,12 @@ def nfs_reader_factory(cfg, host: str, timeout: int) -> _NfsReader:
     """Default NFS reader factory: connect Portmap + Mount + NFSv3 to ``host``.
 
     Imported lazily so the module loads without pyNfsClient (tests inject a fake
-    reader via ``ctx.share_reader_factory``). Raises on connection failure so the
-    executor records the host as ``unreachable`` (never a fabricated success)."""
+    reader via ``ctx.share_reader_factory``). Its RPC client binds a source port
+    in 500..1023 and retries forever if every bind fails, so check this before
+    constructing a client. Raises on connection failure so the executor records
+    the host as ``unreachable`` (never a fabricated success)."""
+    if not _reserved_rpc_port_available():
+        raise PermissionError("nfs_reserved_rpc_port_unavailable")
     from pyNfsClient import Portmap, Mount, NFSv3, NFS_PROGRAM, NFS_V3
 
     t = max(1, int(timeout))
@@ -234,6 +240,22 @@ def nfs_reader_factory(cfg, host: str, timeout: int) -> _NfsReader:
     nfs = NFSv3(host, pm.getport(NFS_PROGRAM, NFS_V3), t, _AUTH)
     nfs.connect()
     return _NfsReader(pm, mount, nfs, _AUTH)
+
+
+def _reserved_rpc_port_available() -> bool:
+    """Probe the source-port range required by pyNfsClient, then release it."""
+    for port in range(1023, 499, -1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("", port))
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EPERM):
+                    return False
+                if exc.errno == errno.EADDRINUSE:
+                    continue
+                raise
+            return True
+    return False
 
 
 # ------------------------------------------------------------- multi-method discovery

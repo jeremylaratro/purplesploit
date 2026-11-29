@@ -17,6 +17,7 @@ lookup -> resok.object.data; read -> resok.{data,eof,count})."""
 from __future__ import annotations
 
 import json
+import errno
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,22 @@ from purplesploit.validation.executors.nfs_reader import (
 
 
 HOST = "fileserver.north.sevenkingdoms.local"
+
+
+def test_nfs_factory_fails_fast_without_reserved_source_port(monkeypatch):
+    class DeniedSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def bind(self, *_):
+            raise OSError(errno.EACCES, "privileged source port denied")
+
+    monkeypatch.setattr(nfs_reader.socket, "socket", lambda *_: DeniedSocket())
+    with pytest.raises(PermissionError, match="nfs_reserved_rpc_port_unavailable"):
+        nfs_reader.nfs_reader_factory(None, HOST, 1)
 
 
 # --------------------------------------------------------------- fake NFSv3 backend
