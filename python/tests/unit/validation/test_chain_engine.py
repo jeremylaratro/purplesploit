@@ -337,17 +337,24 @@ def test_inline_rollback_unverified_counts_against_clean():
     assert "not clean" in report.label.lower()
 
 
-def test_cross_path_leftover_mutation_is_not_hidden_by_later_clean_path():
-    """HIGH-2: an earlier fallback path that leaves an UNVERIFIED mutation must not
-    be hidden by a later clean path that reaches -- cleanliness is aggregated."""
+def test_dirty_teardown_halts_before_alternative_path():
+    """A path that leaves a mutation unverified stops before another path runs."""
     # both mutating so costs tie -> name order (AAA < ZZZ) runs the dirty path first.
     dirty = _FakeEdge("AAA_DIRTY", {states.S0_USER_CREDS}, {states.S_DA},
                       complete=False, mutated=True, defer_verified=False)   # mutates, fails, teardown unverified
     clean = _FakeEdge("ZZZ_CLEAN", {states.S0_USER_CREDS}, {states.S_DA},
                       complete=True, mutated=True, defer_verified=True)      # reaches, clean teardown
+    called = []
+    original = clean.run_composable
+    def record(*args, **kwargs):
+        called.append(True)
+        return original(*args, **kwargs)
+    clean.run_composable = record
     report = ChainEngine([dirty, clean]).run(_fake_ctx(), lambda e: object())
-    assert report.reached is True                            # the clean path reached DA
-    assert report.clean is False                             # ... but the earlier leftover makes it NOT clean
+    assert report.reached is False
+    assert report.clean is False
+    assert report.note == "rollback_halt"
+    assert called == []
     assert "not clean" in report.label.lower()
     assert any(t["edge"] == "AAA_DIRTY" and not t["verified"] for t in report.teardown)
 
