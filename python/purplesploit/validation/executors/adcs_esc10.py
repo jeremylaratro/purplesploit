@@ -224,7 +224,7 @@ class ADCSESC10Executor(ADCSESC1Executor):
                                           v["template"], target_sam, "schannel"),
             extra={"ca": v["ca"], "template": v["template"], "ca_host": v["ca_host"]},
         )
-        return finish(terminal, bool(issued and mutation["rollback"]["performed"]))
+        return finish(terminal, bool(auth_ok and mutation["rollback"]["verified"]))
 
     def teardown(self, ctx, obligation):
         restored = self._restore_upn(ctx, obligation)

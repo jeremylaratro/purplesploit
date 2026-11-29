@@ -214,7 +214,7 @@ class ADCSESC4Executor(ADCSRequestExecutor):
             if serial:
                 errors.append(f"advisory:ca_db_revocation_followup:serial={serial}")
 
-        complete = bool(issued_ok and mutation["rollback"]["performed"])
+        complete = bool(cert_used_ok and mutation["rollback"]["verified"])
         return finish_artifact(steps, gate, mutation, terminal_fact, complete, errors)
 
     def teardown(self, ctx, obligation) -> dict:

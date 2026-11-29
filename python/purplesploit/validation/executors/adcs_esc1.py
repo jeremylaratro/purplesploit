@@ -274,7 +274,6 @@ class ADCSESC1Executor(ValidationExecutor):
         # 2) PKINIT with the issued pfx -> TGT + NT hash ---------------------
         auth_argv = ["certipy-ad", "auth", "-pfx", pfx, "-dc-ip", dc]
         res = ctx.runner.run(auth_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
-        auth_ran = True
         auth_out = (res.stdout or "") + (res.stderr or "")
         artifact["_reveal"].extend(pkinit_hashes(self.technique, impersonate, auth_out))
         auth_ok = bool(_RE_AUTH_OK.search(auth_out))
@@ -326,7 +325,7 @@ class ADCSESC1Executor(ValidationExecutor):
             if serial:
                 errors.append(f"advisory:ca_db_revocation_followup:serial={serial}")
 
-        complete = bool(issued_ok and auth_ran and mutation["rollback"]["performed"])
+        complete = bool(cert_used_ok and mutation["rollback"]["verified"])
         return finish_artifact(steps, gate, mutation, terminal_fact, complete, errors)
 
     def teardown(self, ctx, obligation) -> dict:
