@@ -372,6 +372,7 @@ def plan(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S_DA
                                      "classification": "projected", "in_scope": True,
                                      "destinations": sorted({host_name(h) for h in destinations}),
                                      "would_gain_credential": bool(ex.can_gain_identity(ctx)),
+                                     "would_refresh_identity": bool(ex.can_refresh_identity(ctx)),
                                      "would_reach_goal": reaches})
                         event("projected_hop", technique=technique, target=host,
                               classification="projected", in_scope=True)
@@ -1059,7 +1060,8 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
             continue
         # Greedy toward the goal: a hop that GAINS a new identity or REACHES the goal.
         reaches_goal = goal in executor.eff
-        if not (executor.can_gain_identity(ctx) or reaches_goal):
+        if not (executor.can_gain_identity(ctx) or executor.can_refresh_identity(ctx)
+                or reaches_goal):
             continue
         if active_cfg.retain_access and executor.mutating and not executor.retention_supported:
             event("retention_unsupported", technique=technique, target=host,
@@ -1128,6 +1130,16 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         if reaches_goal and complete:
             event("goal_reached", technique=technique, target=host, in_scope=True)
             return True
+        if (complete and rollback == "retained" and identity is not None
+                and executor.rescan_after_retained(ctx, receipt)):
+            # The same principal can acquire new group rights without gaining
+            # a new credential. Resume it with a fresh discovery pass, while
+            # excluding the already attempted edge to prevent a repeat loop.
+            frontier.append(replace(identity, resume=True,
+                                    attempted=frozenset(attempted)))
+            event("retained_identity_rescan", technique=technique, target=host,
+                  in_scope=True)
+            return False
         if len(frontier) > before:
             # Follow the newly gained identity before spending the next hop on
             # this one. Keep untried candidates as fallback if that path dies.

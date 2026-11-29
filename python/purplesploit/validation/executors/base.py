@@ -515,6 +515,18 @@ class ValidationExecutor(ABC):
         """Whether this execution can leave a reusable authentication identity."""
         return self.recovers_credentials
 
+    def can_refresh_identity(self, ctx: ExecutorContext) -> bool:
+        """Whether a retained write may improve the current identity's rights."""
+        return False
+
+    def rescan_after_retained(self, ctx: ExecutorContext, receipt: dict) -> bool:
+        """Whether a proved retained write changed this identity's usable rights.
+
+        The default is deliberately conservative: retaining a mutation alone
+        does not imply a new authentication context or justify another scan.
+        """
+        return False
+
     # -- interface subclasses implement --------------------------------------
     @abstractmethod
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:

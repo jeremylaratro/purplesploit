@@ -32,8 +32,18 @@ report records `access_lifecycle: retain` and marks retained hops with
 `rollback: retained`; it never labels intentional retention as verified
 cleanup. A failed hop or interruption still attempts cleanup. The current
 retention adapters cover ADCS ESC2, ESC3, ESC6, ESC13, and ESC15 certificate
-requests; other mutating techniques are skipped before their first write in
-retain mode and emit `retention_unsupported`.
+requests, plus ADD-MEMBER group membership. Other mutating techniques are
+skipped before their first write in retain mode and emit
+`retention_unsupported`.
+
+For ADD-MEMBER, a positive `memberOf` readback is required before membership
+is retained. When the added member is the operator account and authentication
+uses a password or NT hash, autopwn rescans that same account with fresh
+authentication. A retained membership for another account stays available
+for manual use, but does not cause the current account to rescan. A selected
+Kerberos cache is not rescanned for new group rights because its ticket may
+carry the earlier group state. Retained AD membership is a directory change;
+it is not a new entry in `creds list`.
 
 Retained PFX and Kerberos ticket material is saved in the private credential
 store and can be inspected by metadata without exposing its value:
