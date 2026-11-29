@@ -513,7 +513,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     prompt_fn = prompt_fn if prompt_fn is not None else input
     if discover is None:
         def discover(ctx, hosts):
-            return discovery.build_verdicts(ctx, hosts, allow_destructive=True)
+            return discovery.build_verdicts(ctx, hosts, allow_destructive=True,
+                                            params=params)
     base_cfg = cfg
     start_principal = cfg.username or ""
     warning = _execute_warning(fence, goal)
@@ -774,10 +775,16 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         for cap in collected:
             if isinstance(cap, Credential) and cap.secret and cap.principal:
                 domain = cap.domain or active_cfg.domain
-                key = (cap.principal.casefold(), (domain or "").casefold())
+                account = cap.principal
+                if domain and account.casefold().endswith("@" + domain.casefold()):
+                    account = account[:-(len(domain) + 1)]
+                elif "\\" in account and account.split("\\", 1)[0].casefold() == (domain or "").casefold():
+                    account = account.split("\\", 1)[1]
+                key = (account.casefold(), (domain or "").casefold())
                 if key not in visited:
-                    selector = f"{cap.principal}@{domain}" if domain else cap.principal
-                    frontier.append(_Identity(selector, cap.principal, domain,
+                    selector = (cap.principal if account != cap.principal else
+                                f"{account}@{domain}" if domain else account)
+                    frontier.append(_Identity(selector, account, domain,
                                               machine=bool(cap.is_machine)))
         if reaches_goal and complete:
             event("goal_reached", technique=technique, target=host, in_scope=True)

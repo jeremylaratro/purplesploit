@@ -156,6 +156,15 @@ def test_dcsync_hash_auth_wiring(tmp_path):
     assert receipt["complete"] is True and receipt["terminal_fact"]["ok"] is True
 
 
+def test_dcsync_nt_only_hash_has_required_lm_separator(tmp_path):
+    nt = "0123456789abcdef0123456789abcdef"
+    cfg = _cfg(host_aliases=_ALIAS, password=None, nt_hash=nt)
+    runner = _KeyRunner({"impacket-secretsdump": RunResult(0, stdout=_DCSYNC_OK)})
+    get_executor("DCSYNC").run(_ctx(cfg, runner, tmp_path), _dcsync_finding())
+    sd = next(c for c in runner.calls if Path(c[0]).name == "impacket-secretsdump")
+    assert sd[sd.index("-hashes") + 1] == ":" + nt
+
+
 def test_dcsync_ticket_auth_wiring_when_no_creds(tmp_path):
     cfg = _cfg(host_aliases=_ALIAS, password=None)            # ticket-backed context (a front's TGT)
     runner = _KeyRunner({"impacket-secretsdump": RunResult(0, stdout=_DCSYNC_OK)})

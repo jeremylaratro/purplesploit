@@ -838,20 +838,48 @@ class CertifriedProbe(PreconditionProbe):
 
 
 class DCSyncProbe(PreconditionProbe):
-    """DCSYNC (N1): standalone, the replication rights (DS-Replication-Get-Changes
-    [-All]) are NOT readable non-destructively (they need a BloodHound ACL read or
-    a DA-equivalent context the chaining engine supplies), so this probe always
-    returns ``unknown`` (attempt anyway) -- NEVER a false ``viable=False`` that
-    would wrongly drop the universal DA terminal. Fail-safe by construction."""
+    """Confirm a DA identity by read-only LDAP group membership when possible.
+
+    Direct Domain Admins membership is enough to attempt the replication read.
+    Other identities may still have delegated replication rights, so an absent or
+    unreadable membership stays unknown rather than becoming a false negative.
+    """
     technique = "DCSYNC"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        user = ctx.config.username or ""
+        if user:
+            safe_user = re.sub(r"([\\()*\x00])", lambda m: f"\\{ord(m[1]):02x}", user)
+            res = _ldap_query(ctx, f"(sAMAccountName={safe_user})",
+                              ["sAMAccountName", "memberOf", "primaryGroupID"])
+            output = _text(res)
+            if _account_read_ok(res, output) and res.returncode == 0:
+                groups = re.findall(r"(?im)^.*\bmemberOf\s*[:=]?\s*(CN=[^\r\n]+)", output)
+                primary_group = _parse_int(_extract_attr(output, "primaryGroupID"))
+                if primary_group == 512 or any(
+                        re.match(r"CN=Domain Admins,", group, re.I) for group in groups):
+                    return ProbeResult(
+                        viable=True, unknown=False,
+                        reason="operator identity has Domain Admins group membership",
+                        evidence={"domain_admins_membership": True})
+                # Some LDAP clients show only one memberOf value for a user.
+                # Confirm against the group's own member list as a second read.
+                group = _ldap_query(ctx, "(cn=Domain Admins)", ["cn", "member"])
+                group_text = _text(group)
+                if (_account_read_ok(group, group_text) and group.returncode == 0
+                        and re.search(r"(?im)^.*\bcn\s*[:=]?\s*Domain Admins\s*$",
+                                      group_text)
+                        and re.search(
+                            rf"(?im)^(?!.*\[[-+*]\]).*\bmember\s*[:=]?\s*"
+                            rf"CN={re.escape(user)},", group_text)):
+                    return ProbeResult(
+                        viable=True, unknown=False,
+                        reason="operator identity is listed in Domain Admins members",
+                        evidence={"domain_admins_membership": True})
         return ProbeResult(
             viable=True, unknown=True,
-            reason=("replication rights (DS-Replication-Get-Changes[-All]) are not "
-                    "readable non-destructively standalone; the chaining engine supplies "
-                    "the DA-equivalent context -> attempting anyway"),
-            evidence={"replication_rights": None})
+            reason="replication rights not positively confirmed by the read-only probe",
+            evidence={"domain_admins_membership": None})
 
 
 # ================================================= listener-trio probes (PP-1..3)

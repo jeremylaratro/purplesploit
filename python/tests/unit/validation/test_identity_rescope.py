@@ -61,6 +61,17 @@ def test_derive_config_keeps_base_and_settings(tmp_path, kind, field, domain):
     assert SECRET not in json.dumps(active.redacted())
 
 
+@pytest.mark.parametrize("principal", ["da@example.test", "example.test\\da"])
+def test_derive_config_strips_matching_qualification_for_tool_auth(tmp_path, principal):
+    base = _base(tmp_path)
+    entry = {"principal": principal, "domain": "example.test",
+             "secret_type": "nthash", "value": SECRET}
+    active = derive_config(base, entry)
+    assert active.username == "da"
+    assert active.domain == "example.test"
+    assert active.nt_hash == SECRET
+
+
 @pytest.mark.parametrize("selector", ["HOST$", "host$@OTHER.TEST", "0"])
 def test_machine_name_qualified_name_and_index(tmp_path, selector):
     base = _base(tmp_path)
@@ -232,7 +243,7 @@ def test_real_dispatch_uses_gained_auth_and_keeps_outputs_clean(tmp_path, monkey
             assert f":{SECRET}@" in dump[-1]
         elif kind in ("nthash", "aeskey"):
             flag = "-hashes" if kind == "nthash" else "-aesKey"
-            assert dump[dump.index(flag) + 1] == SECRET
+            assert dump[dump.index(flag) + 1] == (":" + SECRET if kind == "nthash" else SECRET)
         else:
             assert "-k" in dump and "-no-pass" in dump
     if kind == "ccache":

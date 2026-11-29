@@ -64,8 +64,16 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
         fields[field] = credential["value"]
     elif kind != "ccache":
         raise CredentialScopeError("as_cred_unsupported_secret_type")
-    return replace(base, username=credential["principal"],
-                   domain=credential["domain"] or base.domain, **fields)
+    domain = credential["domain"] or base.domain
+    username = credential["principal"]
+    # Reveals retain the original UPN/DOMAIN\SAM identity for provenance and
+    # store selection. Tool auth builders require the bare account because they
+    # already prepend/append the configured domain.
+    if username.casefold().endswith("@" + domain.casefold()):
+        username = username[:-(len(domain) + 1)]
+    elif "\\" in username and username.split("\\", 1)[0].casefold() == domain.casefold():
+        username = username.split("\\", 1)[1]
+    return replace(base, username=username, domain=domain, **fields)
 
 
 @contextmanager

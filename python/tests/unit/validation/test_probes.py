@@ -391,6 +391,59 @@ def test_get_probe_unknown_technique_is_none():
     assert get_probe(None) is None
 
 
+def test_dcsync_probe_confirms_direct_domain_admin_member(tmp_path):
+    output = ("LDAP dc 389 [+] Response for object: CN=da\n"
+              "LDAP dc 389 sAMAccountName da\n"
+              "LDAP dc 389 memberOf CN=Domain Admins,CN=Users,DC=essos,DC=local\n")
+    cfg = _cfg(username="da")
+    result = get_probe("DCSYNC").check(
+        _ctx(cfg, _Runner(RunResult(0, stdout=output)), tmp_path), _kerb_finding())
+    assert result.viable and not result.unknown
+    assert result.evidence == {"domain_admins_membership": True}
+
+
+def test_dcsync_probe_keeps_unconfirmed_rights_unknown(tmp_path):
+    output = ("LDAP dc 389 [+] Response for object: CN=user\n"
+              "LDAP dc 389 sAMAccountName user\n"
+              "LDAP dc 389 memberOf CN=Domain Users,CN=Users,DC=essos,DC=local\n")
+    cfg = _cfg(username="user")
+    result = get_probe("DCSYNC").check(
+        _ctx(cfg, _Runner(RunResult(0, stdout=output)), tmp_path), _kerb_finding())
+    assert result.viable and result.unknown
+
+
+def test_dcsync_probe_confirms_domain_admins_primary_group(tmp_path):
+    output = ("LDAP dc 389 [+] Response for object: CN=da\n"
+              "LDAP dc 389 sAMAccountName da\n"
+              "LDAP dc 389 memberOf CN=DragonsFriends,CN=Users,DC=essos,DC=local\n"
+              "LDAP dc 389 primaryGroupID 512\n")
+    result = get_probe("DCSYNC").check(
+        _ctx(_cfg(username="da"), _Runner(RunResult(0, stdout=output)), tmp_path),
+        _kerb_finding())
+    assert result.viable and not result.unknown
+
+
+def test_dcsync_probe_confirms_group_member_when_memberof_is_partial(tmp_path):
+    user = ("LDAP dc 389 [+] Response for object: CN=da\n"
+            "LDAP dc 389 sAMAccountName da\n"
+            "LDAP dc 389 memberOf CN=Friends,CN=Users,DC=essos,DC=local\n"
+            "LDAP dc 389 primaryGroupID 513\n")
+    group = ("LDAP dc 389 [+] Response for object: CN=Domain Admins\n"
+             "LDAP dc 389 cn Domain Admins\n"
+             "LDAP dc 389 member CN=da,CN=Users,DC=essos,DC=local\n")
+    class _Sequence(_Runner):
+        def __init__(self):
+            self.calls = []
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            self.calls.append(list(argv))
+            return RunResult(0, stdout=user if len(self.calls) == 1 else group)
+    runner = _Sequence()
+    result = get_probe("DCSYNC").check(
+        _ctx(_cfg(username="da"), runner, tmp_path), _kerb_finding())
+    assert result.viable and not result.unknown
+    assert len(runner.calls) == 2
+
+
 def test_probe_that_raises_degrades_to_unknown(tmp_path):
     # A probe error must become unknown (attempt anyway), never a false viable=False.
     class _Boom(CommandRunner):
