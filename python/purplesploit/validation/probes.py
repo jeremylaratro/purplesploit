@@ -627,12 +627,18 @@ class _ADCSRequestProbe(PreconditionProbe):
             marker = marker or bool(re.search(
                 r"(?:EDITF_ATTRIBUTESUBJECTALTNAME2|User Specified SAN)\s*[:=]\s*"
                 r"(?:Enabled|True)\b", text, re.I))
+        elif self.esc == "ESC7":
+            # ESC7 is a CA-ACL issue (ManageCA/ManageCertificates), not a
+            # per-template setting -- a CA permissions listing naming either
+            # right is itself the CA-wide marker, like ESC6's EDITF flag.
+            marker = marker or bool(re.search(
+                r"\b(Manage[- ]?CA|Manage[- ]?Certificates)\b", text, re.I))
         template_here = not template or bool(re.search(re.escape(template), text, re.I))
         if marker and template_here:
             return ProbeResult(True, f"certipy find reports {self.esc} request surface -> viable",
                                {**evidence, "confirmed": True})
-        # No vulnerable templates does not disprove a CA-wide ESC6 setting.
-        if self.esc != "ESC6" and _RE_NO_VULN.search(text):
+        # No vulnerable templates does not disprove a CA-wide ESC6/ESC7 setting.
+        if self.esc not in ("ESC6", "ESC7") and _RE_NO_VULN.search(text):
             return ProbeResult(False, "no vulnerable certificate templates -> skip",
                                {**evidence, "confirmed": False})
         return ProbeResult(True, f"{self.esc} request prerequisites unconfirmed -> attempting",
@@ -653,6 +659,20 @@ class ADCSESC3Probe(_ADCSRequestProbe):
 class ADCSESC6Probe(_ADCSRequestProbe):
     technique = "ADCS-ESC6"
     esc = "ESC6"
+
+
+class ADCSESC4Probe(_ADCSRequestProbe):
+    """Template-scoped (writable template ACL) -- a missing vulnerable template
+    DOES disprove it, like ESC2/ESC3."""
+    technique = "ADCS-ESC4"
+    esc = "ESC4"
+
+
+class ADCSESC7Probe(_ADCSRequestProbe):
+    """CA-wide (ManageCA/ManageCertificates ACL), like ESC6 -- a missing
+    vulnerable template does NOT disprove a CA ACL issue."""
+    technique = "ADCS-ESC7"
+    esc = "ESC7"
 
 
 class Esc8Probe(PreconditionProbe):
@@ -1367,6 +1387,8 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     KerberoastProbe, ASREPProbe, LapsProbe, ConstrainedDelegProbe,
     RbcdProbe, OpenSharesProbe, ShadowCredsProbe, ADCSESC1Probe,
     ADCSESC2Probe, ADCSESC3Probe, ADCSESC6Probe,
+    # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
+    ADCSESC4Probe, ADCSESC7Probe,
     # N1 -- ADCS relay fronts + the DCSync terminal.
     Esc8Probe, Esc11Probe, CertifriedProbe, DCSyncProbe,
     # PP (25NOV2026) -- the listener trio, completing detect coverage for all 15.
@@ -1468,6 +1490,7 @@ __all__ = [
     "KerberoastProbe", "ASREPProbe", "LapsProbe", "ConstrainedDelegProbe",
     "RbcdProbe", "OpenSharesProbe", "ShadowCredsProbe", "ADCSESC1Probe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
+    "ADCSESC4Probe", "ADCSESC7Probe",
     "Esc8Probe", "Esc11Probe", "CertifriedProbe", "DCSyncProbe",
     "CoercionProbe", "NTLMRelayProbe", "UnconstrainedDelegProbe",
     "WriteDaclProbe", "WriteOwnerProbe", "AddMemberProbe", "TargetedKerberoastProbe",

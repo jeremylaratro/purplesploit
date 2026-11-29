@@ -381,7 +381,8 @@ def test_registry_covers_all_fifteen_techniques():
         "SHARE-LOOT",                                            # SHARELOOT S1: SMB share discovery
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
-        "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6"}                                         # SMB/LDAP signing-posture exposure
+        "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure
+        "ADCS-ESC4", "ADCS-ESC7"}                                         # T2 A2: template/CA abuse edges
 
 
 def test_get_probe_unknown_technique_is_none():
