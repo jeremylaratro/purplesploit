@@ -38,14 +38,17 @@ def _account_priority(ctx, principal, admission):
     return 0 if lockout == 0 else 2 if lockout > 0 else 1
 
 
-def parse_esc1(text):
-    """Return confirmed ``(template, CA, CA DNS)`` tuples from Certipy find.
+def parse_esc_templates(text, esc):
+    """Return confirmed ``(template, CA, CA DNS)`` tuples for one ESC marker.
 
-    Template names alone are not evidence. Require the explicit ESC1 finding
+    Template names alone are not evidence. Require the explicit ESC finding
     within that template block and an issuing CA whose DNS appeared in the CA
     section. The raw tool output stays in memory and is never audited.
     """
+    if esc not in {"ESC1", "ESC2"}:
+        return []
     authorities = {}
+    ca_counts = {}
     templates = []
     section = ""
     ca = None
@@ -56,7 +59,8 @@ def parse_esc1(text):
     def finish_template():
         if template and vulnerable:
             for issuer in issuers:
-                dns = authorities.get(issuer.casefold())
+                key = issuer.casefold()
+                dns = authorities.get(key) if ca_counts.get(key) == 1 else None
                 if dns:
                     templates.append((template, issuer, dns))
 
@@ -77,18 +81,29 @@ def parse_esc1(text):
         if section == "ca":
             if name == "ca name":
                 ca = value
+                key = ca.casefold()
+                ca_counts[key] = ca_counts.get(key, 0) + 1
+                if ca_counts[key] > 1:
+                    authorities.pop(key, None)
             elif name == "dns name" and ca and value:
-                authorities[ca.casefold()] = value.rstrip('.').lower()
+                key = ca.casefold()
+                if ca_counts[key] == 1:
+                    authorities[key] = value.rstrip('.').lower()
         elif section == "template":
             if name == "template name":
                 finish_template()
                 template, issuers, vulnerable = value, [], False
             elif name == "certificate authorities":
                 issuers = [item.strip() for item in value.split(',') if item.strip()]
-            elif name == "esc1" and value:
+            elif name == esc.casefold() and value:
                 vulnerable = True
     finish_template()
     return list(dict.fromkeys(templates))
+
+
+def parse_esc1(text):
+    """Compatibility entry point for the established ESC1 projection."""
+    return parse_esc_templates(text, "ESC1")
 
 
 def parse_esc7_officer(text, account, template_name=None):
@@ -156,8 +171,9 @@ def parse_esc7_officer(text, account, template_name=None):
     return out
 
 
-def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
-    """Produce only fully observed, in-fence ESC1 candidates for current user."""
+def _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
+                              technique, esc, limit=8):
+    """Produce only fully observed, in-fence template-request candidates."""
     if not cfg.username or graph is None:
         return []
     ranker = BloodHoundRanker(graph, cfg.domain)
@@ -167,7 +183,7 @@ def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
         node.label.split('@', 1)[0].lower()
         for node in ranker.users.values() if ranker._is_da(node.id)))
     da_users.sort(key=lambda name: name == "administrator")
-    operator = params.get("ADCS-ESC1") or {}
+    operator = params.get(technique) or {}
     if not isinstance(operator, dict):
         return []
     if operator.get("impersonate"):
@@ -184,12 +200,12 @@ def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
     admission.check()
     if result.returncode != 0 or probes._tool_errored(result):
         return []
-    observed = parse_esc1(probes._text(result))
+    observed = parse_esc_templates(probes._text(result), esc)
     priorities = {name: _account_priority(probe_ctx, name, admission)
                   for name in da_users}
     da_users.sort(key=lambda name: (priorities[name], name == "administrator"))
     da_users = [name for name in da_users if priorities[name] != 3]
-    executor = get_executor("ADCS-ESC1")
+    executor = get_executor(technique)
     if executor is None:
         return []
     out = []
@@ -210,17 +226,27 @@ def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
                      "ldap_scheme": operator.get("ldap_scheme", "ldap")}
             entity = {"template": template, "ca": ca, "ca_host": ca_host}
             finding = NormalizedFinding(
-                source={}, finding_id="autopwn-observed-esc1", host=ca_host,
-                technique="ADCS-ESC1", technique_class=executor.technique_class,
+                source={}, finding_id="autopwn-observed-" + esc.casefold(), host=ca_host,
+                technique=technique, technique_class=executor.technique_class,
                 entity=entity)
             verdict = discovery._make_verdict(
-                ctx, finding, True, False, "observed_esc1_template_and_ca",
-                {"esc1_confirmed": True}, True, {**operator, **bound})
+                ctx, finding, True, False, "observed_" + esc.casefold() + "_template_and_ca",
+                {esc.casefold() + "_confirmed": True}, True, {**operator, **bound})
             verdict.candidate_params = bound
             verdict.entity = entity
             if verdict.eligible_for_autoexploit:
                 out.append(verdict)
     return out
+
+
+def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
+    return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
+                                     "ADCS-ESC1", "ESC1", limit)
+
+
+def project_esc2_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
+    return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
+                                     "ADCS-ESC2", "ESC2", limit)
 
 
 def project_esc7_officer_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):

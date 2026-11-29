@@ -23,6 +23,23 @@ Certificate Templates
 """
 
 
+FIND_ESC2 = """[*] Found 1 certificate authorities
+Certificate Authorities
+  0
+    CA Name : LAB-CA
+    DNS Name : ca.lab.example
+Certificate Templates
+  0
+    Template Name : ANY-PURPOSE
+    Certificate Authorities : LAB-CA
+      ESC2 : Template can be used for any purpose.
+  1
+    Template Name : DECOY
+    Certificate Authorities : LAB-CA
+      ESC1 : Enrollee supplies subject.
+"""
+
+
 FIND_OFFICER = """[*] Found 2 certificate authorities
 Certificate Authorities
   0
@@ -64,6 +81,21 @@ def test_parse_requires_explicit_esc1_finding_and_issuing_ca_dns():
     assert adcs_candidates.parse_esc1(FIND.replace("DNS Name", "Missing DNS")) == []
     assert adcs_candidates.parse_esc1(FIND.replace(
         "ESC1 : Enrollee supplies subject", "Other : Enrollee supplies subject")) == []
+
+
+def test_parse_esc2_is_bound_to_its_template_and_issuing_ca():
+    parse = adcs_candidates.parse_esc_templates
+    assert parse(FIND_ESC2, "ESC2") == [("ANY-PURPOSE", "LAB-CA", "ca.lab.example")]
+    assert parse(FIND_ESC2, "ESC1") == [("DECOY", "LAB-CA", "ca.lab.example")]
+    assert parse(FIND_ESC2.replace("Certificate Authorities : LAB-CA",
+                                   "Certificate Authorities : OTHER-CA", 1), "ESC2") == []
+    assert parse(FIND_ESC2.replace("DNS Name : ca.lab.example", "DNS Name : "), "ESC2") == []
+    assert parse(FIND_ESC2.replace("ESC2 : Template can", "NOT-ESC2 : Template can"),
+                 "ESC2") == []
+    duplicate = FIND_ESC2.replace(
+        "Certificate Templates", "    CA Name : LAB-CA\n"
+        "    DNS Name : other.lab.example\nCertificate Templates")
+    assert parse(duplicate, "ESC2") == []
 
 
 def test_parse_officer_requires_exact_ca_role_and_published_template():
@@ -133,6 +165,33 @@ def test_projection_binds_fenced_ca_and_graph_da(tmp_path, monkeypatch):
     assert adcs_candidates.project_esc1_verdicts(
         ctx, _graph(), cfg, autopwn.ScopeFence.parse(hosts=["dc.lab.example"]),
         {}, admission) == []
+
+
+def test_esc2_projection_uses_observed_template_and_da_without_selectors(tmp_path, monkeypatch):
+    cfg = ValidationConfig(domain="lab.example", dc_ip="dc.lab.example",
+                           username="lowpriv", password="test-only",
+                           output_dir=tmp_path, allow_destructive=True)
+    ctx = ExecutorContext(cfg, runner=object(), authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    monkeypatch.setattr(adcs_candidates.probes, "_certipy_find",
+                        lambda ctx, vulnerable=False: RunResult(0, stdout=FIND_ESC2))
+    admission = autopwn.Admission(max_hops=3, max_time=60)
+    fence = autopwn.ScopeFence.parse(hosts=["dc.lab.example", "ca.lab.example"])
+    verdicts = adcs_candidates.project_esc2_verdicts(
+        ctx, _graph(), cfg, fence, {}, admission)
+    assert len(verdicts) == 1 and verdicts[0].eligible_for_autoexploit
+    assert verdicts[0].candidate_params == {
+        "template": "ANY-PURPOSE", "ca": "LAB-CA", "ca_host": "ca.lab.example",
+        "target_host": "ca.lab.example", "impersonate": "da", "ldap_scheme": "ldap"}
+    assert adcs_candidates.project_esc2_verdicts(
+        ctx, _graph(), cfg, autopwn.ScopeFence.parse(hosts=["dc.lab.example"]),
+        {}, admission) == []
+    assert adcs_candidates.project_esc2_verdicts(
+        ctx, _graph(), cfg, fence,
+        {"ADCS-ESC2": {"template": "DECOY"}}, admission) == []
+    assert adcs_candidates.project_esc2_verdicts(
+        ctx, _graph(), cfg, fence,
+        {"ADCS-ESC2": {"ca": "WRONG-CA"}}, admission) == []
 
 
 def test_projection_keeps_graph_order_for_equally_short_da_users(tmp_path, monkeypatch):
