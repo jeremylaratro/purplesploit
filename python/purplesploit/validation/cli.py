@@ -182,7 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--proof-truth", help="adlab.plan003.proof-truth.v1 facet JSON")
     p.add_argument("--host-alias", action="append",
                    help="RAW=HOSTID identity mapping for scoring (repeatable), "
-                        "e.g. 10.0.0.10=dc01")
+                        "e.g. 10.0.0.10=example-dc")
     p.add_argument("--unauthorized", action="store_true",
                    help="mark the engagement NOT authorized (gates deny -> fail closed)")
     p.add_argument("--yes", action="store_true",

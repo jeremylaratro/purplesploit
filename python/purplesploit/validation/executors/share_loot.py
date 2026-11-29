@@ -185,7 +185,7 @@ class ShareLootExecutor(ValidationExecutor):
     technique_class = "share_loot"
     terminal_kind = "share_inventory"
     mutating = False
-    verified_recipe = True                        # GOAD srv03: ordinary SMB shares listed read-only
+    verified_recipe = True                        # an authorized lab member host: ordinary SMB shares listed read-only
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_LOOTED_CREDS})      # S4: may produce usable looted credentials
     recipe_ref = ("SHARE-LOOT = SMB (impacket listShares+listPath) or NFS (pyNfsClient "

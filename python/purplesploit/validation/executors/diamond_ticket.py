@@ -13,7 +13,7 @@ Needs BOTH the krbtgt signing key (secret; threaded KRBTGT cap or ``cfg.forge_ke
 AND a live requester credential (``cfg.username``/``password``|``nt_hash``) -- the
 requester is validated at EXECUTION, never pre-resolved as a param, and an
 operator key is never substituted for an absent threaded krbtgt key. Non-mutating;
-no rollback. ``verified_recipe=True`` (lab-proven on GOAD 27NOV2026, scored *proved*, secret-clean).
+no rollback. ``verified_recipe=True`` (validated in an authorized lab 27NOV2026, scored *proved*, secret-clean).
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class DiamondTicketExecutor(ValidationExecutor):
     technique_class = "kerberos_forge"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = True         # lab-proven on GOAD 27NOV2026 (forge+reauth, scored proved, secret-clean)
+    verified_recipe = True         # validated in an authorized lab 27NOV2026 (forge+reauth, scored proved, secret-clean)
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_PERSISTENCE})
     recipe_ref = ("T4 DIAMOND = impacket-ticketer -request -user <lowpriv> -password/-hashes "

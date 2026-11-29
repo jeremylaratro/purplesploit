@@ -32,7 +32,7 @@ class SAMDumpExecutor(ValidationExecutor):
     terminal_kind = "secret_recovered"
     recovers_credentials = True
     mutating = False
-    verified_recipe = True  # GOAD braavos: SAM read and local Administrator login
+    verified_recipe = True  # an authorized lab member host: SAM read and local Administrator login
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_LOOTED_CREDS, states.S_NT_HASH_CREDS})
     recipe_ref = ("nxc smb <member> <admin auth> --sam; parse local SAM records; "

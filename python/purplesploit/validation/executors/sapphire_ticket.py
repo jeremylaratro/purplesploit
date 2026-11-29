@@ -12,7 +12,7 @@ Needs BOTH krbtgt signing keys (AES from the threaded KRBTGT cap / ``cfg.forge_k
 NT from ``cfg.forge_key_nt``) AND a live requester credential (review H6). The
 S4U/U2U flow may log a non-fatal ``KDC_ERR_TGT_REVOKED`` -- the ticket still forges
 and authenticates, so the terminal is the forged-ccache login, never a tool exit
-code. Non-mutating; no rollback. ``verified_recipe=True`` (lab-proven on GOAD 27NOV2026, scored *proved*, secret-clean).
+code. Non-mutating; no rollback. ``verified_recipe=True`` (validated in an authorized lab 27NOV2026, scored *proved*, secret-clean).
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class SapphireTicketExecutor(ValidationExecutor):
     technique_class = "kerberos_forge"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = True         # lab-proven on GOAD 27NOV2026 (forge+reauth, scored proved, secret-clean)
+    verified_recipe = True         # validated in an authorized lab 27NOV2026 (forge+reauth, scored proved, secret-clean)
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_PERSISTENCE})
     recipe_ref = ("T4 SAPPHIRE = impacket-ticketer -request -impersonate <DA> -user <lowpriv> "

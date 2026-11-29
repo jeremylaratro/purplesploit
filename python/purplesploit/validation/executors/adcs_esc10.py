@@ -30,9 +30,9 @@ _SCHANNEL_ID = re.compile(r"Authenticated to [^\n]+ as:\s*['\"]?u:([^'\"\s]+)", 
 
 class ADCSESC10Executor(ADCSESC1Executor):
     technique = "ADCS-ESC10"
-    verified_recipe = True  # GOAD fixture-proven; stock tywin lacks self-UPN write
+    verified_recipe = True  # proved with an authorized lab fixture; the default test principal lacks self-UPN write
     recovers_credentials = False
-    recipe_ref = ("GOAD-fixture-verified ADCS-ESC10 self-account UPN path: read original UPN or absence; "
+    recipe_ref = ("Lab-fixture-verified ADCS-ESC10 self-account UPN path: read original UPN or absence; "
                   "set target UPN; request User certificate; restore original UPN state "
                   "with independent read-back; certipy auth -ldap-shell must bind "
                   "as the target; destroy issued PFX")

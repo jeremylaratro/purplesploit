@@ -17,7 +17,7 @@ artifact, never stored in a step note or placed in the receipt (``proof.scrub`` 
 hash-marked key defensively). The terminal fact's token is over public
 identifiers only (technique, domain, victim account).
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): SHADOW-CREDS keys on
+Scoring identity (the operator-supplied proof-truth facet): SHADOW-CREDS keys on
 ``{domain}``. ``target_identity`` returns the domain (plus the victim account for
 information -- an extra attribute that does not affect the subset match).
 

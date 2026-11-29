@@ -51,10 +51,10 @@ class ADCSESC5Executor(ValidationExecutor):
     technique_class = "adcs"
     terminal_kind = "file_write_readback"
     mutating = True
-    verified_recipe = True  # GOAD NTAuth ACL fixture; stock low-priv has no control
+    verified_recipe = True  # an authorized lab NTAuth ACL fixture; stock low-priv has no control
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_ACL_CONTROL})
-    recipe_ref = ("GOAD-fixture-verified ESC5 PKI-object ACL control: read NTAuthCertificates DACL; "
+    recipe_ref = ("Lab-fixture-verified ESC5 PKI-object ACL control: read NTAuthCertificates DACL; "
                   "add GenericAll ACE via bloodyAD; read back; remove ACE and verify absence")
 
     def param_specs(self, ctx, finding):

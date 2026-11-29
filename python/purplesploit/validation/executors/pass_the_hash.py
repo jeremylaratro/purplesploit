@@ -22,7 +22,7 @@ class PassTheHashExecutor(ValidationExecutor):
     technique_class = "lateral_movement"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = True  # GOAD braavos: SAM RID-500 hash reauthenticated over SMB
+    verified_recipe = True  # an authorized lab member host: SAM RID-500 hash reauthenticated over SMB
     pre = frozenset({states.S_NT_HASH_CREDS})
     eff = frozenset({states.local_admin_for("<target>")})
     recipe_ref = ("nxc smb <target_host> -d <realm>/--local-auth -u <account> "

@@ -21,13 +21,13 @@ and a machine/DC certificate is issued; the issued PFX is then used for PKINIT.
 
 Terminal fact: ``cert_issued_and_used`` (mutating). The PetitPotam/SMB relay,
 certificate issuance, PKINIT, and key-material rollback were proved in the
-owned GOAD ESSOS lab on 29 Nov 2026. The issued ``.pfx`` / the
+authorized lab on 29 Nov 2026. The issued ``.pfx`` / the
 recovered NT hash / the operator password are SECRETS: they live only in local
 vars / argv (masked by :func:`redact_argv`) and never reach the receipt.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): ESC8 keys on
+Scoring identity (the operator-supplied proof-truth facet): ESC8 keys on
 ``{host_id}`` -- ``target_identity`` resolves the CA host (the enrollment
-endpoint) through ``config.host_aliases`` (vulnerable set dc01/srv03).
+endpoint) through ``config.host_aliases`` (for operator-supplied target identities).
 
 Capability-state metadata (toward C): ``pre={S0_USER_CREDS}``, ``eff={DC_TGT}``
 (the front yields a DC-context TGT that ``DCSync`` (``b1``) consumes).
@@ -475,7 +475,7 @@ class _ADCSRelayFrontExecutor(ValidationExecutor):
 
 class ESC8Executor(_ADCSRelayFrontExecutor):
     technique = "ESC8"
-    recipe_ref = ("GOAD-verified ESC8: ntlmrelayx -t "
+    recipe_ref = ("Lab-verified ESC8: ntlmrelayx -t "
                   "http://<ca_host>/certsrv/certfnsh.asp --adcs "
                   "--template DomainController; coerce <victim_dc> to local SMB "
                   "listener; PKINIT with issued pfx; destroy key material")

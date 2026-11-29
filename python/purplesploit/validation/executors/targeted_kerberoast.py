@@ -106,7 +106,7 @@ class TargetedKerberoastExecutor(ValidationExecutor):
     technique_class = "acl"
     terminal_kind = "authn_success"
     mutating = True
-    verified_recipe = True         # lab-proven on GOAD 26NOV2026 (samwell.tarly, SPN->roast->crack->reauth, scored proved+clean)
+    verified_recipe = True         # validated in an authorized lab 26NOV2026 (a test principal, SPN->roast->crack->reauth, scored proved+clean)
     crack_dependent = True
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_ACL_CRED})

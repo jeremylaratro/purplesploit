@@ -34,8 +34,8 @@ Secrets rule: the relayed SAM lives only as a loot FILE on disk; we assert its
 PRESENCE (never read its content into the receipt). No hash / SD content reaches
 the receipt; the proof token is over public identifiers only.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): NTLM-RELAY keys on
-``{host_id}`` (srv02/srv03/dc01/dc02/dc03). ``target_identity`` resolves the
+Scoring identity (the operator-supplied proof-truth facet): NTLM-RELAY keys on
+``{host_id}`` for operator-supplied hosts. ``target_identity`` resolves the
 (overridable) ``relay_target`` host through ``config.host_aliases``.
 
 UNVERIFIED ASSUMPTIONS (pin in-lab, mirroring adcs_esc1.py):

@@ -12,7 +12,7 @@ that host's SMB service (``local_admin_for(host)``), NOT ``S_PERSISTENCE``. The
 service key is a SECRET (``cfg.forge_key`` standalone, or a threaded service
 credential), presence-only. Non-mutating; no rollback. This tranche validates the
 SMB-reachable ``cifs/<host>`` SPN only (the forged-ccache login predicate cannot
-validate arbitrary SPNs). ``verified_recipe=True`` (lab-proven on GOAD 27NOV2026, scored *proved*, secret-clean).
+validate arbitrary SPNs). ``verified_recipe=True`` (validated in an authorized lab 27NOV2026, scored *proved*, secret-clean).
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class SilverTicketExecutor(ValidationExecutor):
     technique_class = "kerberos_forge"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = True         # lab-proven on GOAD 27NOV2026 (forge+reauth, scored proved, secret-clean)
+    verified_recipe = True         # validated in an authorized lab 27NOV2026 (forge+reauth, scored proved, secret-clean)
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_COMPUTER_CONTROL})
     recipe_ref = ("T4 SILVER = impacket-ticketer -nthash/-aesKey <service_key> -domain-sid <SID> "

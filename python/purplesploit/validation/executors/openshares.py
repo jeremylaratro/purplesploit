@@ -24,7 +24,7 @@ share, canary name). Rollback deletes the canary and verifies read-back returns
 not-found; an unverified rollback is flagged (``rollback_unverified``) and the
 scorer then returns ``inconclusive``, never ``proved``.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): OPENSHARES-WRITE
+Scoring identity (the operator-supplied proof-truth facet): OPENSHARES-WRITE
 keys on ``{host_id, share}``. ``target_identity`` merges the resolved host
 identity (via ``config.host_aliases``) with the share so the receipt target
 carries both.
@@ -73,7 +73,7 @@ class OpenSharesExecutor(ValidationExecutor):
     verified_recipe = True
     recipe_ref = ("#66146 OPENSHARES-WRITE = smbclient //<host>/<share> put canary ; "
                   "get + sha256 compare ; ROLLBACK rm + readback-absent verify "
-                  "(PROVED srv02/srv03 all+public)")
+                  "(proved access to public shares)")
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:

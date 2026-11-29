@@ -25,8 +25,8 @@ PRESENCE is the predicate; its path is never stored in the receipt) and the
 DCSync output (krbtgt/replication secrets) is presence-detected only -- NO secret
 is read into the receipt. The proof token is over public identifiers only.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): UNCONSTRAINED-DELEG
-keys on ``{host_id}`` (dc01/dc02/dc03). ``target_identity`` resolves the
+Scoring identity (the operator-supplied proof-truth facet): UNCONSTRAINED-DELEG
+keys on ``{host_id}`` for operator-supplied DCs. ``target_identity`` resolves the
 (overridable) ``victim_dc`` host through ``config.host_aliases``.
 
 UNVERIFIED ASSUMPTIONS (pin in-lab, mirroring adcs_esc1.py):

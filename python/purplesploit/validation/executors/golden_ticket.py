@@ -12,7 +12,7 @@ krbtgt key is a SECRET -- it is NEVER a ParamSpec (comes from the threaded KRBTG
 capability in a chain, or ``cfg.forge_key`` standalone), rides ``-aesKey``/
 ``-nthash`` so ``redact_argv`` masks it, and is never written to a receipt. The
 terminal proof is a VERIFIED forged-ccache login (``from ccache (Pwn3d!)``), never
-the forge tool's exit code. ``verified_recipe=True`` (lab-proven on GOAD
+the forge tool's exit code. ``verified_recipe=True`` (validated in an authorized lab
 27NOV2026: forged-ccache login scored *proved* by ad-lab-harness, secret-clean).
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ class GoldenTicketExecutor(ValidationExecutor):
     technique_class = "kerberos_forge"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = True         # lab-proven on GOAD 27NOV2026 (forge+reauth, scored proved, secret-clean)
+    verified_recipe = True         # validated in an authorized lab 27NOV2026 (forge+reauth, scored proved, secret-clean)
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_PERSISTENCE})
     recipe_ref = ("T4 GOLDEN = impacket-ticketer -aesKey/-nthash <krbtgt> -domain-sid <SID> "

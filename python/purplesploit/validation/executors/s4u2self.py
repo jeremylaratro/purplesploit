@@ -35,7 +35,7 @@ class S4U2SelfExecutor(ValidationExecutor):
     technique_class = "delegation"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = True         # PROVED on GOAD: CASTELBLACK$ -> Administrator -> Pwn3d castelblack
+    verified_recipe = True         # Proved in an authorized lab: <machine-account>$ -> Administrator -> Pwn3d a member host
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset()              # dynamic: local_admin_for(self_host) via chain_eff
     recipe_ref = ("S4U2SELF = impacket-getST -self -impersonate <HVT> -altservice "

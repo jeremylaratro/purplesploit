@@ -18,7 +18,7 @@ ADCS-ESC1:
         rollback required.
 
 H1 -- scoring identity: the facet keys CERTIFRIED on the CA host
-(``{host_id: srv03, domain: essos.local}``), the unpatched entity -- NOT the
+(``{host_id, domain}``), the unpatched entity -- NOT the
 impersonated DC. ``target_identity`` therefore emits the CA host (``ca_host``)
 merged with the config domain (mirrors ADCS-ESC1). If this ever emitted the DC
 host it would score ``not-proved`` (truth says the DC is not the Certifried-

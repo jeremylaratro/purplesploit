@@ -17,7 +17,7 @@ This is a VALIDATION edge: it runs the real attack and **classifies** the target
   * ``kdc_patched``    -- ``KRB_AP_ERR_MODIFIED`` (the KDC enforces CVE-2020-17049);
   * ``not_delegatable``-- ``KDC_ERR_BADOPTION`` (SPN not allowed / TGT not forwardable);
   * ``failed``         -- any other non-exploit outcome.
-GOAD north's KDC is patched, so the lab result is a correct ``kdc_patched`` negative
+The test KDC is patched, so the result is a correct ``kdc_patched`` negative
 validation (``verified_recipe=False`` -- no in-lab exploit). Non-mutating; no rollback.
 
 Secret-safe: the service-account key is the operator credential (masked in every stored
@@ -45,7 +45,7 @@ class BronzeBitExecutor(ValidationExecutor):
     technique_class = "delegation"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = False        # GOAD KDC is patched; classification proven, exploit not in-lab
+    verified_recipe = False        # the tested KDC is patched; classification proven, exploit not in-lab
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_IMPERSONATION_TGT})
     recipe_ref = ("CVE-2020-17049 BRONZE-BIT = impacket-getST -force-forwardable -spn "

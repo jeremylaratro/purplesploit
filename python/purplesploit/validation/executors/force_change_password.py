@@ -71,7 +71,7 @@ class ForceChangePasswordExecutor(ValidationExecutor):
     terminal_kind = "authn_success"
     mutating = True
     destructive = True
-    verified_recipe = True         # lab-proven on GOAD 26NOV2026 (hodor, authn_success); the harness
+    verified_recipe = True         # validated in an authorized lab 26NOV2026 (a test principal, authn_success); the harness
                                    # certifies it via the reviewed irreversible-technique carve-out
                                    # (rollback is impossible by design; the receipt acknowledges it)
     pre = frozenset({states.S0_USER_CREDS})

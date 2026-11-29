@@ -68,7 +68,7 @@ def gc_qualify(cfg, sam: str) -> str:
 # differ from the first DNS label. These methods ACTIVELY determine it from the DC.
 # Layering (owner request 27NOV2026): ONE main method, retried up to `attempts`
 # (default 3) times; then one-or-two BACKUP methods, each tried once; then the
-# deterministic heuristic as the final fallback. All verified live on GOAD.
+# deterministic heuristic as the final fallback. All verified live on an authorized lab.
 _NB_CHARS = re.compile(r"^[A-Za-z0-9._-]{1,15}$")        # a plausible NetBIOS short name
 _NB_NOISE = frozenset({"NAME", "SID", "DOMAIN", "SERVER", "POLICY", "NONE"})
 _RE_LSAQUERY = re.compile(r"^\s*Domain Name:\s*(\S+)\s*$", re.I | re.M)     # rpcclient lsaquery

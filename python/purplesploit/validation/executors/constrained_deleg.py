@@ -20,7 +20,7 @@ The operator's credential lives only in-process (masked in every stored argv via
 reaches the receipt. The terminal fact carries a non-secret token over public
 identifiers only.
 
-Scoring identity (ad-lab-harness ``truth/GOAD-proof.json``): CONSTRAINED-DELEG-PT
+Scoring identity (the operator-supplied proof-truth facet): CONSTRAINED-DELEG-PT
 keys on ``{domain, principal}`` -- the delegation principal must be in the
 vulnerable set. ``target_identity`` produces exactly those attributes.
 """
@@ -54,7 +54,7 @@ class ConstrainedDelegExecutor(ValidationExecutor):
     verified_recipe = True
     recipe_ref = ("#66146 CONSTRAINED-DELEG-PT = impacket-getST -spn <allowed_spn> "
                   "-impersonate <HVT> <dom>/<deleg>:<pw> (unset KRB5CCNAME) -> "
-                  "nxc smb <t> -k --use-kcache (PROVED jon.snow -> Administrator)")
+                  "nxc smb <t> -k --use-kcache (lab-proved impersonation)")
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:
