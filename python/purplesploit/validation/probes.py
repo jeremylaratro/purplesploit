@@ -1290,6 +1290,19 @@ class GoldenTicketProbe(_ForgeTicketProbe):
     technique = "GOLDEN-TICKET"
 
 
+class GoldenCertProbe(PreconditionProbe):
+    technique = "GOLDEN-CERT"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        from pathlib import Path
+        available = bool(getattr(ctx.config, "ca_pfx_path", None)
+                         and Path(ctx.config.ca_pfx_path).is_file())
+        return ProbeResult(viable=available, unknown=available,
+                           reason=("operator CA key available" if available
+                                   else "operator CA key unavailable"),
+                           evidence={"ca_key_available": available})
+
+
 class SilverTicketProbe(_ForgeTicketProbe):
     technique = "SILVER-TICKET"
 
@@ -1425,7 +1438,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     WriteDaclProbe, WriteOwnerProbe, AddMemberProbe, TargetedKerberoastProbe,
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     # T4 (26NOV2026) -- Kerberos ticket forging (key-availability probes).
-    GoldenTicketProbe, SilverTicketProbe, DiamondTicketProbe, SapphireTicketProbe,
+    GoldenTicketProbe, GoldenCertProbe, SilverTicketProbe, DiamondTicketProbe, SapphireTicketProbe,
     # SHARELOOT S1 (27NOV2026) -- read-only SMB share discovery + crawl.
     ShareLootProbe,
     # T6 (27NOV2026) -- delegation extras (config-only applicability checks).

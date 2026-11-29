@@ -88,6 +88,7 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
         forge_key=None if planner else _read_key(getattr(args, "forge_key_file", None)),
         forge_key_kind=getattr(args, "forge_key_kind", None),
         forge_key_nt=None if planner else _read_key(getattr(args, "forge_key_nt_file", None)),
+        ca_pfx_path=None if planner else getattr(args, "ca_pfx_file", None),
         domain=args.domain, dc_ip=args.dc_ip,
         username=args.user, password=args.password,
         nt_hash=args.hash, aes_key=args.aes_key,
@@ -193,6 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="how to pass the forge key to ticketer (default aes)")
     p.add_argument("--forge-key-nt-file", help="file holding the krbtgt NT hash "
                    "(Sapphire needs both AES and NT)")
+    p.add_argument("--ca-pfx-file", help="operator-owned CA private-key PFX for GOLDEN-CERT; kept out of receipts")
     # SHARE-LOOT (SMB/NFS share discovery + crawl + loot). Defaults track the
     # ValidationConfig defaults; omitted flags leave those untouched.
     sl = p.add_argument_group("SHARE-LOOT (share discovery + loot)")
@@ -341,7 +343,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                              + " (a scope fence is --scope / --scope-domain / --scope-enumerate)")
         if not args.domain or not args.dc_ip:
             parser.error("autopwn requires --domain and --dc-ip")
-        if args.as_cred or args.forge_key_file or args.forge_key_nt_file or args.show_flag:
+        if args.as_cred or args.forge_key_file or args.forge_key_nt_file or args.ca_pfx_file or args.show_flag:
             parser.error("autopwn supports configured start authentication only; secret-file reads and reveal are disabled")
         try:
             scoped = {}

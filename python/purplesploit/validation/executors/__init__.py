@@ -52,6 +52,7 @@ from .force_change_password import ForceChangePasswordExecutor
 from .generic_all import GenericAllExecutor
 from .gpo_abuse import GpoAbuseExecutor
 from .golden_ticket import GoldenTicketExecutor
+from .golden_cert import GoldenCertExecutor
 from .silver_ticket import SilverTicketExecutor
 from .diamond_ticket import DiamondTicketExecutor
 from .sapphire_ticket import SapphireTicketExecutor
@@ -81,7 +82,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     GpoAbuseExecutor,
     # T4 -- Kerberos ticket forging. Reuse the DCSync KRBTGT output; S_PERSISTENCE
     # terminal (Silver is service-scoped). Non-mutating (offline forge + reauth).
-    GoldenTicketExecutor, SilverTicketExecutor, DiamondTicketExecutor, SapphireTicketExecutor,
+    GoldenTicketExecutor, GoldenCertExecutor, SilverTicketExecutor, DiamondTicketExecutor, SapphireTicketExecutor,
     # SHARELOOT S1 -- read-only SMB share discovery + crawl (first joint Win/Linux module).
     ShareLootExecutor,
     # T6 -- delegation extras. BRONZE-BIT (CVE-2020-17049; classifies exploited/kdc_patched)
@@ -129,6 +130,7 @@ __all__ = [
     "UnconstrainedDelegExecutor",
     "ESC8Executor", "ESC11Executor", "CertifriedExecutor", "DCSyncExecutor",
     "GenericAllExecutor", "WriteDaclExecutor", "WriteOwnerExecutor",
+    "GoldenCertExecutor",
     "AddMemberExecutor", "ForceChangePasswordExecutor",
     "TargetedKerberoastExecutor", "GpoAbuseExecutor",
     "REGISTRY", "IMPLEMENTED", "get_executor", "is_implemented",

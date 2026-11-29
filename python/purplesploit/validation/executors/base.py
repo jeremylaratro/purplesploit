@@ -130,7 +130,7 @@ class Credential(Capability):
 _SECRET_FLAGS = frozenset({
     "-p", "--password", "-hashes", "--hashes", "-H", "--hash", "-aesKey", "--aesKey",
     "--aes-key", "-computer-pass", "-pfx", "-password", "-pass",
-    "-nthash", "--nthash",
+    "-nthash", "--nthash", "-ca-pfx",
 })
 
 

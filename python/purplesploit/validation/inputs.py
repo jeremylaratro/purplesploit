@@ -32,6 +32,7 @@ TARGET_PARAM = {
     # T4 ticket forging: --target is the host to authenticate against (Silver: the
     # service host). Signing keys are NEVER params (supplied out-of-band).
     "GOLDEN-TICKET": "reauth_target", "SILVER-TICKET": "service_host",
+    "GOLDEN-CERT": "reauth_target",
     "DIAMOND-TICKET": "reauth_target", "SAPPHIRE-TICKET": "reauth_target",
     # SHARE-LOOT: --target is the host scope to enumerate shares on (comma-separated
     # for several, or repeat via --param hosts=h1,h2). Discovery/crawl, not a principal.
@@ -50,7 +51,7 @@ PUBLIC_ENTITY = frozenset({
     "share", "hosts", "account", "target_host", "self_host", "victim_dc", "relay_target",
     # T4 ticket-forging public params (never the signing key).
     "reauth_target", "service_host", "forged_user", "groups", "user_id",
-    "domain_sid", "impersonate",
+    "domain_sid", "user_sid", "impersonate",
 })
 
 

@@ -376,7 +376,7 @@ def test_registry_covers_all_fifteen_techniques():
         "WRITE-DACL", "WRITE-OWNER", "ADD-MEMBER",
         "TARGETED-KERBEROAST", "FORCE-CHANGE-PASSWORD",
         "GENERIC-ALL", "GPO-ABUSE",                              # T3: ACL edges (all 7)
-        "GOLDEN-TICKET", "SILVER-TICKET",                        # T4: Kerberos forging
+        "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
         "SHARE-LOOT",                                            # SHARELOOT S1: SMB share discovery
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
