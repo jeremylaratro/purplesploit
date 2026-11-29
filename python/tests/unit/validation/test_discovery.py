@@ -57,6 +57,26 @@ def test_candidate_findings_one_per_technique(tmp_path):
     assert all(c.entity == {} for c in cands)                   # no self-as-target seeding (review #4)
 
 
+def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
+    hosts = ["192.168.56.11", "192.168.56.23", "192.168.118.184"]
+    params = {
+        "ADCS-ESC1": {"target_host": "192.168.56.23", "ca_host": "192.168.56.11"},
+        "DCSYNC": {"dc_host": "192.168.56.11"},
+        "SHARE-LOOT": {"hosts": "192.168.118.184"},
+        "ESC8": {"target_host": "192.168.56.99"},
+    }
+    cands = discovery.candidate_findings(_cfg(tmp_path), hosts, params=params,
+                                         route_by_params=True)
+    by_tech = {}
+    for finding in cands:
+        by_tech.setdefault(finding.technique, []).append(finding.host)
+    assert by_tech["ADCS-ESC1"] == ["192.168.56.23"]
+    assert by_tech["DCSYNC"] == ["192.168.56.11"]
+    assert by_tech["SHARE-LOOT"] == ["192.168.118.184"]
+    assert "ESC8" not in by_tech                 # no probe of an out-of-scope override
+    assert by_tech["KERBEROAST"] == hosts         # unbound techniques still scan the scope
+
+
 def test_eligibility_gate(tmp_path, monkeypatch):
     mapping = {
         "S4U2SELF": ProbeResult(viable=True, reason="computer acct"),      # verified, non-mut, complete

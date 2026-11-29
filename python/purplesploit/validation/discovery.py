@@ -57,13 +57,41 @@ def discover_posture(ctx, finding):
     return probes_mod.non_secret_probe(ctx, finding)
 
 
-def candidate_findings(cfg, hosts) -> list[NormalizedFinding]:
-    """One synthetic finding per IMPLEMENTED technique × scope host. ``entity={}`` --
-    position-based probes read ``cfg.username``; no selector is set to the operator."""
+def candidate_findings(cfg, hosts, *, params=None,
+                       route_by_params=False) -> list[NormalizedFinding]:
+    """Synthetic findings across scope hosts, or bound to explicit primary hosts.
+
+    ``entity={}``: position-based probes read ``cfg.username``; no selector is
+    set to the operator. Autopwn enables routing so a CA/DC override is probed
+    once at its actual host, after matching it to the supplied scope hosts.
+    """
     host_list = [h for h in (hosts or []) if h] or ([cfg.dc_ip] if cfg.dc_ip else [""])
     out: list[NormalizedFinding] = []
-    for host in host_list:
-        for tech in sorted(IMPLEMENTED):
+    if not route_by_params:
+        for host in host_list:
+            for tech in sorted(IMPLEMENTED):
+                ex = get_executor(tech)
+                out.append(NormalizedFinding(
+                    source={}, finding_id=f"discover-{tech}", host=host,
+                    technique=tech, technique_class=ex.technique_class, entity={}))
+        return out
+    for tech in sorted(IMPLEMENTED):
+        selected = host_list
+        overrides = (params or {}).get(tech)
+        if route_by_params and isinstance(overrides, dict):
+            # Autopwn's bound target is the host the operator explicitly chose.
+            # Do not probe/execute the same CA or DC once per unrelated scope
+            # host, or label the receipt with that unrelated host.
+            primary = next((overrides[name] for name in
+                            ("target_host", "dc_host", "ca_host", "hosts")
+                            if isinstance(overrides.get(name), str) and overrides[name].strip()),
+                           None)
+            if primary is not None:
+                requested = {value.strip().rstrip('.').casefold()
+                             for value in primary.split(',') if value.strip()}
+                selected = [host for host in host_list
+                            if host.rstrip('.').casefold() in requested]
+        for host in selected:
             ex = get_executor(tech)
             out.append(NormalizedFinding(
                 source={}, finding_id=f"discover-{tech}", host=host,
@@ -250,16 +278,20 @@ def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow,
 
 def build_verdicts(ctx, hosts, allow_destructive: bool = False,
                    probe_timeout: int = _PROBE_TIMEOUT_CAP,
-                   params: Optional[dict[str, dict[str, Any]]] = None) -> list[TechniqueVerdict]:
+                   params: Optional[dict[str, dict[str, Any]]] = None,
+                   route_by_params: bool = False) -> list[TechniqueVerdict]:
     """SMART discovery: read the shared prerequisites ONCE, then for each technique either
     SKIP it (its prerequisite is definitively absent -> a fast, explained not-viable) or run
-    its per-technique probe. Every technique still appears in the report (review #3); probes
-    run under a capped timeout. A definitively-absent prerequisite is the only thing that
-    skips a probe -- an unreadable prerequisite falls through to the probe (fail-safe)."""
+    its per-technique probe. In ordinary discovery every technique still appears
+    in the report (review #3); autopwn routing omits explicitly bound targets
+    outside the supplied host scope. Probes run under a capped timeout. A
+    definitively-absent prerequisite is the only prerequisite that skips a
+    probe -- an unreadable prerequisite falls through (fail-safe)."""
     allow = bool(getattr(ctx.config, "allow_destructive", False) or allow_destructive)
     pctx = _probe_ctx(ctx, probe_timeout)
     r = recon(pctx)                                          # shared, once
-    cands = candidate_findings(ctx.config, hosts)
+    cands = (candidate_findings(ctx.config, hosts, params=params, route_by_params=True)
+             if route_by_params else candidate_findings(ctx.config, hosts))
     verdicts: list[Optional[TechniqueVerdict]] = [None] * len(cands)
     to_probe: list[int] = []
     for i, finding in enumerate(cands):
