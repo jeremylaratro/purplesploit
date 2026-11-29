@@ -46,7 +46,7 @@ dev = [
 ]
 
 [project.scripts]
-purplesploit = "purplesploit.main:main"
+purplesploit = "purplesploit.entrypoint:main"
 purplesploit-api = "purplesploit.services.server:main"
 purplesploit-legacy-api = "purplesploit.api.server:main"
 purplesploit-web = "purplesploit.web.dashboard:main"
@@ -68,6 +68,7 @@ namespaces = false
 [tool.setuptools.package-data]
 purplesploit = ["data/methodologies/*.json", "schemas/*.json"]
 "purplesploit.capabilities" = ["*.json"]
+"purplesploit.validation" = ["TIMEROAST-LICENSE.txt"]
 "purplesploit.modules.recon" = ["aranum_dispatchers.json"]
 "purplesploit.web" = ["templates/*.html", "static/*.html", "static/css/*.css", "static/js/*.js"]
 "purplesploit.reporting" = ["templates/*.html", "templates/*.jinja2"]

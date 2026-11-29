@@ -1582,6 +1582,15 @@ class SigningRelayProbe(PreconditionProbe):
             evidence={"has_creds": False})
 
 
+class TimeRoastProbe(PreconditionProbe):
+    """A posture read cannot prove this RID's MS-SNTP response."""
+    technique = "TIMEROAST"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        return ProbeResult(viable=False, unknown=True,
+                           reason="targeted MS-SNTP response has not been observed")
+
+
 # ---------------------------------------------------------------- registry
 _PROBES: tuple[type[PreconditionProbe], ...] = (
     KerberoastProbe, ASREPProbe, LapsProbe, ConstrainedDelegProbe,
@@ -1611,6 +1620,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     SAMDumpProbe,
     LSADumpProbe,
     PassTheHashProbe,
+    TimeRoastProbe,
 )
 
 # Technique -> probe class.

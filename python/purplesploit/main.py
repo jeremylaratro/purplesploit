@@ -22,6 +22,7 @@ def main():
         epilog="""
 Examples:
   purplesploit                    Start interactive console
+  purplesploit validate --help    Validation, discovery, and autopwn commands
   purplesploit --modules ./modules  Use custom modules directory
   purplesploit --db ./custom.db   Use custom database file
 
