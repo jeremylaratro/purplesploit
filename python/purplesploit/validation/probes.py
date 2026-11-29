@@ -690,6 +690,11 @@ class ADCSESC15Probe(_ADCSRequestProbe):
     esc = "ESC15"
 
 
+class ADCSESC13Probe(_ADCSRequestProbe):
+    technique = "ADCS-ESC13"
+    esc = "ESC13"
+
+
 class ADCSESC10Probe(_ADCSRequestProbe):
     """Certipy cannot inspect the Schannel registry setting; unknown until use."""
     technique = "ADCS-ESC10"
@@ -1409,7 +1414,8 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     RbcdProbe, OpenSharesProbe, ShadowCredsProbe, ADCSESC1Probe,
     ADCSESC2Probe, ADCSESC3Probe, ADCSESC6Probe,
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
-    ADCSESC4Probe, ADCSESC7Probe, ADCSESC9Probe, ADCSESC10Probe, ADCSESC15Probe,
+    ADCSESC4Probe, ADCSESC7Probe, ADCSESC9Probe, ADCSESC10Probe, ADCSESC13Probe,
+    ADCSESC15Probe,
     ADCSESC16Probe,
     # N1 -- ADCS relay fronts + the DCSync terminal.
     Esc8Probe, Esc11Probe, CertifriedProbe, DCSyncProbe,
@@ -1513,6 +1519,7 @@ __all__ = [
     "RbcdProbe", "OpenSharesProbe", "ShadowCredsProbe", "ADCSESC1Probe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
     "ADCSESC4Probe", "ADCSESC7Probe", "ADCSESC9Probe", "ADCSESC10Probe",
+    "ADCSESC13Probe",
     "ADCSESC15Probe", "ADCSESC16Probe",
     "Esc8Probe", "Esc11Probe", "CertifriedProbe", "DCSyncProbe",
     "CoercionProbe", "NTLMRelayProbe", "UnconstrainedDelegProbe",

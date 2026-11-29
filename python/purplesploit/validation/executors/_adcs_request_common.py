@@ -38,6 +38,11 @@ class ADCSRequestExecutor(ADCSESC1Executor):
         """Allow a recipe to demand evidence of the certificate's mapped identity."""
         return True
 
+    def _access_ok(self, result, output):
+        """Require positive ticket-backed access; specialized paths may demand admin."""
+        return result.returncode == 0 and bool(
+            _RE_NXC_PWNED.search(output) or _RE_NXC_AUTH_OK.search(output))
+
     def _certificate_check(self, name, pfx):
         """Optional local certificate check after issuance, before the next request.
 
@@ -167,8 +172,7 @@ class ADCSRequestExecutor(ADCSESC1Executor):
             res = ctx.runner.run(argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir),
                                  env={"KRB5CCNAME": ccache} if ccache else None)
             output = res.stdout or ""
-            access_ok = res.returncode == 0 and bool(
-                _RE_NXC_PWNED.search(output) or _RE_NXC_AUTH_OK.search(output))
+            access_ok = self._access_ok(res, output)
             record("nxc_access", argv, res, access_ok)
             if not access_ok:
                 errors.append("nxc_access_failed")

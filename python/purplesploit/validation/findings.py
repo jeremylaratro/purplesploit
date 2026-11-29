@@ -336,7 +336,7 @@ def map_finding(raw: dict) -> NormalizedFinding:
             # New family signal wording is still an unverified assumption.
             if nf.technique == "ADCS-ESC1" and nf.entity.get("esc") in {
                     "ESC2", "ESC3", "ESC6", "ESC4", "ESC7", "ESC9", "ESC10",
-                    "ESC15", "ESC16"}:
+                    "ESC13", "ESC15", "ESC16"}:
                 nf.technique = f"ADCS-{nf.entity['esc']}"
                 nf.verified_signal = False
             break
