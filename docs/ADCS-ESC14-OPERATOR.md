@@ -44,6 +44,7 @@ purplesploit validate autopwn \
   --domain example.test --dc-ip 198.51.100.10 \
   --user operator --password '<private>' \
   --scope '198.51.100.10,198.51.100.20' \
+  --param 'ADCS-ESC14.ca_host=198.51.100.20' \
   --param 'ADCS-ESC14.ca=Example-CA' \
   --param 'ADCS-ESC14.template=Machine' \
   --param 'ADCS-ESC14.target_account=pivot' \
@@ -51,6 +52,9 @@ purplesploit validate autopwn \
   --output ./validation-run \
   --execute --dangerous --yes --allow-destructive
 ```
+
+The explicit `ca_host` routes ESC14 discovery to the selected CA, so the
+engine does not consider the other fenced hosts as issuing CAs.
 
 The first command is the established live operator path. The automatic ESC14
 handoff has a regression test with the real executors and an injected command
