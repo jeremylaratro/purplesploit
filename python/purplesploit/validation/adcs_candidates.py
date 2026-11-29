@@ -45,7 +45,7 @@ def parse_esc_templates(text, esc):
     within that template block and an issuing CA whose DNS appeared in the CA
     section. The raw tool output stays in memory and is never audited.
     """
-    if esc not in {"ESC1", "ESC2"}:
+    if esc not in {"ESC1", "ESC2", "ESC3"}:
         return []
     authorities = {}
     ca_counts = {}
@@ -104,6 +104,69 @@ def parse_esc_templates(text, esc):
 def parse_esc1(text):
     """Compatibility entry point for the established ESC1 projection."""
     return parse_esc_templates(text, "ESC1")
+
+
+def parse_esc3_pairs(vulnerable_text, full_text):
+    """Pair an observed agent template with a published on-behalf template.
+
+    The second template must require one authorized signature, allow client
+    authentication, and issue without manager approval. A template name or
+    the conventional ``User`` default alone never qualifies a pair.
+    """
+    agents = parse_esc_templates(vulnerable_text, "ESC3")
+    if not agents:
+        return []
+    templates = []
+    current = None
+    section = ""
+
+    def finish():
+        if current is not None:
+            templates.append(current)
+
+    for line in (full_text or "").splitlines():
+        heading = line.strip()
+        if heading == "Certificate Authorities":
+            finish()
+            current, section = None, "ca"
+            continue
+        if heading == "Certificate Templates":
+            finish()
+            current, section = None, "template"
+            continue
+        match = _FIELD.match(line)
+        if not match or section != "template":
+            continue
+        name, value = match[1].strip().casefold(), match[2].strip()
+        if name == "template name":
+            finish()
+            current = {"name": value, "issuers": [], "eku": "", "signatures": "",
+                       "approval": "", "enrollment_rights": ""}
+        elif current is not None:
+            if name == "certificate authorities":
+                current["issuers"] = [item.strip().casefold() for item in value.split(",")
+                                      if item.strip()]
+            elif name in {"extended key usage", "authorized signatures required",
+                          "requires manager approval", "enrollment rights"}:
+                key = {"extended key usage": "eku",
+                       "authorized signatures required": "signatures",
+                       "requires manager approval": "approval",
+                       "enrollment rights": "enrollment_rights"}[name]
+                current[key] = value
+    finish()
+    out = []
+    for agent, ca, ca_host in agents:
+        for template in templates:
+            if (template["name"] and template["name"].casefold() != agent.casefold()
+                    and ca.casefold() in template["issuers"]
+                    and template["signatures"] == "1"
+                    and template["approval"].casefold() == "false"
+                    and "client authentication" in template["eku"].casefold()
+                    and template["enrollment_rights"]
+                    and sum(item["name"].casefold() == template["name"].casefold()
+                            for item in templates) == 1):
+                out.append((agent, ca, ca_host, template["name"]))
+    return list(dict.fromkeys(out))
 
 
 def parse_esc7_officer(text, account, template_name=None):
@@ -200,7 +263,18 @@ def _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
     admission.check()
     if result.returncode != 0 or probes._tool_errored(result):
         return []
-    observed = parse_esc_templates(probes._text(result), esc)
+    if esc == "ESC3":
+        admission.check()
+        try:
+            full = probes._certipy_find(probe_ctx, vulnerable=False)
+        except Exception:
+            return []
+        admission.check()
+        if full.returncode != 0 or probes._tool_errored(full):
+            return []
+        observed = parse_esc3_pairs(probes._text(result), probes._text(full))
+    else:
+        observed = parse_esc_templates(probes._text(result), esc)
     priorities = {name: _account_priority(probe_ctx, name, admission)
                   for name in da_users}
     da_users.sort(key=lambda name: (priorities[name], name == "administrator"))
@@ -209,11 +283,16 @@ def _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
     if executor is None:
         return []
     out = []
-    for template, ca, ca_host in observed:
+    for item in observed:
+        template, ca, ca_host = item[:3]
+        on_behalf_template = item[3] if esc == "ESC3" else None
         if (not fence.contains(ca_host)
                 or any(operator.get(key) and str(operator[key]).casefold() != value.casefold()
                        for key, value in (("template", template), ("ca", ca),
-                                          ("ca_host", ca_host)))):
+                                          ("ca_host", ca_host)))
+                or (on_behalf_template is not None and operator.get("on_behalf_template")
+                    and str(operator["on_behalf_template"]).casefold()
+                    != on_behalf_template.casefold())):
             continue
         for principal in da_users:
             if len(out) >= limit:
@@ -225,6 +304,9 @@ def _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
                      "target_host": target_host, "impersonate": principal,
                      "ldap_scheme": operator.get("ldap_scheme", "ldap")}
             entity = {"template": template, "ca": ca, "ca_host": ca_host}
+            if on_behalf_template is not None:
+                bound["on_behalf_template"] = on_behalf_template
+                entity["on_behalf_template"] = on_behalf_template
             finding = NormalizedFinding(
                 source={}, finding_id="autopwn-observed-" + esc.casefold(), host=ca_host,
                 technique=technique, technique_class=executor.technique_class,
@@ -247,6 +329,11 @@ def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
 def project_esc2_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
     return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
                                      "ADCS-ESC2", "ESC2", limit)
+
+
+def project_esc3_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
+    return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
+                                     "ADCS-ESC3", "ESC3", limit)
 
 
 def project_esc7_officer_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):

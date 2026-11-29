@@ -40,6 +40,44 @@ Certificate Templates
 """
 
 
+FIND_ESC3 = """Certificate Authorities
+  0
+    CA Name : LAB-CA
+    DNS Name : ca.lab.example
+Certificate Templates
+  0
+    Template Name : AGENT
+    Certificate Authorities : LAB-CA
+      ESC3 : Template has Certificate Request Agent EKU set.
+"""
+
+
+FIND_ESC3_FULL = """Certificate Authorities
+  0
+    CA Name : LAB-CA
+    DNS Name : ca.lab.example
+Certificate Templates
+  0
+    Template Name : AGENT
+    Certificate Authorities : LAB-CA
+    Extended Key Usage : Certificate Request Agent
+  1
+    Template Name : VICTIM-AUTH
+    Certificate Authorities : LAB-CA
+    Extended Key Usage : Client Authentication
+    Authorized Signatures Required : 1
+    Requires Manager Approval : False
+        Enrollment Rights : LAB\\Domain Users
+  2
+    Template Name : WRONG-CA
+    Certificate Authorities : OTHER-CA
+    Extended Key Usage : Client Authentication
+    Authorized Signatures Required : 1
+    Requires Manager Approval : False
+        Enrollment Rights : LAB\\Domain Users
+"""
+
+
 FIND_OFFICER = """[*] Found 2 certificate authorities
 Certificate Authorities
   0
@@ -96,6 +134,48 @@ def test_parse_esc2_is_bound_to_its_template_and_issuing_ca():
         "Certificate Templates", "    CA Name : LAB-CA\n"
         "    DNS Name : other.lab.example\nCertificate Templates")
     assert parse(duplicate, "ESC2") == []
+
+
+def test_esc3_pair_requires_observed_agent_and_published_auth_template():
+    parse = adcs_candidates.parse_esc3_pairs
+    assert parse(FIND_ESC3, FIND_ESC3_FULL) == [
+        ("AGENT", "LAB-CA", "ca.lab.example", "VICTIM-AUTH")]
+    assert parse(FIND_ESC3.replace("ESC3 :", "OTHER :"), FIND_ESC3_FULL) == []
+    assert parse(FIND_ESC3, FIND_ESC3_FULL.replace(
+        "Authorized Signatures Required : 1", "Authorized Signatures Required : 0")) == []
+    assert parse(FIND_ESC3, FIND_ESC3_FULL.replace(
+        "Requires Manager Approval : False", "Requires Manager Approval : True")) == []
+    assert parse(FIND_ESC3, FIND_ESC3_FULL.replace(
+        "Extended Key Usage : Client Authentication", "Extended Key Usage : Code Signing")) == []
+    assert parse(FIND_ESC3, FIND_ESC3_FULL.replace(
+        "Certificate Authorities : LAB-CA\n    Extended Key Usage : Client Authentication",
+        "Certificate Authorities : OTHER-CA\n    Extended Key Usage : Client Authentication")) == []
+
+
+def test_esc3_projection_chooses_both_templates_without_selectors(tmp_path, monkeypatch):
+    cfg = ValidationConfig(domain="lab.example", dc_ip="dc.lab.example",
+                           username="lowpriv", password="test-only",
+                           output_dir=tmp_path, allow_destructive=True)
+    ctx = ExecutorContext(cfg, runner=object(), authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    monkeypatch.setattr(adcs_candidates.probes, "_certipy_find",
+                        lambda ctx, vulnerable=False: RunResult(
+                            0, stdout=FIND_ESC3 if vulnerable else FIND_ESC3_FULL))
+    admission = autopwn.Admission(max_hops=3, max_time=60)
+    fence = autopwn.ScopeFence.parse(hosts=["dc.lab.example", "ca.lab.example"])
+    verdicts = adcs_candidates.project_esc3_verdicts(
+        ctx, _graph(), cfg, fence, {}, admission)
+    assert len(verdicts) == 1 and verdicts[0].eligible_for_autoexploit
+    assert verdicts[0].candidate_params == {
+        "template": "AGENT", "on_behalf_template": "VICTIM-AUTH",
+        "ca": "LAB-CA", "ca_host": "ca.lab.example",
+        "target_host": "ca.lab.example", "impersonate": "da", "ldap_scheme": "ldap"}
+    assert adcs_candidates.project_esc3_verdicts(
+        ctx, _graph(), cfg, autopwn.ScopeFence.parse(hosts=["dc.lab.example"]),
+        {}, admission) == []
+    assert adcs_candidates.project_esc3_verdicts(
+        ctx, _graph(), cfg, fence,
+        {"ADCS-ESC3": {"on_behalf_template": "UNPUBLISHED"}}, admission) == []
 
 
 def test_parse_officer_requires_exact_ca_role_and_published_template():
