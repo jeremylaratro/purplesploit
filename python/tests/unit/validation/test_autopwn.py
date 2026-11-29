@@ -934,6 +934,71 @@ def test_full_loop_gain_rescope_reach_goal_and_visited(tmp_path):
     assert seen.count("operator") == 1 and seen.count("svc") == 1
 
 
+def test_proof_only_chains_through_temporary_store_without_persisting_new_secret(
+        tmp_path, monkeypatch):
+    from tempfile import TemporaryDirectory
+
+    monkeypatch.setattr(autopwn, "TemporaryDirectory", lambda **kw:
+                        TemporaryDirectory(dir=tmp_path, **kw))
+    cfg = exec_cfg(tmp_path, proof_only=True)
+    original_store = CredentialStore.from_config(cfg)
+    original_store.upsert([Credential(
+        state=states.cred_for("old@lab.example"), channel="password",
+        value="preexisting-private-value", principal="old@lab.example",
+        domain="lab.example", secret_type="password",
+        source_technique="preexisting")])
+    original_bytes = original_store.path.read_bytes()
+    scanned = []
+
+    def discover(ctx, hosts):
+        scanned.append(ctx.config.username)
+        return ([Verdict("ASREP", HOST)] if ctx.config.username == "operator"
+                else [Verdict("DCSYNC", DC)] if ctx.config.username == "svc" else [])
+
+    report = autopwn.execute(
+        cfg, scope=[f"{DC},{HOST}"], runner=ExecRunner(_asrep_hook),
+        discover=discover, dangerous=True, warn_fn=lambda message: None,
+        params={"ASREP": {"principal": "svc"}})
+    assert report["goal_reached"] is True
+    assert scanned == ["operator", "svc"]
+    assert report["header"]["credential_lifecycle"] == "ephemeral"
+    assert original_store.path.read_bytes() == original_bytes
+    assert not any(entry["principal"] == "svc@lab.example"
+                   for entry in original_store.load())
+    assert CRACKED not in audit_text(tmp_path)
+    assert not list(tmp_path.glob("purplesploit-proof-*"))
+
+
+def test_proof_only_with_selected_existing_credential_uses_private_copy(tmp_path):
+    cfg = exec_cfg(tmp_path, proof_only=True)
+    original_store = CredentialStore.from_config(cfg)
+    original_store.upsert([Credential(
+        state=states.cred_for("svc@lab.example"), channel="password",
+        value="private-start-password", principal="svc@lab.example",
+        domain="lab.example", secret_type="password",
+        source_technique="preexisting")])
+    original_bytes = original_store.path.read_bytes()
+    report = autopwn.execute(
+        cfg, scope=[f"{DC},{HOST}"], runner=ExecRunner(_asrep_hook),
+        discover=lambda ctx, hosts: [Verdict("DCSYNC", DC)],
+        dangerous=True, warn_fn=lambda message: None,
+        start_selector="svc@lab.example")
+    assert report["goal_reached"] is True
+    assert original_store.path.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("flags", [
+    ["--proof-only", "--retain-access"],
+    ["--proof-only", "--no-collect-creds"],
+])
+def test_cli_rejects_conflicting_proof_only_flags(flags):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+                  "--execute", "--yes", "--allow-destructive", "--scope", DC,
+                  *flags])
+    assert exc.value.code == 2
+
+
 def test_execute_composes_three_control_hops_and_tears_down_in_reverse(tmp_path, monkeypatch):
     trace = []
     first = states.control_for("first")

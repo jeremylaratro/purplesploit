@@ -117,6 +117,10 @@ class ValidationConfig:
     # Explicitly preserve a proved access path when its executor supports it.
     # Failures and interruptions still run the registered cleanup.
     retain_access: bool = False
+    # Keep gained credentials and share loot only for this autopwn invocation.
+    # The run can still pivot across them, but its private stores are removed
+    # after the execution stack unwinds.
+    proof_only: bool = False
     show_flag: bool = False                # live terminal display only (opt-in)
     tool_timeout_s: int = 300
     # Interval between listener-output polls for the listener-based executors
@@ -160,6 +164,8 @@ class ValidationConfig:
             raise ValueError("domain is required")
         if not self.dc_ip:
             raise ValueError("dc_ip is required")
+        if self.proof_only and self.retain_access:
+            raise ValueError("proof_only and retain_access conflict")
         self.output_dir = Path(self.output_dir)
         if self.nmap_input is not None:
             self.nmap_input = Path(self.nmap_input)

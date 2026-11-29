@@ -106,6 +106,7 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
         tool_timeout_s=args.timeout,
         allow_destructive=args.allow_destructive,
         retain_access=getattr(args, "retain_access", False),
+        proof_only=getattr(args, "proof_only", False),
         show_flag=getattr(args, "show_flag", False),
         cred_store_dir=getattr(args, "cred_store_dir", None),
         cred_store_file=getattr(args, "cred_store_file", None),
@@ -271,6 +272,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="run the EXECUTION loop (auto-executes mutating AD techniques). "
                               "Requires ALL of --yes --allow-destructive and a scope fence, "
                               "PLUS a typed risk acceptance (or --dangerous). Dry-run otherwise.")
+    autopwn.add_argument("--proof-only", action="store_true",
+                         help="roll back proved writes and keep gained credentials and "
+                              "share loot in temporary private stores only for this "
+                              "execution; permits multi-hop chaining")
     autopwn.add_argument("--dangerous", action="store_true",
                          help="bypass ONLY the interactive risk-acceptance prompt (for "
                               "non-interactive --execute runs); never bypasses the flag/scope gate")
@@ -374,6 +379,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.command == "creds":
         return _creds(args)
     if args.command == "autopwn":
+        if args.proof_only and args.retain_access:
+            parser.error("--proof-only and --retain-access conflict")
+        if args.proof_only and args.no_collect_creds:
+            parser.error("--proof-only already uses a temporary credential store; "
+                         "--no-collect-creds would prevent credential chaining")
         if args.bloodhound_rescan and args.no_bloodhound_rescan:
             parser.error("--bloodhound-rescan and --no-bloodhound-rescan conflict")
         # Phase 4b execution gate: enforce ALL of --execute --yes
@@ -389,8 +399,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 parser.error("autopwn --execute requires " + ", ".join(missing)
                              + " (a scope fence is --scope / --scope-domain / --scope-enumerate)")
         elif (args.bloodhound_zip or args.bloodhound_rescan
-              or args.no_bloodhound_rescan or args.as_cred or args.retain_access):
-            parser.error("BloodHound options, --as-cred, and --retain-access require autopwn --execute")
+              or args.no_bloodhound_rescan or args.as_cred or args.retain_access
+              or args.proof_only):
+            parser.error("BloodHound options, --as-cred, --retain-access, and "
+                         "--proof-only require autopwn --execute")
         if not args.domain or not args.dc_ip:
             parser.error("autopwn requires --domain and --dc-ip")
         if args.forge_key_file or args.forge_key_nt_file or args.ca_pfx_file or args.show_flag:

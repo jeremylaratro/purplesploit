@@ -17,6 +17,7 @@ import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import discovery, probes, proof, states
 from .adcs_candidates import (project_esc1_verdicts, project_esc2_verdicts,
@@ -566,7 +567,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
         header = {"schema": "autopwn.execute.v1", "mode": "execute",
                   "principal": start_principal, "goal": goal, "fence": fence.public(),
                   "warning": warning, "accept_mode": accept_mode,
-                  "access_lifecycle": "retain" if cfg.retain_access else "cleanup"}
+                  "access_lifecycle": "retain" if cfg.retain_access else "cleanup",
+                  "credential_lifecycle": "ephemeral" if cfg.proof_only else "persistent"}
         cfg.output_dir.mkdir(parents=True, exist_ok=True)
         audit = cfg.output_dir / ("autopwn-" + uuid.uuid4().hex + ".jsonl")
         audit_stream = audit.open('x', encoding='utf-8')
@@ -626,6 +628,19 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             "status": status, "goal_status": "not_established",
                             "goal_reached": False}
                 accept_mode = "interactive"
+            if cfg.proof_only:
+                # Copy an operator-selected start identity into an isolated
+                # private store, then keep every gained credential and share
+                # loot there until this execution stack exits. The original
+                # store is never changed, including on interruption.
+                transient_dir = Path(start_stack.enter_context(
+                    TemporaryDirectory(prefix="purplesploit-proof-")))
+                transient_store = CredentialStore(transient_dir / "creds.json")
+                if start_selector is not None:
+                    transient_store._save(store.load())
+                base_cfg = replace(cfg, cred_store_file=str(transient_store.path),
+                                   loot_store_dir=str(transient_dir / "loot-store"))
+                store = transient_store
             # Resolve an operator-selected stored identity only after the
             # execution gate and risk acceptance. Keep its cache scoped across
             # every scan and nested identity pivot in this run.
