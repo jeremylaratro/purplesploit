@@ -34,7 +34,7 @@ class SAMDumpExecutor(ValidationExecutor):
     mutating = False
     verified_recipe = True  # GOAD braavos: SAM read and local Administrator login
     pre = frozenset({states.S0_USER_CREDS})
-    eff = frozenset({states.S_LOOTED_CREDS})
+    eff = frozenset({states.S_LOOTED_CREDS, states.S_NT_HASH_CREDS})
     recipe_ref = ("nxc smb <member> <admin auth> --sam; parse local SAM records; "
                   "verify the RID-500 hash with a separate local SMB admin login")
 
@@ -153,6 +153,10 @@ class SAMDumpExecutor(ValidationExecutor):
         if verified:
             admin = next((cap for cap in products if cap.principal.endswith("\\" + verified)), None)
             if admin:
+                products.append(Capability(
+                    state=states.S_NT_HASH_CREDS, channel=CAP_NT_HASH,
+                    value=admin.value, principal=admin.principal, domain=admin.domain,
+                    source_technique=self.technique))
                 products.append(Capability(
                     state=states.local_admin_for(artifact["_host"]), channel=CAP_NT_HASH,
                     value=admin.value, principal=admin.principal, domain=admin.domain,

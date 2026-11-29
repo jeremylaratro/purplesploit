@@ -301,9 +301,10 @@ account count and whether the local Administrator login succeeded.
     --domain <d> --dc-ip <ip> --user <admin_user> --password <p> \
     --target <member_host>
   ```
-- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds}` plus
-  host-qualified NT-hash credentials. A successful RID-500 login also produces
-  `local_admin:<host>`.
+- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds,S_nt_hash_creds}`
+  plus host-qualified NT-hash credentials. A successful RID-500 login also
+  produces `local_admin:<host>`. The `S_nt_hash_creds` edge carries only the
+  independently authenticated RID-500 hash.
 - **GOAD proof:** the ESSOS admin identity read four SAM hashes on `braavos`
   (`srv03`); the recovered local Administrator hash authenticated over SMB with
   admin rights.
@@ -324,11 +325,33 @@ therefore marked **PARTIAL**.
     --domain <d> --dc-ip <ip> --user <admin_user> --password <p> \
     --target <member_host>
   ```
-- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds}` with verified
-  password and NT-hash credentials.
+- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds,S_nt_hash_creds}`
+  with verified password and NT-hash credentials. The hash edge carries only
+  an independently authenticated NT hash.
 - **GOAD proof:** `braavos` (`srv03`) yielded a service account password and
   member computer NT hash. Both authenticated independently over SMB. The
   receipt records counts only; the NetExec workspace is removed after use.
+
+### PASS-THE-HASH (class `lateral_movement`, terminal `authn_success`, non-mutating, verified)
+
+Authenticates to SMB with an NT hash supplied by the operator or an upstream
+credential recovery edge. A matching `\[+\]` login proves authentication;
+`Pwn3d!` additionally proves local administrator access on the selected host.
+The executor emits a host-scoped admin capability only after that marker, and
+keeps NetExec's credential database in a temporary workspace.
+
+- **Run:** `--target` selects `target_host`; supply `--hash` and the account.
+  ```bash
+  python -m purplesploit.validation.cli run PASS-THE-HASH \
+    --domain <d> --dc-ip <ip> --user <account> --hash <hash> \
+    --target <member_host>
+  ```
+- **Chain edge:** `pre={S_nt_hash_creds}` → `eff={local_admin:<host>}` when
+  the recovered hash authenticates with local administrator rights.
+- **GOAD proof:** `SAM-DUMP → PASS-THE-HASH` on ESSOS `braavos` recovered the
+  local Administrator hash, reauthenticated it in a separate NetExec call,
+  then authenticated it again through this edge. The chain reached host admin
+  with a secret-free public report.
 
 ### GMSA-READ (class `credential_access`, terminal `secret_recovered`, non-mutating, verified)
 
@@ -888,8 +911,9 @@ receipt = edge.run(ctx, finding)
 | UNCONSTRAINED-DELEG | delegation | replication_dump | – | – | **no** | `victim_dc` | run/pipeline only |
 | LAPS | laps | authn_success | – | – | **no** | `target_host` | run/pipeline only |
 | GMSA-READ | credential_access | secret_recovered | – | – | yes | `dc_host` | S0_user_creds → S_looted_creds |
-| SAM-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds + local_admin:host |
-| LSA-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds |
+| SAM-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds + S_nt_hash_creds |
+| LSA-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds + S_nt_hash_creds |
+| PASS-THE-HASH | lateral_movement | authn_success | – | – | yes | `target_host` | S_nt_hash_creds → local_admin:host |
 | SHADOW-CREDS | shadow_creds | secret_recovered | yes | – | yes | `account` | run/pipeline only |
 | WRITE-DACL | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |
 | WRITE-OWNER | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |

@@ -345,6 +345,7 @@
         "impacket/wmiexec",
         "impacket/smbclient",
         "network/nxc_smb",
+        "validation/PASS-THE-HASH",
         "network/nxc_winrm",
         "network/nxc_rdp",
         "network/nxc_mssql",

@@ -6,8 +6,9 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from .. import proof
-from .base import SecretReveal, StepRecord, ValidationExecutor, redact_argv
+from .. import proof, states
+from .base import (CAP_NT_HASH, Capability, SecretReveal, StepRecord,
+                   ValidationExecutor, redact_argv)
 from .sam_dump import SAMDumpExecutor
 
 
@@ -126,5 +127,13 @@ class LSADumpExecutor(SAMDumpExecutor):
     def produced(self, ctx, finding, params, artifact):
         products = ValidationExecutor.produced(self, ctx, finding, params, artifact)
         verified = artifact.get("_verified", set())
-        return [replace(cap, auth_usable=cap.principal.casefold() in verified)
-                for cap in products]
+        products = [replace(cap, auth_usable=cap.principal.casefold() in verified)
+                    for cap in products]
+        usable_hash = next((cap for cap in products if cap.channel == CAP_NT_HASH
+                            and cap.auth_usable), None)
+        if usable_hash:
+            products.append(Capability(
+                state=states.S_NT_HASH_CREDS, channel=CAP_NT_HASH,
+                value=usable_hash.value, principal=usable_hash.principal,
+                domain=usable_hash.domain, source_technique=self.technique))
+        return products

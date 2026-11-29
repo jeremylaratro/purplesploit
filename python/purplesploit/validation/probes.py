@@ -1481,6 +1481,22 @@ class LSADumpProbe(SAMDumpProbe):
     technique = "LSA-DUMP"
 
 
+class PassTheHashProbe(PreconditionProbe):
+    """The operator or upstream edge must supply a well-formed NT hash."""
+    technique = "PASS-THE-HASH"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        from .executors.pass_the_hash import PassTheHashExecutor
+
+        host = finding.host or ""
+        auth = PassTheHashExecutor()._auth(ctx, host) if host else None
+        if auth is None:
+            return ProbeResult(viable=False, reason="target and NT hash credential required",
+                               evidence={"has_target_and_hash": False})
+        return ProbeResult(viable=True, reason="NT hash credential and target supplied",
+                           evidence={"has_target_and_hash": True})
+
+
 class BronzeBitProbe(PreconditionProbe):
     """BRONZE-BIT (CVE-2020-17049): the service account (operator default) should hold
     ``msDS-AllowedToDelegateTo``; the no-protocol-transition case is Bronze Bit's
@@ -1594,6 +1610,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     GMSAReadProbe,
     SAMDumpProbe,
     LSADumpProbe,
+    PassTheHashProbe,
 )
 
 # Technique -> probe class.

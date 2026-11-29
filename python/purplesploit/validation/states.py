@@ -87,6 +87,10 @@ S_PERSISTENCE = "S_persistence"
 # the produced looted-credential capability in the store, never a declared eff alone.
 S_LOOTED_CREDS = "S_looted_creds"
 
+# A recovered NT hash that a downstream pass-the-hash edge may consume.
+# This is capability-backed: the hash itself must be threaded at runtime.
+S_NT_HASH_CREDS = "S_nt_hash_creds"
+
 # Domain DPAPI backup material retrieved with replication-level authority. A
 # secret-bearing capability must exist before this state is established.
 S_DPAPI_BACKUP_KEY = "S_dpapi_backup_key"
@@ -100,13 +104,14 @@ BASE_STATES: frozenset = frozenset({
     S0_USER_CREDS, DC_TGT, DA_CREDS, KRBTGT, S_DA,
     S_COERCED_AUTH, S_COMPUTER_CONTROL, S_RBCD_WRITE, S_IMPERSONATION_TGT,
     S_ACL_CONTROL, S_ACL_CRED, S_PERSISTENCE, S_LOOTED_CREDS,
-    S_DPAPI_BACKUP_KEY, S_DOMAIN_HASHES,
+    S_DPAPI_BACKUP_KEY, S_DOMAIN_HASHES, S_NT_HASH_CREDS,
 })
 
 # Capability-backed base-state goals: reaching one requires the produced
 # capability to be in the store (the engine must not accept a declared eff alone).
 CAPABILITY_BACKED_BASE_STATES: frozenset = frozenset({
     S_PERSISTENCE, S_LOOTED_CREDS, S_DPAPI_BACKUP_KEY, S_DOMAIN_HASHES,
+    S_NT_HASH_CREDS,
 })
 
 _CERT_PREFIX = "cert:"

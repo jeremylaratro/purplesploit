@@ -379,6 +379,7 @@ def test_registry_covers_all_implemented_techniques():
         "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
         "SHARE-LOOT", "GMSA-READ", "SAM-DUMP", "LSA-DUMP",     # credential reads
+        "PASS-THE-HASH",                                         # NT-hash login
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure
