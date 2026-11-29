@@ -34,7 +34,7 @@ checked, including SPNs, CA hosts, callback/listener hosts, reauthentication and
 relay targets, and host lists extended from configuration. Unresolved local
 callback defaults are rejected.
 
-The discovery variant uses an explicit posture-probe allowlist and a second,
+The dry-run planner uses an explicit posture-probe allowlist and a second,
 deny-by-default tool boundary: reviewed LDAP attributes, SMB metadata, and ACL
 reads only. LAPS password reads, credential-store selection (`--as-cred`), signing
 key file reads, reveal options, ADCS endpoint discovery, and active coercion scans
@@ -68,6 +68,20 @@ purplesploit-validate autopwn --domain lab.example --dc-ip dc.lab.example \
 The command requests typed risk acceptance at the terminal. Omit
 `--prefer-technique` to use the default discovery/ranking order, or select
 `--share-protocol nfs` for NFS export discovery.
+
+To resume from a credential already saved by `run`, `discover`, or an earlier
+autopwn run, select it by principal, principal@domain, or store index and reuse
+the same output directory. Execution resolves it only after the normal scope,
+flag, and risk acceptance gates, then scans as that identity. The dry-run
+planner does not load stored credentials.
+
+```sh
+purplesploit validate creds list --output ./validation-run
+purplesploit validate autopwn --domain lab.example --dc-ip dc.lab.example \
+  --as-cred pivot@lab.example --output ./validation-run \
+  --scope dc.lab.example,member.lab.example \
+  --execute --yes --allow-destructive
+```
 
 For `SHARE-LOOT`, anonymous NFS export discovery is eligible without an
 initial SMB credential. A named credential found in a fetched NFS file can

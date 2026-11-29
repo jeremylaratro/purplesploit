@@ -351,12 +351,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             if missing:
                 parser.error("autopwn --execute requires " + ", ".join(missing)
                              + " (a scope fence is --scope / --scope-domain / --scope-enumerate)")
-        elif args.bloodhound_zip or args.bloodhound_rescan:
-            parser.error("BloodHound options require autopwn --execute")
+        elif args.bloodhound_zip or args.bloodhound_rescan or args.as_cred:
+            parser.error("BloodHound options and --as-cred require autopwn --execute")
         if not args.domain or not args.dc_ip:
             parser.error("autopwn requires --domain and --dc-ip")
-        if args.as_cred or args.forge_key_file or args.forge_key_nt_file or args.ca_pfx_file or args.show_flag:
-            parser.error("autopwn supports configured start authentication only; secret-file reads and reveal are disabled")
+        if args.forge_key_file or args.forge_key_nt_file or args.ca_pfx_file or args.show_flag:
+            parser.error("autopwn secret-file reads and reveal are disabled")
         try:
             scoped = {}
             for key, value in _pairs(args.param).items():
@@ -372,9 +372,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                                  kill_file=args.kill_file, params=scoped, dangerous=args.dangerous,
                                  bloodhound_source=args.bloodhound_zip,
                                  bloodhound_rescan=args.bloodhound_rescan,
-                                 prefer_techniques=args.prefer_technique)
+                                 prefer_techniques=args.prefer_technique,
+                                 start_selector=args.as_cred)
                 status = 2 if report["status"] in (
-                    "acceptance_declined", "execution_failed") else 0
+                    "acceptance_declined", "execution_failed",
+                    "start_credential_unavailable") else 0
             else:
                 from .autopwn import plan
                 report = plan(build_config(args), scope=args.scope, scope_domain=args.scope_domain,

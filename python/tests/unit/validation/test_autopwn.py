@@ -161,6 +161,65 @@ def test_execute_all_gate_flags_present_dispatches(monkeypatch, tmp_path, capsys
     assert SECRET not in out
 
 
+def test_cli_passes_stored_start_selector_only_in_execute(monkeypatch, tmp_path, capsys):
+    selected = []
+    def fake_execute(cfg, **kwargs):
+        selected.append(kwargs["start_selector"])
+        return {"status": "empty_frontier"}
+    monkeypatch.setattr(autopwn, "execute", fake_execute)
+    args = ["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+            "--output", str(tmp_path), "--as-cred", "pivot@lab.example"]
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args)
+    assert exc.value.code == 2
+    assert not selected
+    assert cli.main(args + ["--execute", "--yes", "--allow-destructive",
+                            "--dangerous", "--scope", DC]) == 0
+    assert selected == ["pivot@lab.example"]
+    assert "pivot@lab.example" not in capsys.readouterr().err
+
+
+def test_execute_rescans_from_selected_stored_identity(tmp_path):
+    cfg = config(tmp_path)
+    CredentialStore.from_config(cfg).upsert([Credential(
+        state=states.cred_for("pivot"), channel=CAP_PASSWORD,
+        value="private-pivot-auth", principal="pivot", domain="lab.example",
+        secret_type="password", source_technique="SHARE-LOOT")])
+    scanned = []
+    def scan(ctx, hosts):
+        scanned.append((ctx.config.username, ctx.config.password, tuple(hosts)))
+        return []
+    report = autopwn.execute(
+        cfg, scope=[f"{DC},{HOST}"], start_selector="pivot@lab.example",
+        discover=scan, runner=RecordingRunner(), dangerous=True,
+        warn_fn=lambda _: None)
+    assert scanned == [("pivot", "private-pivot-auth", (DC, HOST))]
+    assert report["header"]["principal"] == "pivot"
+    assert report["status"] == "empty_frontier"
+    assert "private-pivot-auth" not in json.dumps(report) + audit_text(tmp_path)
+
+
+def test_declined_execute_does_not_read_selected_credential(tmp_path, monkeypatch):
+    monkeypatch.setattr(CredentialStore, "load", forbid)
+    report = autopwn.execute(
+        config(tmp_path), scope=[DC], start_selector="missing",
+        dangerous=False, prompt_fn=lambda _: "no", warn_fn=lambda _: None)
+    assert report["status"] == "acceptance_declined"
+
+
+def test_cli_missing_stored_start_stops_before_discovery(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(autopwn.discovery, "build_verdicts", forbid)
+    status = cli.main([
+        "autopwn", "--domain", "lab.example", "--dc-ip", DC,
+        "--output", str(tmp_path), "--as-cred", "missing",
+        "--execute", "--yes", "--allow-destructive", "--dangerous",
+        "--scope", DC])
+    report = json.loads(capsys.readouterr().out)
+    assert status == 2
+    assert report["status"] == "start_credential_unavailable"
+    assert not report["executed_path"]
+
+
 def test_bloodhound_rescan_requires_execute_before_config_read(monkeypatch, capsys):
     monkeypatch.setattr(cli, "build_config", forbid)
     with pytest.raises(SystemExit) as exc:

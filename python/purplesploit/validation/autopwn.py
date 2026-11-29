@@ -14,7 +14,7 @@ import signal
 import sys
 import time
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -30,7 +30,7 @@ from .executors.base import (ExecutorContext, AuthorizedLabProvider, Credential,
                              RunResult, SubprocessRunner)
 from .engine import ChainEngine
 from .findings import NormalizedFinding
-from .identity import credential_scope
+from .identity import CredentialScopeError, credential_scope
 from .recommend import resolve_params
 from purplesploit.interop.bloodhound import import_bloodhound
 
@@ -508,7 +508,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             max_hops=1000, max_time=300, kill_file=None, params=None, runner=None,
             dangerous=False, warn_fn=None, prompt_fn=None, clock=time.monotonic,
             discover=None, bloodhound_source=None, bloodhound_rescan=False,
-            prefer_techniques=()):
+            prefer_techniques=(), start_selector=None):
     """Run the fenced, gated autopwn EXECUTION loop. Returns a PUBLIC-only report
     and writes a PUBLIC-only append-only audit (``autopwn.execute.v1``).
 
@@ -596,7 +596,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                active_cfg.output_dir)
 
     try:
-        with admission.signals():
+        with ExitStack() as start_stack, admission.signals():
             # Budget / existing kill-file gate BEFORE anything is read or accepted.
             admission.check(expansion=True)
             # Risk acceptance BEFORE any mutating hop (and before any read).
@@ -620,6 +620,14 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             "status": status, "goal_status": "not_established",
                             "goal_reached": False}
                 accept_mode = "interactive"
+            # Resolve an operator-selected stored identity only after the
+            # execution gate and risk acceptance. Keep its cache scoped across
+            # every scan and nested identity pivot in this run.
+            if start_selector is not None:
+                base_cfg, _ = start_stack.enter_context(
+                    credential_scope(base_cfg, start_selector))
+                start_principal = base_cfg.username or ""
+                current["principal"] = start_principal
             # Resolve --scope-enumerate against the (fenced) DC, then persist the
             # header so the exact scope + accept-mode are recorded before any hop.
             boot_ctx = make_ctx(base_cfg)
@@ -757,6 +765,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                     continue
     except PlanStopped as stopped:
         status = stopped.code
+    except CredentialScopeError:
+        status = "start_credential_unavailable"
     except KeyboardInterrupt:
         status = "interrupted"
     except Exception:
