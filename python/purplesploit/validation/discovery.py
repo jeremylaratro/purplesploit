@@ -211,6 +211,8 @@ def _prereq_gate(technique: str, r: _Recon) -> tuple[Optional[bool], str]:
         return r.has_ca, "an ADCS Certificate Authority"
     if technique in ("GOLDEN-TICKET", "DIAMOND-TICKET", "SAPPHIRE-TICKET", "SILVER-TICKET"):
         return (r.has_forge_key if r.has_forge_key else False), "a forging signing key (--forge-key-file)"
+    if technique == "GOLDEN-CERT":
+        return None, ""  # its probe checks the operator-owned CA bundle without revealing its path
     return None, ""                                           # no shared prerequisite -> run the probe
 
 
