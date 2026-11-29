@@ -133,6 +133,7 @@ def test_esc11_proved_shaped_receipt_uses_rpc_transport(tmp_path):
     assert "rpc://braavos.essos.local" in started
     assert "-rpc-mode" in started and "ICPR" in started
     assert "-icpr-ca-name" in started and "ESSOS-CA" in started
+    assert "--template DomainController" in started
     assert "certsrv/certfnsh.asp" not in started
 
 

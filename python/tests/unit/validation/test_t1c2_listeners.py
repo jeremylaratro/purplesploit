@@ -20,6 +20,8 @@ flush rollback is required (an unverified rollback leaves the receipt
 from __future__ import annotations
 
 import json
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -153,6 +155,22 @@ def test_executor_context_defaults_proc_manager():
     ctx = ExecutorContext(_cfg(), runner=_KeyRunner(), authorizer=AuthorizedLabProvider(True),
                           output_dir=Path("."))
     assert isinstance(ctx.proc_manager, SubprocessProcessManager)
+
+
+def test_background_listener_stdin_stays_open_until_stop():
+    pm = SubprocessProcessManager()
+    handle = pm.start([sys.executable, "-c",
+                       "import sys; print('ready', flush=True); "
+                       "sys.stdin.readline(); print('stdin_closed')"])
+    try:
+        _, ready = poll_for_capture(
+            pm, handle, success=lambda out: "ready" in out,
+            interval_s=0.01, timeout_s=2)
+        assert ready
+        time.sleep(0.05)
+        assert pm.poll(handle) is None
+    finally:
+        pm.stop(handle)
 
 
 # ============================================================ COERCION

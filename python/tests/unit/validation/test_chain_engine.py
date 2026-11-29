@@ -196,7 +196,7 @@ def test_chain_teardown_is_deferred_and_verified(tmp_path):
 
 
 def test_chain_reports_not_clean_on_unverified_teardown(tmp_path):
-    cfg = _cfg()
+    cfg = _cfg(kdc_host=_DC)
     # Pre-seed ESC8's isolated output dir with dc01.pfx as a DIR so its teardown
     # unlink fails -> rollback cannot verify. The runner leaves an existing path be.
     (tmp_path / "ESC8" / "dc01.pfx").mkdir(parents=True)
