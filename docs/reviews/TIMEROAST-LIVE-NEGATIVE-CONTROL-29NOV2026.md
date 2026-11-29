@@ -22,6 +22,11 @@ secret markers in its public JSON. The new hash and pot files remained mode
 An offline Hashcat 31300 run against the lab's `rockyou.txt` wordlist exited
 without a candidate (`--show` returned zero lines). This is a bounded negative
 for that wordlist only; it does not prove the computer password uncrackable.
+The read-only upstream collector was also bounded to RIDs 1000–1500 at 80
+queries/s and a ten-second no-response limit. It returned four hashes. A
+Hashcat 31300 run against the same wordlist returned zero candidates for all
+four. The hash and pot files remain private; this result does not establish a
+crackable credential or a completed TimeRoast exploitation recipe.
 
 Private evidence is under
 `/srv/share/dev/vulnerability_research/vuln-research/plan003-goad-workup-24NOV2026/validation/timeroast-slice-20261129/`.
