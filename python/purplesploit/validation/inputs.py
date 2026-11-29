@@ -22,7 +22,7 @@ TARGET_PARAM = {
     "LAPS": "target_host", "RBCD": "delegate_to",
     "CONSTRAINED-DELEG-PT": "target_host", "OPENSHARES-WRITE": "share",
     "ADCS-ESC1": "ca_host", "ADCS-ESC2": "ca_host", "ADCS-ESC3": "ca_host",
-    "ADCS-ESC4": "ca_host", "ADCS-ESC6": "ca_host", "ADCS-ESC7": "ca_host",
+    "ADCS-ESC4": "ca_host", "ADCS-ESC5": "pki_object_dn", "ADCS-ESC6": "ca_host", "ADCS-ESC7": "ca_host",
     "ADCS-ESC9": "ca_host", "ADCS-ESC10": "ca_host",
     "ADCS-ESC16": "ca_host", "ADCS-ESC13": "ca_host", "ADCS-ESC15": "ca_host",
     "ESC8": "ca_host", "ESC11": "ca_host",
@@ -47,7 +47,7 @@ TARGET_PARAM = {
 ENTITY_ALIAS = {"account": "victim", "delegate_to": "host", "dc_host": "host"}
 PUBLIC_ENTITY = frozenset({
     "target", "trustee", "rights", "group", "member", "victim", "principal",
-    "spn", "pivot", "host", "ca_host", "ca", "template", "gpo_guid", "linked_host",
+    "spn", "pivot", "host", "ca_host", "ca", "template", "pki_object_dn", "gpo_guid", "linked_host",
     "share", "hosts", "account", "target_host", "self_host", "victim_dc", "relay_target",
     # T4 ticket-forging public params (never the signing key).
     "reauth_target", "service_host", "forged_user", "groups", "user_id",
