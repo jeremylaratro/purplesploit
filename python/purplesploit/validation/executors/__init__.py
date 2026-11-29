@@ -68,6 +68,7 @@ from .sam_dump import SAMDumpExecutor
 from .lsa_dump import LSADumpExecutor
 from .pass_the_hash import PassTheHashExecutor
 from .timeroast import TimeRoastExecutor
+from .onhost_search import OnHostSearchExecutor
 from .stubs import STUB_EXECUTORS
 
 # Full executors win over any stub key of the same technique.
@@ -105,6 +106,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     LSADumpExecutor,
     PassTheHashExecutor,
     TimeRoastExecutor,
+    OnHostSearchExecutor,
 )
 
 # Technique -> executor class.

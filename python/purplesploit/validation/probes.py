@@ -1591,6 +1591,21 @@ class TimeRoastProbe(PreconditionProbe):
                            reason="targeted MS-SNTP response has not been observed")
 
 
+class OnHostSearchProbe(PreconditionProbe):
+    """Applicability check; actual WinRM access and file read decide proof."""
+    technique = "HOST-FILE-SEARCH"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        cfg = ctx.config
+        if cfg.username and (cfg.password or cfg.nt_hash) and finding.host:
+            return ProbeResult(viable=True,
+                               reason="authentication and target are configured; WinRM read is applicable",
+                               evidence={"has_creds": True})
+        return ProbeResult(viable=False,
+                           reason="WinRM search needs a target and password or NT hash",
+                           evidence={"has_creds": bool(cfg.password or cfg.nt_hash)})
+
+
 # ---------------------------------------------------------------- registry
 _PROBES: tuple[type[PreconditionProbe], ...] = (
     KerberoastProbe, ASREPProbe, LapsProbe, ConstrainedDelegProbe,
@@ -1620,7 +1635,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     SAMDumpProbe,
     LSADumpProbe,
     PassTheHashProbe,
-    TimeRoastProbe,
+    TimeRoastProbe, OnHostSearchProbe,
 )
 
 # Technique -> probe class.
@@ -1639,7 +1654,7 @@ POSTURE_PROBES = {cls.technique: cls for cls in (
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     ShareLootProbe, BronzeBitProbe, S4U2SelfProbe, SigningRelayProbe,
     SAMDumpProbe,
-    LSADumpProbe,
+    LSADumpProbe, OnHostSearchProbe,
 )}
 
 

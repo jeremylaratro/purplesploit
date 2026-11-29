@@ -3,6 +3,7 @@
   "claims": [
     {"id": "no_creds/2/0", "scope": "IMPLEMENTED", "modules": ["recon/dns"]},
     {"id": "no_creds/10/0", "scope": "PARTIAL", "executors": ["TIMEROAST"]},
+    {"id": "low_access/3/0", "scope": "PARTIAL", "executors": ["HOST-FILE-SEARCH"]},
     {"id": "valid_user/1/3", "scope": "IMPLEMENTED", "executors": ["ASREP"]},
     {"id": "adcs/2/1", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC1"]},
     {"id": "lat_move/1/3", "scope": "IMPLEMENTED", "executors": ["PASS-THE-HASH"]},
