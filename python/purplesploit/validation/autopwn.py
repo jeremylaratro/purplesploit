@@ -371,7 +371,7 @@ def plan(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S_DA
                         path.append({"technique": technique, "target": host, "principal": principal,
                                      "classification": "projected", "in_scope": True,
                                      "destinations": sorted({host_name(h) for h in destinations}),
-                                     "would_gain_credential": bool(ex.recovers_credentials),
+                                     "would_gain_credential": bool(ex.can_gain_identity(ctx)),
                                      "would_reach_goal": reaches})
                         event("projected_hop", technique=technique, target=host,
                               classification="projected", in_scope=True)
@@ -485,12 +485,14 @@ class _Identity:
     principal: str
     domain: str
     machine: bool = False
+    auth_kind: str = "initial"
     resume: bool = False
     attempted: frozenset = frozenset()
 
     @property
     def key(self):
-        return (self.principal.casefold(), (self.domain or "").casefold())
+        return (self.principal.casefold(), (self.domain or "").casefold(),
+                self.auth_kind)
 
 
 def _execute_warning(fence, goal):
@@ -562,7 +564,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
         nonlocal audit_stream, header
         header = {"schema": "autopwn.execute.v1", "mode": "execute",
                   "principal": start_principal, "goal": goal, "fence": fence.public(),
-                  "warning": warning, "accept_mode": accept_mode}
+                  "warning": warning, "accept_mode": accept_mode,
+                  "access_lifecycle": "retain" if cfg.retain_access else "cleanup"}
         cfg.output_dir.mkdir(parents=True, exist_ok=True)
         audit = cfg.output_dir / ("autopwn-" + uuid.uuid4().hex + ".jsonl")
         audit_stream = audit.open('x', encoding='utf-8')
@@ -746,10 +749,11 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                         if identity.attempted:
                             verdicts = [v for v in verdicts
                                         if _verdict_key(v) not in identity.attempted]
-                        composed = _run_composed_paths(
-                            ctx, active_cfg, fence, admission, goal, params,
-                            verdicts, store, frontier, visited, event, path,
-                            ctx_holder, identity)
+                        composed = (False if active_cfg.retain_access else
+                                    _run_composed_paths(
+                                        ctx, active_cfg, fence, admission, goal, params,
+                                        verdicts, store, frontier, visited, event, path,
+                                        ctx_holder, identity))
                         if composed is True:
                             goal_reached = True
                             status = "goal_reached"
@@ -841,13 +845,18 @@ def _enumerate_into_fence(ctx, admission, fence, enum_domains):
 
 
 def _rollback_status(ctx):
-    """``(applied, verified)`` of the just-executed hop's mutation. The loop
-    advances ONLY when a mutation that WAS applied is also ``rollback.verified``."""
+    """Return the lifecycle state of the just-executed hop's mutation."""
     artifact = getattr(ctx, "_last_artifact", None) or {}
     mutation = artifact.get("mutation") or {}
     applied = bool(mutation.get("applied"))
     verified = (mutation.get("rollback") or {}).get("verified") is True
-    return applied, verified
+    if not applied:
+        return "not_applicable"
+    if verified:
+        return "verified"
+    if ctx.config.retain_access and mutation.get("retained") is True:
+        return "retained"
+    return "dirty"
 
 
 def _extend_frontier(collected, active_cfg, store, frontier, visited):
@@ -866,12 +875,21 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
             account = account[:-(len(domain) + 1)]
         elif "\\" in account and account.split("\\", 1)[0].casefold() == (domain or "").casefold():
             account = account.split("\\", 1)[1]
-        key = (account.casefold(), (domain or "").casefold())
+        key = (account.casefold(), (domain or "").casefold(), cap.secret_type)
         if key not in visited:
-            selector = (cap.principal if account != cap.principal else
-                        f"{account}@{domain}" if domain else account)
+            # The same principal can have a password and a newly issued ticket.
+            # Select the exact stored entry so the ticket can establish a new
+            # frontier without an ambiguous principal selector.
+            try:
+                selector = str(next(i for i, entry in enumerate(store.load())
+                                    if entry["principal"] == cap.principal
+                                    and entry["domain"] == cap.domain
+                                    and entry["secret_type"] == cap.secret_type))
+            except (StopIteration, OSError, ValueError, KeyError):
+                continue
             frontier.append(_Identity(selector, account, domain,
-                                      machine=bool(cap.is_machine)))
+                                      machine=bool(cap.is_machine),
+                                      auth_kind=cap.secret_type))
 
 
 def _persist_receipt(output_dir, hop_number, receipt):
@@ -1041,7 +1059,11 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
             continue
         # Greedy toward the goal: a hop that GAINS a new identity or REACHES the goal.
         reaches_goal = goal in executor.eff
-        if not (executor.recovers_credentials or reaches_goal):
+        if not (executor.can_gain_identity(ctx) or reaches_goal):
+            continue
+        if active_cfg.retain_access and executor.mutating and not executor.retention_supported:
+            event("retention_unsupported", technique=technique, target=host,
+                  in_scope=True)
             continue
         finding = NormalizedFinding(source={}, finding_id="autopwn-" + str(technique),
                                     host=host, technique=technique,
@@ -1069,13 +1091,11 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         except BaseException as exc:                   # noqa: BLE001 -- interrupt mid-hop
             # The hardened rollback already ran inside run(); inspect its result,
             # audit the rollback status, and HALT -- never advance on dirty state.
-            applied, verified = _rollback_status(ctx)
+            rollback = _rollback_status(ctx)
             event("hop_interrupted", technique=technique, target=host,
-                  rollback=("not_applicable" if not applied else
-                            "verified" if verified else "dirty"))
+                  rollback=rollback)
             raise _LoopHalt(exc.code if isinstance(exc, PlanStopped) else "interrupted")
-        applied, verified = _rollback_status(ctx)
-        rollback = ("not_applicable" if not applied else "verified" if verified else "dirty")
+        rollback = _rollback_status(ctx)
         complete = bool(receipt.get("complete"))
         if goal in states.CAPABILITY_BACKED_BASE_STATES:
             reaches_goal = reaches_goal and any(
@@ -1092,7 +1112,7 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         event("hop_result", technique=technique, target=host, rollback=rollback,
               in_scope=True)
         # Advance ONLY on a verified rollback; a dirty mutation HALTS the loop.
-        if applied and not verified:
+        if rollback == "dirty":
             event("rollback_dirty_halt", technique=technique, target=host, rollback="dirty")
             raise _LoopHalt("rollback_halt")
         before = len(frontier)

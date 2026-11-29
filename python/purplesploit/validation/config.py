@@ -113,6 +113,9 @@ class ValidationConfig:
     # things). Never a silent default-on bypass: it only stands in for the
     # interactive press-yes prompt when there is genuinely no stdin to block on.
     allow_destructive: bool = False
+    # Explicitly preserve a proved access path when its executor supports it.
+    # Failures and interruptions still run the registered cleanup.
+    retain_access: bool = False
     show_flag: bool = False                # live terminal display only (opt-in)
     tool_timeout_s: int = 300
     # Interval between listener-output polls for the listener-based executors

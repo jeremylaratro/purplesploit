@@ -137,6 +137,8 @@ def normalize_mutation(raw: Mapping | None) -> dict:
                 "rollback": {"performed": False, "method": None, "verified": False}}
     if isinstance(raw, Mapping):
         mutation["applied"] = raw.get("applied") is True
+        if raw.get("retained") is True:
+            mutation["retained"] = True
         if "dirty" in raw:
             mutation["dirty"] = raw.get("dirty") is True
         rollback = raw.get("rollback")

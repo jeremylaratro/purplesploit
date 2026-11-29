@@ -26,6 +26,30 @@ DC-only BloodHound path data for each authenticated identity by default;
 temporary archives are removed. `--max-hops` and `--max-time` bound the run.
 The report lists each attempted hop and whether the goal was reached.
 
+Successful mutating hops clean up by default. To keep proved access for later
+manual or automated use, add `--retain-access` to the execution command. The
+report records `access_lifecycle: retain` and marks retained hops with
+`rollback: retained`; it never labels intentional retention as verified
+cleanup. A failed hop or interruption still attempts cleanup. The current
+retention adapters cover ADCS ESC2, ESC3, ESC6, ESC13, and ESC15 certificate
+requests; other mutating techniques are skipped before their first write in
+retain mode and emit `retention_unsupported`.
+
+Retained PFX and Kerberos ticket material is saved in the private credential
+store and can be inspected by metadata without exposing its value:
+
+```sh
+purplesploit-validate creds list --output <run-dir>
+purplesploit-validate autopwn --execute --yes --allow-destructive \
+  --domain <domain> --dc-ip <dc-ip> --scope <dc-ip>,<ca-host> \
+  --output <run-dir> --as-cred <store-index>
+```
+
+Use the same output directory or specify the same `--cred-store-dir` on each
+invocation. A retained certificate or ticket has its own expiry and can be
+revoked by the CA; the store preserves bearer bytes, while the issuing command
+also leaves its original files in the run directory with mode `0600`.
+
 Use `--share-protocol nfs` to search an in-scope NFS export; SMB is the default
 share transport. A run may start without `--user` and `--password` if in-scope
 share content yields a usable credential. Use `--as-cred <principal@domain>`

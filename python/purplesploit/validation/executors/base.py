@@ -509,6 +509,11 @@ class ValidationExecutor(ABC):
     # Opt in only for fronts with recovery-time _reveal capture. The display
     # hook remains opt-in at the CLI and is never called by production.
     recovers_credentials: bool = False
+    retention_supported: bool = False
+
+    def can_gain_identity(self, ctx: ExecutorContext) -> bool:
+        """Whether this execution can leave a reusable authentication identity."""
+        return self.recovers_credentials
 
     # -- interface subclasses implement --------------------------------------
     @abstractmethod
@@ -614,6 +619,12 @@ class ValidationExecutor(ABC):
         ctx._pending_teardown = None
         ctx._pending_reveal_artifact = None
         ctx._last_artifact = None
+        if ctx.config.retain_access and self.mutating and not self.retention_supported:
+            artifact = {"steps": [], "gate": {"classifier": "not_required", "op": None},
+                        "mutation": {"applied": False}, "terminal_fact": None,
+                        "complete": False, "errors": ["retention_unsupported"]}
+            ctx._last_artifact = artifact
+            return artifact
         interruption = None
         try:
             try:
@@ -639,7 +650,9 @@ class ValidationExecutor(ABC):
                 deferred = artifact.get("teardown_obligation") is not None
                 # A failed write predicate is not evidence that nothing changed.
                 # Recover early returns that did not reach an inline rollback.
-                if (obligation is not None and not deferred
+                retained = (mutation.get("retained") is True
+                            and artifact.get("complete") is True)
+                if (obligation is not None and not deferred and not retained
                         and not rollback.get("performed")
                         and "gate_denied:rollback" not in artifact.get("errors", [])):
                     interruption = self._recover_mutation(ctx, artifact, obligation)
@@ -647,8 +660,9 @@ class ValidationExecutor(ABC):
                     if deferred:
                         # An outstanding B3 rollback has not been verified yet.
                         rollback["verified"] = False
-                    mutation["dirty"] = not deferred and rollback.get("verified") is not True
-                    if rollback.get("verified") is True:
+                    mutation["dirty"] = (not deferred and not retained
+                                         and rollback.get("verified") is not True)
+                    if rollback.get("verified") is True or retained:
                         ctx._pending_teardown = None
                     elif mutation["dirty"] and obligation is not None:
                         artifact["teardown_obligation"] = obligation

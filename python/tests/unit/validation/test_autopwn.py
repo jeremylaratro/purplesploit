@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from purplesploit.validation import autopwn, cli, discovery, probes, states
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.identity import credential_scope
 from purplesploit.validation.executors import IMPLEMENTED, get_executor
 from purplesploit.validation.executors.base import (
     Capability, ComposableResult, ControlGrant, Credential, RunResult,
@@ -61,6 +63,24 @@ def audit_text(tmp_path):
 
 def forbid(*args, **kwargs):
     raise AssertionError("forbidden execution or secret read")
+
+
+def test_ticket_for_start_principal_becomes_new_frontier_identity(tmp_path):
+    cfg = config(tmp_path)
+    store = CredentialStore.from_config(cfg)
+    cache = tmp_path / "ticket.ccache"
+    cache.write_bytes(b"ticket-bytes")
+    gained = Credential(state=states.cred_for("operator@lab.example"),
+                        channel="ccache", value=str(cache),
+                        principal="operator@lab.example", domain="lab.example",
+                        secret_type="ccache", source_technique="ADCS-ESC13")
+    initial = autopwn._Identity(None, "operator", "lab.example")
+    frontier, visited = [], {initial.key}
+    autopwn._extend_frontier([gained], cfg, store, frontier, visited)
+    assert len(frontier) == 1 and frontier[0].key != initial.key
+    with credential_scope(cfg, frontier[0].selector) as (scoped, entry):
+        assert entry["secret_type"] == "ccache"
+        assert os.environ.get("KRB5CCNAME")
 
 
 def only(monkeypatch, *techniques):

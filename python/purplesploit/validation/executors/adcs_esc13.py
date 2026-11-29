@@ -29,12 +29,19 @@ class ADCSESC13Executor(ADCSRequestExecutor):
     # destroyed during verified cleanup; its account's NT hash does not carry
     # that issuance-policy group. Do not offer it as a new autopwn identity.
     recovers_credentials = False
+    retention_supported = True
     verified_recipe = True
     template_default = ""
     template_description = "Client-authentication template with issuance-policy linked group."
     recipe_ref = ("ADCS-ESC13: confirm linked group and baseline non-admin "
                   "access; request own ESC13 certificate -> PKINIT -> require new "
                   "ticket-backed admin access; destroy issued key material")
+
+    def can_gain_identity(self, ctx):
+        return bool(ctx.config.retain_access)
+
+    def produced(self, ctx, finding, params, artifact):
+        return list(artifact.get("_retained_credentials", ())) if artifact.get("complete") else []
 
     def param_specs(self, ctx, finding):
         def own_principal(value):
