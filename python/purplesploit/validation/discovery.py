@@ -87,7 +87,7 @@ def candidate_findings(cfg, hosts, *, params=None,
                             ("target_host", "dc_host", "ca_host", "hosts")
                             if isinstance(bound.get(name), str) and bound[name].strip()),
                            None)
-            if primary is None and tech in {"DCSYNC", "NTDS-DUMP", "DPAPI-BACKUP-KEY"}:
+            if primary is None and tech in {"DCSYNC", "NTDS-DUMP", "DPAPI-BACKUP-KEY", "GMSA-READ"}:
                 primary = cfg.dc_ip
             if primary is not None:
                 requested = {value.strip().rstrip('.').casefold()

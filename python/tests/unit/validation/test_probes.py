@@ -367,7 +367,7 @@ def test_esc1_unknown_on_read_error(tmp_path):
 
 
 # ================================================================= registry / helpers
-def test_registry_covers_all_fifteen_techniques():
+def test_registry_covers_all_implemented_techniques():
     assert set(probes.PROBE_REGISTRY) == {
         "KERBEROAST", "ASREP", "LAPS", "CONSTRAINED-DELEG-PT",
         "RBCD", "OPENSHARES-WRITE", "SHADOW-CREDS", "ADCS-ESC1",
@@ -378,7 +378,7 @@ def test_registry_covers_all_fifteen_techniques():
         "GENERIC-ALL", "GPO-ABUSE",                              # T3: ACL edges (all 7)
         "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
-        "SHARE-LOOT",                                            # SHARELOOT S1: SMB share discovery
+        "SHARE-LOOT", "GMSA-READ",                              # credential reads
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure

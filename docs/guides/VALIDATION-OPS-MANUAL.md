@@ -287,6 +287,26 @@ a DC to authenticate, captures its machine-account ccache, and DCSyncs with it.
 
 ## 7. Credential exposure
 
+### GMSA-READ (class `credential_access`, terminal `secret_recovered`, non-mutating, verified)
+
+Reads a gMSA managed-password NT hash through NetExec LDAP under an identity
+authorized by `msDS-GroupMSAMembership`. The hash stays in the private credential
+channel and can become the next chain identity. A separate read-only probe checks
+the active identity's entitlement; it never places the hash in a public result.
+
+- **Run:** `--target` selects `dc_host` (default `--dc-ip`); optional
+  `--param gmsa_account=<name>` restricts the account.
+  ```bash
+  python -m purplesploit.validation.cli run GMSA-READ \
+    --domain <d> --dc-ip <ip> --user <entitled_user> --password <p> \
+    --param gmsa_account=<name>
+  ```
+- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds}` plus a typed
+  NT-hash credential for the recovered account.
+- **GOAD proof:** `braavos$` read `gmsaDragon$` on `dc03`; the recovered hash
+  authenticated over LDAP. This read-only proof started with an already entitled
+  machine identity.
+
 ### LAPS (class `laps`, terminal `authn_success`, non-mutating, **unverified login**)
 
 Reads a member host's LAPS-managed local-admin password, then logs in with it.
@@ -824,6 +844,7 @@ receipt = edge.run(ctx, finding)
 | CONSTRAINED-DELEG-PT | delegation | authn_success | – | – | yes | `target_host` | run/pipeline only |
 | UNCONSTRAINED-DELEG | delegation | replication_dump | – | – | **no** | `victim_dc` | run/pipeline only |
 | LAPS | laps | authn_success | – | – | **no** | `target_host` | run/pipeline only |
+| GMSA-READ | credential_access | secret_recovered | – | – | yes | `dc_host` | S0_user_creds → S_looted_creds |
 | SHADOW-CREDS | shadow_creds | secret_recovered | yes | – | yes | `account` | run/pipeline only |
 | WRITE-DACL | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |
 | WRITE-OWNER | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |
