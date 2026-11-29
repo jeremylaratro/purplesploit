@@ -6,7 +6,7 @@ and a strict claim file. Run `python -m purplesploit.capabilities.ocd --items`
 to inspect every row. The source digest is
 `08873e1f4392ca860f9cca9ce5a69ee432dd8ab0a0e1163f303d68cc23e9d3a2`.
 
-Current item status: **5 explicitly implemented, 2 partial, 700 unmapped**.
+Current item status: **17 explicitly implemented, 5 partial, 685 unmapped**.
 The first claims bind exact map commands to existing code: DNS zone transfer,
 AS-REP roasting, ESC1 certificate request, NetExec Pass the Hash, and DCSync.
 These are audited examples of the claim contract, not a claim that the entire
@@ -41,3 +41,13 @@ Follow-up: a bounded, operator-dispatchable TimeRoast executor now maps the
 item and subject as **partial**. Its acquisition path passed a live lab check;
 the full crack-and-login recipe remains unverified. See
 `docs/reviews/TIMEROAST-LIVE-NEGATIVE-CONTROL-29NOV2026.md`.
+
+A second reviewed claim pass maps existing, independently registered recipes
+for Kerberoasting, RBCD, S4U2self, SAM/LSA/gMSA reads, Shadow Credentials,
+and ticket forging. The item rows are exact; broad subject coverage was not
+inferred. Three rows remain partial despite a verified executor: the NTDS
+item's unconstrained `secretsdump` invocation differs from the executor's
+`-just-dc` path; Golden Certificate forging does not expose the map's
+`-subject` argument; Diamond Ticket accepts one signing-key form per run
+rather than the map's combined flags. See
+`docs/reviews/OCD-EXISTING-RECIPE-CLAIMS-29NOV2026.md`.
