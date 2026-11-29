@@ -922,6 +922,43 @@ def test_nfs_secret_rescope_then_three_hop_da_path(tmp_path, monkeypatch):
                for secret in (nfs_secret, CRACKED, EXEC_SECRET))
 
 
+def test_new_identity_is_scanned_before_remaining_old_identity_hops(tmp_path, monkeypatch):
+    monkeypatch.setattr(autopwn, "_run_composed_paths", lambda *args: False)
+    seen = []
+
+    def discover(ctx, hosts):
+        seen.append(ctx.config.username)
+        if ctx.config.username == "operator":
+            return [Verdict("ASREP", HOST), Verdict("SHARE-LOOT", HOST)]
+        if ctx.config.username == "svc":
+            return [Verdict("DCSYNC", DC)]
+        return []
+
+    report = run_exec(tmp_path, discover, ExecRunner(_asrep_hook), max_hops=2,
+                      params={"ASREP": {"principal": "svc"}})
+    assert report["status"] == "goal_reached"
+    assert [h["technique"] for h in report["executed_path"]] == ["ASREP", "DCSYNC"]
+    assert seen == ["operator", "svc"]
+
+
+def test_dead_end_new_identity_resumes_untried_old_hop_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(autopwn, "_run_composed_paths", lambda *args: False)
+    seen = []
+
+    def discover(ctx, hosts):
+        seen.append(ctx.config.username)
+        if ctx.config.username == "operator":
+            return [Verdict("ASREP", HOST), Verdict("DCSYNC", DC)]
+        return []
+
+    report = run_exec(tmp_path, discover, ExecRunner(_asrep_hook), max_hops=2,
+                      params={"ASREP": {"principal": "svc"}})
+    assert report["status"] == "goal_reached"
+    assert [h["technique"] for h in report["executed_path"]] == ["ASREP", "DCSYNC"]
+    assert seen == ["operator", "svc", "operator"]
+    assert any(e["outcome"] == "identity_resumed" for e in report["events"])
+
+
 def test_share_inventory_alone_does_not_reach_looted_credential_goal(tmp_path, monkeypatch):
     from .test_nfs_reader import _dir, _file, _reader
     from purplesploit.validation.executors import nfs_reader
