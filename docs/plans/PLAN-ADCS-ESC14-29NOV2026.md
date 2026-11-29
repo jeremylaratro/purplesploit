@@ -20,15 +20,17 @@ target, and proof host are operator selectors; no lab values are defaults.
 2. **Strong mapping.** Parse the newly issued PFX locally. Require a private
    key, certificate, and a Subject Key Identifier. Build `X509:<SKI>...` from
    the actual certificate. Read the target's current mapping values before any
-   write and require an empty baseline. Existing mappings require a separate
-   append-only implementation that can preserve all other values.
+   write, recheck immediately before the write, and preserve the entire prior
+   set. A replace operation remains subject to a narrow concurrent-write race;
+   unexpected readback values halt the restore rather than clobbering them.
 3. **Proof and rollback.** Register rollback before writing. Add the mapping,
    independently read it back, request a TGT with `certipy-ad auth -username`
    explicitly set to the target, and verify a separate cache-backed SMB login
    line bound to that exact identity. Remove only the newly added mapping,
-   independently read back its absence, and destroy all issued PFX/cache files
-   on success, failure, and interrupt. An unverified restore is dirty and
-   stops composition.
+   independently read back the exact prior set, and destroy temporary issued
+   PFX/cache files on success, failure, and interrupt. With explicit
+   `--retain-access`, persist both bearer forms privately and leave the proved
+   mapping in place. An unverified restore is dirty and stops composition.
 4. **Modular handoff.** Capture a private ticket or recovered hash as a typed
    credential only after target-bound authentication succeeds and rollback is
    clean. Verify `ESC14 → rescan as target → another technique` with neutral
