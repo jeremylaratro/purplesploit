@@ -882,6 +882,11 @@ class DCSyncProbe(PreconditionProbe):
             evidence={"domain_admins_membership": None})
 
 
+class DPAPIBackupKeyProbe(DCSyncProbe):
+    """A DA membership read is a positive backup-key access prerequisite."""
+    technique = "DPAPI-BACKUP-KEY"
+
+
 # ================================================= listener-trio probes (PP-1..3)
 class CoercionProbe(PreconditionProbe):
     """COERCION: enumerate the victim DC's coercion surface with ``coercer scan``.
@@ -1487,7 +1492,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     ADCSESC15Probe,
     ADCSESC16Probe,
     # N1 -- ADCS relay fronts + the DCSync terminal.
-    Esc8Probe, Esc11Probe, CertifriedProbe, DCSyncProbe,
+    Esc8Probe, Esc11Probe, CertifriedProbe, DCSyncProbe, DPAPIBackupKeyProbe,
     # PP (25NOV2026) -- the listener trio, completing detect coverage for all 15.
     CoercionProbe, NTLMRelayProbe, UnconstrainedDelegProbe,
     # T3 (25NOV2026) -- ACL / object-takeover edges. All 7 now registered.
@@ -1586,6 +1591,7 @@ __all__ = [
     "probe_finding", "run_probes",
     "KerberoastProbe", "ASREPProbe", "LapsProbe", "ConstrainedDelegProbe",
     "RbcdProbe", "OpenSharesProbe", "ShadowCredsProbe", "ADCSESC1Probe",
+    "DPAPIBackupKeyProbe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
     "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC9Probe", "ADCSESC10Probe",
     "ADCSESC13Probe",

@@ -63,14 +63,17 @@ CAP_PRINCIPAL = "principal" # the principal a cred acts as (e.g. "dc01$") -> tar
 CAP_CONTROL = "control"   # a typed, object/right-bound grant, never an auth credential
 CAP_PASSWORD = "password"   # a recovered cleartext password (SECRET) -> looted credential
 CAP_PFX = "pfx"             # a recovered certificate/private-key bundle (SECRET)
+CAP_DPAPI_KEY = "dpapi_backup_key"  # domain backup key material (SECRET)
 CAP_NONE = "none"           # a state established with no machine-consumable artifact
 CAP_CHANNELS = frozenset({CAP_CCACHE, CAP_NT_HASH, CAP_AES_KEY, CAP_PRINCIPAL, CAP_CONTROL,
-                          CAP_PASSWORD, CAP_PFX, CAP_NONE})
+                          CAP_PASSWORD, CAP_PFX, CAP_DPAPI_KEY, CAP_NONE})
 
 # Channels whose VALUE is a secret and must never be serialized into a receipt /
 # ChainReport. A ccache PATH is project-marked secret too (it names bearer key
 # material on disk), so the engine keeps it in-memory and out of any report (H6).
-_SECRET_CHANNELS = frozenset({CAP_NT_HASH, CAP_AES_KEY, CAP_CCACHE, CAP_PASSWORD, CAP_PFX})
+_SECRET_CHANNELS = frozenset({
+    CAP_NT_HASH, CAP_AES_KEY, CAP_CCACHE, CAP_PASSWORD, CAP_PFX, CAP_DPAPI_KEY,
+})
 
 
 @dataclass(frozen=True)
