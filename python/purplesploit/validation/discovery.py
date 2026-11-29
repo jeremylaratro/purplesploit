@@ -111,6 +111,10 @@ class TechniqueVerdict:
     destructive: bool
     missing_params: list              # required selectors not auto-filled (non-executable if non-empty)
     eligible_for_autoexploit: bool
+    # Runtime-only graph candidate binding. Kept out of to_dict() so public
+    # discovery output and its established schema remain unchanged.
+    candidate_params: dict[str, Any] = field(default_factory=dict, repr=False)
+    entity: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

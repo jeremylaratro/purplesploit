@@ -106,7 +106,9 @@ class BloodHoundRanker:
             selector = _CREDENTIAL_TARGET_PARAM.get(technique)
             if selector is None:
                 return None
-            target = (params.get(technique) or {}).get(selector)
+            bound = {**(params.get(technique) or {}),
+                     **(getattr(verdict, "candidate_params", None) or {})}
+            target = bound.get(selector)
             if not target and technique == "ADCS-ESC1":
                 target = "Administrator"
             if not target:

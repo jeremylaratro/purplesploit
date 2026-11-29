@@ -380,6 +380,21 @@ def test_shadow_emits_proved_shaped_receipt(tmp_path):
     assert tf and tf["kind"] == "secret_recovered" and tf["ok"] is True and tf["proof_token"]
 
 
+def test_shadow_removes_certipy_ticket_cache(tmp_path):
+    class WritingRunner(_FakeRunner):
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            if Path(argv[0]).name == "certipy-ad":
+                (Path(cwd) / "winterfell.ccache").write_bytes(b"private-ticket")
+            return super().run(argv, env=env, timeout=timeout, cwd=cwd)
+
+    runner = WritingRunner({"certipy-ad": RunResult(0, stdout=_shadow_proved_stdout())})
+    receipt = get_executor("SHADOW-CREDS").run(
+        _ctx(_shadow_config(), runner, tmp_path), _shadow_finding())
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert not list(tmp_path.rglob("*.ccache"))
+    assert not list(tmp_path.glob(".shadow-*"))
+
+
 def test_shadow_operator_override_changes_account(tmp_path):
     cfg = _shadow_config()
     runner = _FakeRunner({"certipy-ad": RunResult(0, stdout=_shadow_proved_stdout())})

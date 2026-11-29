@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import discovery, probes, states
 from .bloodhound_collect import collect_identity_graph
+from .bloodhound_candidates import project_acl_verdicts
 from .bloodhound_rank import BloodHoundRanker
 from .credential_store import CredentialStore
 from .executors import IMPLEMENTED, get_executor
@@ -203,6 +204,11 @@ DESTINATION_PARAMS = frozenset({"hosts", "coerce_victim", "external_listener", "
                               "callback_host", "relay_target", "reauth_target", "dc", "kdc",
                               "dc_ip", "kdc_host", "dns_server", "ca_host"})
 CALLBACK_TECHNIQUES = frozenset({"COERCION", "NTLM-RELAY", "ESC8", "ESC11", "UNCONSTRAINED-DELEG"})
+# These selectors name AD directory objects, not hosts contacted by the tool.
+# The actual LDAP/DC/CA endpoints remain separately fenced below.
+DIRECTORY_OBJECT_PARAMS = {"GENERIC-ALL": frozenset({"target"}),
+                           "SHADOW-CREDS": frozenset({"account"}),
+                           "FORCE-CHANGE-PASSWORD": frozenset({"victim"})}
 
 
 def resolved_destinations(cfg, finding, specs, values):
@@ -216,9 +222,15 @@ def resolved_destinations(cfg, finding, specs, values):
         hosts.append(cfg.dns_server)
     for spec in specs:
         value = values.get(spec.name)
+        if (spec.name in DIRECTORY_OBJECT_PARAMS.get(finding.technique, ())
+                and not (finding.technique == "GENERIC-ALL" and spec.name == "target"
+                         and values.get("pivot") == "rbcd")):
+            continue
         if spec.kind == "target_host" or spec.name in DESTINATION_PARAMS:
             hosts.extend(_items([value]) if isinstance(value, str) else ([value] if value else []))
-        elif spec.kind == "spn" and value and '/' in value:
+        elif (spec.kind == "spn" and value and '/' in value
+              and not (finding.technique == "GENERIC-ALL"
+                       and values.get("pivot") != "spn_kerberoast")):
             hosts.append(value.split('/', 1)[1])
     # Empty callbacks mean a runtime-chosen local interface, not an authorized
     # endpoint. Never project a hop with an unresolved callback.
@@ -661,6 +673,12 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 event("path_data_unavailable")
                         verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
                         if bh_graph is not None and goal == states.S_DA:
+                            projected = project_acl_verdicts(ctx, bh_graph, active_cfg,
+                                                              params, admission)
+                            if projected:
+                                event("path_candidates_projected")
+                                verdicts.extend(projected)
+                        if bh_graph is not None and goal == states.S_DA:
                             ranked = BloodHoundRanker(bh_graph, active_cfg.domain).rank(
                                 verdicts, params)
                             if ranked != verdicts:
@@ -793,8 +811,10 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
             continue
         finding = NormalizedFinding(source={}, finding_id="autopwn-chain-" + str(technique),
                                     host=getattr(verdict, "host", None), technique=technique,
-                                    technique_class=executor.technique_class, entity={})
-        overrides = params.get(technique, {})
+                                    technique_class=executor.technique_class,
+                                    entity=getattr(verdict, "entity", {}) or {})
+        overrides = {**(params.get(technique) or {}),
+                     **(getattr(verdict, "candidate_params", None) or {})}
         finding._overrides = overrides
         try:
             specs = executor.param_specs(ctx, finding)
@@ -903,8 +923,10 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
             continue
         finding = NormalizedFinding(source={}, finding_id="autopwn-" + str(technique),
                                     host=host, technique=technique,
-                                    technique_class=executor.technique_class, entity={})
-        overrides = params.get(technique, {})
+                                    technique_class=executor.technique_class,
+                                    entity=getattr(verdict, "entity", {}) or {})
+        overrides = {**(params.get(technique) or {}),
+                     **(getattr(verdict, "candidate_params", None) or {})}
         specs = executor.param_specs(ctx, finding)
         vals = {s.name: overrides.get(s.name, s.recommended) for s in specs}
         # Fence EVERY resolved destination at dispatch; out-of-fence -> never run.
