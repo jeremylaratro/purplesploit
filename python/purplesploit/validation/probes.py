@@ -199,7 +199,9 @@ def _certipy_find(ctx: ExecutorContext, *, vulnerable: bool = False) -> RunResul
     cfg = ctx.config
     argv = ["certipy-ad", "find", "-dc-ip", cfg.dc_ip, "-stdout",
             "-u", f"{cfg.username or ''}@{cfg.domain}"]
-    if cfg.nt_hash:
+    if getattr(cfg, "use_kerberos_cache", False):
+        argv += ["-k", "-no-pass"]
+    elif cfg.nt_hash:
         argv += ["-hashes", cfg.nt_hash]
     elif cfg.password is not None:
         argv += ["-p", cfg.password]

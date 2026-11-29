@@ -15,6 +15,7 @@ from purplesploit.validation.executors.base import (
 )
 from purplesploit.validation.findings import map_finding
 from purplesploit.validation.probes import get_probe, POSTURE_PROBES, PROBE_REGISTRY
+from purplesploit.validation.probes import _certipy_find
 
 
 TECHNIQUES = ["ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6"]
@@ -23,6 +24,25 @@ LM_HASH = "aad3b435b51404eeaad3b435b51404ee"
 PFX_BYTES = b"private-issued-pfx-payload"
 CACHE_BYTES = b"private-ticket-payload"
 HOST = "ca.example.test"
+
+
+def test_selected_cache_is_explicit_for_certipy_request_and_discovery(tmp_path):
+    cfg = ValidationConfig(domain="example.test", dc_ip="10.0.0.11",
+                           username="operator", use_kerberos_cache=True,
+                           output_dir=tmp_path)
+    request_auth = get_executor("ADCS-ESC2")._op_auth_argv(cfg)
+    assert request_auth == ["-u", "operator@example.test", "-k", "-no-pass"]
+
+    class RecordingRunner(CommandRunner):
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            self.argv = argv
+            return RunResult(0, stdout="Certificate Authorities")
+    runner = RecordingRunner()
+    ctx = ExecutorContext(cfg, runner=runner, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    _certipy_find(ctx)
+    assert runner.argv == ["certipy-ad", "find", "-dc-ip", "10.0.0.11",
+                           "-stdout", "-u", "operator@example.test", "-k", "-no-pass"]
 
 
 def _finding(technique):

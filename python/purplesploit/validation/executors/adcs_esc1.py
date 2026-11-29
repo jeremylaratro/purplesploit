@@ -196,7 +196,9 @@ class ADCSESC1Executor(ValidationExecutor):
         """certipy operator-auth flags: ``-u op@dom`` plus the secret flag
         (``-hashes`` / ``-aesKey`` / ``-p``, all masked by :func:`redact_argv`)."""
         argv = ["-u", f"{cfg.username or ''}@{cfg.domain}"]
-        if cfg.nt_hash:
+        if getattr(cfg, "use_kerberos_cache", False):
+            argv += ["-k", "-no-pass"]
+        elif cfg.nt_hash:
             argv += ["-hashes", cfg.nt_hash]
         elif cfg.aes_key:
             argv += ["-aesKey", cfg.aes_key]

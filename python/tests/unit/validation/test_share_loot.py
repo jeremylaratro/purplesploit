@@ -14,9 +14,12 @@ Security-critical invariants, non-vacuous:
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.findings import map_finding
@@ -152,6 +155,32 @@ def test_selected_cache_authenticates_smb_reader_with_kerberos(monkeypatch):
     _impacket_reader(_cfg(password=None, use_kerberos_cache=True), HOST, 10)
     assert [call[0] for call in calls] == ["connect", "kerberos"]
     assert calls[1][2] == {"kdcHost": "10.0.0.11", "useCache": True}
+
+
+def test_selected_cache_uses_dns_spn_when_target_is_ip(monkeypatch):
+    calls = []
+    class FakeConnection:
+        def __init__(self, *args, **kwargs):
+            calls.append((args, kwargs))
+        def kerberosLogin(self, *args, **kwargs):
+            pass
+    package = types.ModuleType("impacket")
+    package.__path__ = []
+    smb = types.ModuleType("impacket.smbconnection")
+    smb.SMBConnection = FakeConnection
+    monkeypatch.setitem(sys.modules, "impacket", package)
+    monkeypatch.setitem(sys.modules, "impacket.smbconnection", smb)
+    monkeypatch.setattr(socket, "gethostbyaddr", lambda host: ("server.example.test", [], [host]))
+    _impacket_reader(_cfg(password=None, use_kerberos_cache=True), "10.0.0.12", 10)
+    assert calls[0][0] == ("server.example.test", "10.0.0.12")
+
+
+def test_selected_cache_ip_without_dns_fails_closed(monkeypatch):
+    def missing(host):
+        raise socket.herror("no PTR")
+    monkeypatch.setattr(socket, "gethostbyaddr", missing)
+    with pytest.raises(ValueError, match="resolvable host name"):
+        _impacket_reader(_cfg(password=None, use_kerberos_cache=True), "10.0.0.12", 10)
 
 
 def test_secret_bearing_path_never_in_receipt_only_in_store(tmp_path):
