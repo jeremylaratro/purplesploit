@@ -11,6 +11,7 @@ from ._adcs_request_common import ADCSRequestExecutor
 
 class ADCSESC6Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC6"
+    retention_supported = True
     verified_recipe = True
     template_default = "User"
     template_description = "Authentication template normally forbidding requester-supplied SAN."

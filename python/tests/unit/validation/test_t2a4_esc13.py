@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+from dataclasses import replace
 from pathlib import Path
 
+from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.identity import credential_scope
 from purplesploit.validation.executors.base import RunResult
 from .test_t2a1_adcs import _Runner, _setup
 
@@ -71,3 +76,39 @@ def test_esc13_existing_admin_access_stops_without_request(tmp_path):
     assert receipt["complete"] is False
     assert "baseline_non_admin_unconfirmed" in receipt["errors"]
     assert not any(c[:2] == ["certipy-ad", "req"] for c in runner.calls)
+
+
+def test_esc13_retain_saves_bearer_and_allows_later_ticket_scope(tmp_path):
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC13", _ESC13Runner())
+    ctx.config = replace(ctx.config, retain_access=True, output_dir=tmp_path)
+    result = ex.run_composable(ctx, finding)
+    receipt = result.receipt
+    assert receipt["complete"] and receipt["mutation"]["retained"] is True
+    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert ctx._pending_teardown is None
+    assert ex.can_gain_identity(ctx)
+    assert [cap.secret_type for cap in result.capabilities] == ["pfx", "ccache"]
+    store = CredentialStore.from_config(ctx.config)
+    assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+    assert [(e["secret_type"], e["auth_usable"]) for e in store.list()] == [
+        ("pfx", False), ("ccache", True)]
+    with credential_scope(ctx.config, "operator@example.test") as (scoped, cred):
+        assert cred["secret_type"] == "ccache"
+        assert scoped.username == "operator"
+        cache_path = os.environ.get("KRB5CCNAME")
+        assert cache_path and Path(cache_path).is_file()
+    assert not Path(cache_path).exists()
+    assert "private-ticket-payload" not in json.dumps(receipt)
+
+
+def test_esc13_retain_failure_still_cleans_up(tmp_path):
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC13", _ESC13Runner())
+    ctx.config = replace(ctx.config, retain_access=True, output_dir=tmp_path)
+    # A successful request and auth is insufficient if access proof fails.
+    ex._access_ok = lambda _result, _output: False
+    receipt = ex.run(ctx, finding)
+    assert receipt["complete"] is False
+    assert receipt["mutation"].get("retained") is None
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert not CredentialStore.from_config(ctx.config).list()
+    assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))

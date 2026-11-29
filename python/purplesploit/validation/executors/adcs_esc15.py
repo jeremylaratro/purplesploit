@@ -24,6 +24,7 @@ _AGENT_OID_DER = bytes.fromhex("2b060104018237140201")
 
 class ADCSESC15Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC15"
+    retention_supported = True
     verified_recipe = True
     template_default = "WebServer"
     template_description = ("V1 server-auth template with enrollee-supplied subject "

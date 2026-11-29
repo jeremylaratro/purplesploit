@@ -11,6 +11,7 @@ from ._adcs_request_common import ADCSRequestExecutor
 
 class ADCSESC2Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC2"
+    retention_supported = True
     verified_recipe = True
     template_default = ""
     template_description = "Any-Purpose / no-EKU certificate template to request."

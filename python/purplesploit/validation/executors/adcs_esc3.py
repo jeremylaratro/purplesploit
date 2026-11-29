@@ -15,6 +15,7 @@ from ._adcs_request_common import ADCSRequestExecutor
 
 class ADCSESC3Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC3"
+    retention_supported = True
     verified_recipe = True
     template_default = ""
     template_description = "Enrollment Agent template used for the first certificate."

@@ -105,6 +105,7 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
         auto_confirm=args.yes,
         tool_timeout_s=args.timeout,
         allow_destructive=args.allow_destructive,
+        retain_access=getattr(args, "retain_access", False),
         show_flag=getattr(args, "show_flag", False),
         cred_store_dir=getattr(args, "cred_store_dir", None),
         cred_store_file=getattr(args, "cred_store_file", None),
@@ -193,6 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "interactive run (which always gets the press-yes prompt "
                         "instead). Still prints a loud warning per op -- never a "
                         "silent bypass.")
+    p.add_argument("--retain-access", action="store_true",
+                   help="preserve a proved access path for later use when the "
+                        "technique supports retention; cleanup remains the default")
     p.add_argument("--timeout", type=int, default=300)
     p.add_argument("--show-flag", action="store_true",
                    help="reveal recovered secrets on /dev/tty only; refuse without "
@@ -385,8 +389,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 parser.error("autopwn --execute requires " + ", ".join(missing)
                              + " (a scope fence is --scope / --scope-domain / --scope-enumerate)")
         elif (args.bloodhound_zip or args.bloodhound_rescan
-              or args.no_bloodhound_rescan or args.as_cred):
-            parser.error("BloodHound options and --as-cred require autopwn --execute")
+              or args.no_bloodhound_rescan or args.as_cred or args.retain_access):
+            parser.error("BloodHound options, --as-cred, and --retain-access require autopwn --execute")
         if not args.domain or not args.dc_ip:
             parser.error("autopwn requires --domain and --dc-ip")
         if args.forge_key_file or args.forge_key_nt_file or args.ca_pfx_file or args.show_flag:
