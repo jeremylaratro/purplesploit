@@ -117,6 +117,75 @@ def test_addself_emits_proved_shaped_receipt(tmp_path):
     assert "rollback_unverified" not in receipt["errors"]
 
 
+def test_addself_can_retain_proved_membership_for_reuse(tmp_path):
+    cfg = _cfg(retain_access=True)
+    runner = _FakeRunner(
+        dacl_read=RunResult(0, stdout=_PRECONDITION_SELFMEMBER),
+        ldap_reads=[_member_of_present()],
+        add_res=RunResult(0, stdout=_ADD_OK),
+    )
+    edge = get_executor("ADD-MEMBER")
+    ctx = _ctx(cfg, runner, tmp_path)
+    receipt = edge.run(ctx, _finding())
+    assert receipt["complete"] is True
+    assert receipt["mutation"]["applied"] is True
+    assert receipt["mutation"]["retained"] is True
+    assert receipt["mutation"]["dirty"] is False
+    assert receipt["mutation"]["rollback"]["performed"] is False
+    assert not any("remove" in call for call in runner.calls)
+    assert edge.rescan_after_retained(ctx, receipt) is True
+
+
+def test_failed_retained_memberof_still_rolls_back(tmp_path):
+    cfg = _cfg(retain_access=True)
+    runner = _FakeRunner(
+        dacl_read=RunResult(0, stdout=_PRECONDITION_SELFMEMBER),
+        ldap_reads=[_member_of_absent(), _member_of_absent()],
+        add_res=RunResult(0, stdout=_ADD_OK),
+    )
+    edge = get_executor("ADD-MEMBER")
+    ctx = _ctx(cfg, runner, tmp_path)
+    receipt = edge.run(ctx, _finding())
+    assert receipt["complete"] is False
+    assert receipt["terminal_fact"]["ok"] is False
+    assert receipt["mutation"].get("retained") is not True
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert any("remove" in call for call in runner.calls)
+    assert edge.rescan_after_retained(ctx, receipt) is False
+
+
+def test_retained_third_party_membership_does_not_rescan_operator(tmp_path):
+    cfg = _cfg(retain_access=True)
+    runner = _FakeRunner(
+        dacl_read=RunResult(0, stdout=_PRECONDITION_SELFMEMBER),
+        ldap_reads=[_member_of_present(member="sql_svc")],
+        add_res=RunResult(0, stdout="[*] sql_svc successfully added to it_admins\n"),
+    )
+    edge = get_executor("ADD-MEMBER")
+    ctx = _ctx(cfg, runner, tmp_path)
+    receipt = edge.run(ctx, _finding(), overrides={"member": "sql_svc"})
+    assert receipt["complete"] is True
+    assert receipt["mutation"]["retained"] is True
+    assert edge.rescan_after_retained(ctx, receipt) is False
+    assert edge.rescan_after_retained(_ctx(_cfg(retain_access=True,
+                                                 use_kerberos_cache=True),
+                                              runner, tmp_path), receipt) is False
+
+
+def test_retained_other_domain_name_does_not_rescan_operator(tmp_path):
+    cfg = _cfg(retain_access=True)
+    runner = _FakeRunner(
+        dacl_read=RunResult(0, stdout=_PRECONDITION_SELFMEMBER),
+        ldap_reads=[_member_of_present(member="jon.snow")],
+        add_res=RunResult(0, stdout=_ADD_OK),
+    )
+    edge = get_executor("ADD-MEMBER")
+    ctx = _ctx(cfg, runner, tmp_path)
+    receipt = edge.run(ctx, _finding(), overrides={"member": "jon.snow@other.local"})
+    assert receipt["complete"] is True
+    assert edge.rescan_after_retained(ctx, receipt) is False
+
+
 def test_addmember_override_different_member(tmp_path):
     cfg = _cfg()
     runner = _FakeRunner(

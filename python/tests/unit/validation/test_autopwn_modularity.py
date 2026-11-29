@@ -28,6 +28,7 @@ from purplesploit.validation.recommend import resolve_params, ParamValidationErr
 
 from .test_autopwn import (DC, HOST, CRACKED, EXEC_SECRET, ExecRunner, Verdict,
                            _asrep_hook, exec_cfg)
+from .test_t3_add_member import _PRECONDITION_SELFMEMBER
 
 
 def test_every_implemented_technique_has_a_discovery_and_handoff_contract(tmp_path):
@@ -639,3 +640,44 @@ def test_retained_esc13_ticket_rescans_same_principal_and_feeds_share_search(
     assert report["executed_path"][1]["complete"] is True
     assert first_receipt["complete"] is True
     assert first_receipt["mutation"]["retained"] is True
+
+
+def test_retained_self_membership_rescans_same_identity_once_for_next_hop(tmp_path):
+    """A proved group write can unlock a fresh scan without a new secret."""
+    group = "ops-admins.lab.example"
+    scanned = []
+
+    def discover(ctx, hosts):
+        scanned.append((ctx.config.username, ctx.config.use_kerberos_cache))
+        return ([Verdict("ADD-MEMBER", group)] if len(scanned) == 1
+                else [Verdict("ADD-MEMBER", group), Verdict("DCSYNC", DC)])
+
+    def hook(argv):
+        tool = Path(argv[0]).name
+        if tool == "impacket-dacledit":
+            return RunResult(0, stdout=_PRECONDITION_SELFMEMBER.replace(
+                "jon.snow", "operator"))
+        if tool == "bloodyAD":
+            return RunResult(0, stdout=f"[*] operator successfully added to {group}")
+        if tool == "nxc" and "--query" in argv:
+            return RunResult(0, stdout="sAMAccountName: operator\n"
+                             f"memberOf: CN={group},OU=Groups,DC=lab,DC=example")
+        if tool == "impacket-secretsdump":
+            return RunResult(0, stdout="krbtgt:502:aad3b435b51404eeaad3b435b51404ee:"
+                             "0123456789abcdef0123456789abcdef:::")
+        return RunResult(0, stdout="")
+
+    runner = ExecRunner(hook)
+    cfg = exec_cfg(tmp_path, retain_access=True, extra_targets=[group])
+    report = autopwn.execute(
+        cfg, scope=[f"{DC},{group}"], runner=runner, discover=discover,
+        dangerous=True, warn_fn=lambda message: None, max_hops=2,
+        params={"ADD-MEMBER": {"group": group, "member": "operator"}},
+    )
+    assert scanned == [("operator", False), ("operator", False)]
+    assert [step["technique"] for step in report["executed_path"]] == [
+        "ADD-MEMBER", "DCSYNC"]
+    assert report["executed_path"][0]["rollback"] == "retained"
+    assert report["goal_reached"] is True
+    assert sum(e["outcome"] == "retained_identity_rescan" for e in report["events"]) == 1
+    assert not any("remove" in call for call in runner.calls)
