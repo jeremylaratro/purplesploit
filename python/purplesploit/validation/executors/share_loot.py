@@ -162,7 +162,7 @@ class ShareLootExecutor(ValidationExecutor):
     technique_class = "share_loot"
     terminal_kind = "share_inventory"
     mutating = False
-    verified_recipe = False                       # until lab-proven on an owned share
+    verified_recipe = True                        # GOAD srv03: ordinary SMB shares listed read-only
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_LOOTED_CREDS})      # S4: may produce usable looted credentials
     recipe_ref = ("SHARE-LOOT = SMB (impacket listShares+listPath) or NFS (pyNfsClient "
@@ -304,7 +304,12 @@ class ShareLootExecutor(ValidationExecutor):
                     per_share.append({"host": host, "share": None, "outcome": "denied"})
                     rec("list_shares", False, f"{host}: share enum denied")
                     continue
-                shares = all_shares[: cfg.share_max_shares]
+                # Servers commonly enumerate ADMIN$/C$ before ordinary file
+                # shares. A bounded crawl must visit the latter first or a
+                # large administrative tree can consume the entire run budget.
+                shares = sorted(all_shares, key=lambda name: (
+                    str(name).endswith("$"), str(name).casefold()
+                ))[: cfg.share_max_shares]
                 if len(all_shares) > len(shares):          # share cap omitted some (r1-review #4)
                     crawler.shares_omitted += len(all_shares) - len(shares)
                 rec("list_shares", True, f"{host}: {len(all_shares)} shares"
