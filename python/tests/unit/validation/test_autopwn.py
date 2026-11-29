@@ -1194,6 +1194,56 @@ def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):
     assert any(event["outcome"] == "rollback_dirty_halt" for event in report["events"])
 
 
+@pytest.mark.parametrize("new_identity_has_goal", [True, False])
+def test_composed_credential_pivots_before_old_identity_fallback(
+        tmp_path, monkeypatch, new_identity_has_goal):
+    from .test_chain_engine import _FakeEdge
+
+    credential = Credential(states.DC_TGT, "password", "runtime-only-secret",
+                            principal="svc", domain="lab.example",
+                            secret_type="password", source_technique="FRONT")
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=credential)
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA}, complete=False)
+    original = front.run_composable
+
+    def produce_for_frontier(ctx, finding, overrides=None):
+        result = original(ctx, finding, overrides)
+        if ctx.on_capabilities:
+            ctx.on_capabilities(result.capabilities)
+        return result
+
+    front.run_composable = produce_for_frontier
+    real_get = autopwn.get_executor
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor",
+                        lambda name: by_name.get(name) or real_get(name))
+    seen = []
+
+    def discover(ctx, hosts):
+        seen.append(ctx.config.username)
+        if ctx.config.username == "operator":
+            return [Verdict("FRONT", HOST), Verdict("TERMINAL", HOST),
+                    Verdict("SHARE-LOOT", HOST)]
+        if ctx.config.username == "svc" and new_identity_has_goal:
+            return [Verdict("DCSYNC", DC)]
+        return []
+
+    report = run_exec(tmp_path, discover, ExecRunner(_asrep_hook), max_hops=3)
+    if new_identity_has_goal:
+        assert report["status"] == "goal_reached"
+        assert [hop["technique"] for hop in report["executed_path"]] == [
+            "FRONT", "TERMINAL", "DCSYNC"]
+        assert seen == ["operator", "svc"]
+    else:
+        assert report["status"] == "empty_frontier"
+        assert [hop["technique"] for hop in report["executed_path"]] == [
+            "FRONT", "TERMINAL", "SHARE-LOOT"]
+        assert seen == ["operator", "svc", "operator"]
+        assert any(e["outcome"] == "identity_resumed" for e in report["events"])
+    assert "runtime-only-secret" not in json.dumps(report) + audit_text(tmp_path)
+
+
 def test_composed_kill_file_drains_front_before_stopping(tmp_path, monkeypatch):
     from .test_chain_engine import _FakeEdge
     sentinel = tmp_path / "STOP"

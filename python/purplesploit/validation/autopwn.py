@@ -690,12 +690,16 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                         if identity.attempted:
                             verdicts = [v for v in verdicts
                                         if _verdict_key(v) not in identity.attempted]
-                        goal_reached = _run_composed_paths(
+                        composed = _run_composed_paths(
                             ctx, active_cfg, fence, admission, goal, params,
-                            verdicts, store, frontier, visited, event, path, ctx_holder)
-                        if goal_reached:
+                            verdicts, store, frontier, visited, event, path,
+                            ctx_holder, identity)
+                        if composed is True:
+                            goal_reached = True
                             status = "goal_reached"
                             break
+                        if composed == "pivoted":
+                            continue
                         ctx_holder[0] = ctx
                         goal_reached = _run_identity_hops(
                             ctx, active_cfg, fence, admission, goal, params,
@@ -813,13 +817,15 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
 
 
 def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
-                        verdicts, store, frontier, visited, event, path, ctx_holder):
+                        verdicts, store, frontier, visited, event, path, ctx_holder,
+                        identity=None):
     """Execute causal capability paths while keeping their rollback deferred.
 
     Each candidate is independently fenced and budgeted. A failed path may be
     followed by another only after every mutation was verifiably torn down.
     """
     bindings = {}
+    verdict_keys = {}
     for verdict in verdicts:
         if not getattr(verdict, "eligible_for_autoexploit", False):
             continue
@@ -848,10 +854,12 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
         except Exception:
             continue
         bindings[executor] = finding
+        verdict_keys[executor] = _verdict_key(verdict)
     if len(bindings) < 2:
         return False
 
     executed = []
+    attempted = set(identity.attempted if identity is not None else ())
 
     def before_edge(edge, edge_ctx, finding):
         overrides = finding._overrides
@@ -911,11 +919,24 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
         if not report.clean:
             event("rollback_dirty_halt", rollback="dirty", in_scope=True)
             raise _LoopHalt("rollback_halt")
+        attempted.update(verdict_keys[edge] for edge, _ in executed)
+        before = len(frontier)
         _extend_frontier(collected, active_cfg, store, frontier, visited)
         if report.reached:
             edge, finding = executed[-1]
             event("goal_reached", technique=edge.technique, target=finding.host, in_scope=True)
             return True
+        if len(frontier) > before:
+            # A clean composed attempt can recover a credential even when its
+            # terminal edge fails. Follow that identity before trying another
+            # path or standalone hop with the old one.
+            if identity is not None and any(
+                    _verdict_key(v) not in attempted and
+                    getattr(v, "eligible_for_autoexploit", False)
+                    for v in verdicts):
+                frontier.append(replace(identity, resume=True,
+                                        attempted=frozenset(attempted)))
+            return "pivoted"
     return False
 
 
