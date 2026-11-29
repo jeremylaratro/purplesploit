@@ -48,6 +48,11 @@ def test_esc13_requires_policy_and_proves_admin_delta(tmp_path):
         "esc13_policy_preflight", "baseline_non_admin"]
     assert any(c[0] == "nxc" and "--use-kcache" in c for c in runner.calls)
     assert not list(tmp_path.glob("*.pfx")) and not list(tmp_path.glob("*.ccache"))
+    # The PKINIT hash is visible to an opted-in operator, but it is the same
+    # account without the certificate-linked group. It cannot authorize a hop.
+    assert ex.revealed_secrets(ctx._last_artifact)
+    assert result.capabilities == []
+    assert ex.recovers_credentials is False
 
 
 def test_esc13_missing_link_stops_without_request(tmp_path):

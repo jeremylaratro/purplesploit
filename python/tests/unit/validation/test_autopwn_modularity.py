@@ -33,10 +33,10 @@ from .test_autopwn import (DC, HOST, CRACKED, EXEC_SECRET, ExecRunner, Verdict,
 def test_every_implemented_technique_has_a_discovery_and_handoff_contract(tmp_path):
     from purplesploit.validation.probes import PROBE_REGISTRY
 
-    # These four prove posture/action but issue no reusable authentication or
-    # control capability. They can be selected and run; they cannot truthfully
-    # be a causal predecessor until they produce a typed output.
-    standalone = {"ADCS-ESC10", "ADCS-ESC15-CLIENT-AUTH", "COERCION",
+    # These prove posture/action but issue no reusable authentication or
+    # control capability. ESC13's linked-group ticket is destroyed during
+    # cleanup, so its account hash cannot authorize a successor hop.
+    standalone = {"ADCS-ESC10", "ADCS-ESC13", "ADCS-ESC15-CLIENT-AUTH", "COERCION",
                   "OPENSHARES-WRITE", "SIGNING-RELAY"}
     assert IMPLEMENTED <= PROBE_REGISTRY.keys()
     candidates = discovery.candidate_findings(exec_cfg(tmp_path), [DC])
