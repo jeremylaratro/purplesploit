@@ -6,7 +6,7 @@ and a strict claim file. Run `python -m purplesploit.capabilities.ocd --items`
 to inspect every row. The source digest is
 `08873e1f4392ca860f9cca9ce5a69ee432dd8ab0a0e1163f303d68cc23e9d3a2`.
 
-Current item status: **17 explicitly implemented, 5 partial, 685 unmapped**.
+Current item status: **19 explicitly implemented, 5 partial, 683 unmapped**.
 The first claims bind exact map commands to existing code: DNS zone transfer,
 AS-REP roasting, ESC1 certificate request, NetExec Pass the Hash, and DCSync.
 These are audited examples of the claim contract, not a claim that the entire
@@ -51,3 +51,12 @@ item's unconstrained `secretsdump` invocation differs from the executor's
 `-subject` argument; Diamond Ticket accepts one signing-key form per run
 rather than the map's combined flags. See
 `docs/reviews/OCD-EXISTING-RECIPE-CLAIMS-29NOV2026.md`.
+
+The CA signing-key backup is now an independent, operator-dispatchable
+`CA-KEY-BACKUP` executor. The exact `adcs/4/3` and `persistence/6/0` backup
+command rows are implemented. It preflights Certipy's fixed remote artifacts,
+verifies the key-bearing PFX, and independently checks remote cleanup. A live
+operator CLI chain handed its private PFX capability to `GOLDEN-CERT`, which
+authenticated through a forged certificate. See
+`docs/reviews/CA-KEY-BACKUP-LIVE-29NOV2026.md`. The remaining ESC14 and other
+ADCS rows are still unmapped.

@@ -1352,13 +1352,28 @@ class GoldenTicketProbe(_ForgeTicketProbe):
     technique = "GOLDEN-TICKET"
 
 
+class CAKeyBackupProbe(PreconditionProbe):
+    technique = "CA-KEY-BACKUP"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        cfg = ctx.config
+        has_auth = bool(cfg.username and (cfg.password or cfg.nt_hash))
+        has_host = bool(finding.host or (finding.entity or {}).get("ca_host"))
+        return ProbeResult(
+            viable=has_auth and has_host,
+            unknown=False,
+            reason="CA backup needs an authenticated identity and explicit CA host",
+            evidence={"has_auth": has_auth, "has_ca_host": has_host},
+        )
+
+
 class GoldenCertProbe(PreconditionProbe):
     technique = "GOLDEN-CERT"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         from pathlib import Path
-        available = bool(getattr(ctx.config, "ca_pfx_path", None)
-                         and Path(ctx.config.ca_pfx_path).is_file())
+        path = (ctx.input_caps or {}).get("pfx") or getattr(ctx.config, "ca_pfx_path", None)
+        available = bool(path and Path(path).is_file())
         return ProbeResult(viable=available, unknown=available,
                            reason=("operator CA key available" if available
                                    else "operator CA key unavailable"),
@@ -1624,7 +1639,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     WriteDaclProbe, WriteOwnerProbe, AddMemberProbe, TargetedKerberoastProbe,
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     # T4 (26NOV2026) -- Kerberos ticket forging (key-availability probes).
-    GoldenTicketProbe, GoldenCertProbe, SilverTicketProbe, DiamondTicketProbe, SapphireTicketProbe,
+    GoldenTicketProbe, CAKeyBackupProbe, GoldenCertProbe, SilverTicketProbe, DiamondTicketProbe, SapphireTicketProbe,
     # SHARELOOT S1 (27NOV2026) -- read-only SMB share discovery + crawl.
     ShareLootProbe,
     # T6 (27NOV2026) -- delegation extras (config-only applicability checks).

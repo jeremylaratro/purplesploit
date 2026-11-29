@@ -25,6 +25,6 @@ step. The claimed item IDs identify exact source rows in the pinned taxonomy.
 
 The table is a source-to-code audit, not a live proof of all 15 routes in every
 lab. The registry's verified-recipe bit reports the executor's proof status;
-the item scope reports how closely its command row is represented. Items such
-as `adcs/4/3` (CA key backup) stay unmapped: ADCS-ESC5 is a PKI-object ACL
-primitive and does not run that backup command.
+the item scope reports how closely its command row is represented. ADCS-ESC5
+remains a PKI-object ACL primitive. The separate CA-KEY-BACKUP executor now
+covers `adcs/4/3` and `persistence/6/0` after an owned-lab CLI proof.
