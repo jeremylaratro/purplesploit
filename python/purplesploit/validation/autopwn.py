@@ -458,7 +458,7 @@ class ExecuteRunner:
         self.event = event
         self.ctx_holder = ctx_holder
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None):
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
         ctx = self.ctx_holder[0]
         tearing_down = ctx is not None and getattr(ctx, "_pending_teardown", None) is not None
         if not tearing_down:
@@ -468,7 +468,10 @@ class ExecuteRunner:
             if not self.fence.contains(host):
                 self.event("skipped_out_of_scope", target=host_name(host), in_scope=False)
                 return RunResult(returncode=None, error="out_of_scope")
-        return self.underlying.run(argv, env=env, timeout=timeout, cwd=cwd)
+        kwargs = {"env": env, "timeout": timeout, "cwd": cwd}
+        if input_data is not None:
+            kwargs["input_data"] = input_data
+        return self.underlying.run(argv, **kwargs)
 
 
 @dataclass
