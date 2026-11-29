@@ -50,9 +50,11 @@ Stdlib only; no LLM.
 from __future__ import annotations
 
 import re
+import tempfile
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from . import netresolve
@@ -1453,8 +1455,11 @@ class SAMDumpProbe(PreconditionProbe):
         if argv is None:
             return ProbeResult(viable=False, reason="target and authentication required",
                                evidence={"has_target_and_auth": False})
-        res = ctx.runner.run(argv, env=dict(ctx.env) if ctx.env else None,
-                             timeout=ctx.config.tool_timeout_s)
+        output_dir = Path(ctx.output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".nxc-sam-probe-", dir=output_dir) as nxc_path:
+            res = ctx.runner.run(argv, env={**(ctx.env or {}), "NXC_PATH": nxc_path},
+                                 timeout=ctx.config.tool_timeout_s)
         if res.returncode != 0 or res.error or res.timed_out:
             return ProbeResult(viable=True, unknown=True,
                                reason="SMB admin check inconclusive",

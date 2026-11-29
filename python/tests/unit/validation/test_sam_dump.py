@@ -35,7 +35,7 @@ class Runner:
 
     def run(self, argv, **kwargs):
         self.calls.append(list(argv))
-        if "--sam" in argv or ("--local-auth" in argv and "-H" in argv):
+        if kwargs.get("env") and "NXC_PATH" in kwargs["env"]:
             nxc_path = kwargs["env"]["NXC_PATH"]
             assert Path(nxc_path).is_dir()
             Path(nxc_path, "secret.sam").write_text("transient secret")
@@ -105,6 +105,8 @@ def test_probe_checks_admin_without_sam_read(tmp_path):
     ctx = context(tmp_path)
     probe = PROBE_REGISTRY["SAM-DUMP"]().check(ctx, finding())
     assert probe.viable and not probe.unknown
+    assert len(ctx.runner.nxc_paths) == 1
+    assert not Path(ctx.runner.nxc_paths[0]).exists()
     assert all("--sam" not in argv for argv in ctx.runner.calls)
     denied = PROBE_REGISTRY["SAM-DUMP"]().check(
         context(tmp_path, Runner(login="SMB [+] LAB\\operator")), finding())
