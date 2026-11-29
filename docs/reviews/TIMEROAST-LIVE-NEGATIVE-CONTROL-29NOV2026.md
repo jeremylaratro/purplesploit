@@ -19,6 +19,10 @@ CLI negative control was repeated with `roast: true`, `crack: false`, and no
 secret markers in its public JSON. The new hash and pot files remained mode
 600 inside an owner-only directory.
 
+An offline Hashcat 31300 run against the lab's `rockyou.txt` wordlist exited
+without a candidate (`--show` returned zero lines). This is a bounded negative
+for that wordlist only; it does not prove the computer password uncrackable.
+
 Private evidence is under
 `/srv/share/dev/vulnerability_research/vuln-research/plan003-goad-workup-24NOV2026/validation/timeroast-slice-20261129/`.
 No hash, candidate password, or pot content is committed. The recipe is
