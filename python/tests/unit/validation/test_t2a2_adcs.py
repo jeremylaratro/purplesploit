@@ -577,10 +577,21 @@ def test_esc7_no_vulnerable_templates_probe_is_ca_wide(tmp_path):
     assert result.viable is True and result.unknown is True
 
 
-def test_esc7_probe_manageca_flag(tmp_path):
+def test_esc7_probe_does_not_treat_administrator_rights_as_operator_rights(tmp_path):
     ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC7", _ESC7Runner())
     ctx.runner = _FindRunner(
         "Certificate Authorities\nPermissions\n  ManageCA Principals: operator\nESC7-Template")
+    result = get_probe("ADCS-ESC7").check(ctx, finding)
+    assert result.viable and result.unknown
+
+
+def test_esc7_probe_accepts_certipy_5_multiline_vulnerability_marker(tmp_path):
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC7", _ESC7Runner())
+    ctx.runner = _FindRunner(
+        "Certificate Authorities\n  [!] Vulnerabilities\n"
+        "    ESC7 : Current user has ManageCertificates\n"
+        "Certificate Templates\nESC7-Template"
+    )
     result = get_probe("ADCS-ESC7").check(ctx, finding)
     assert result.viable and not result.unknown
 

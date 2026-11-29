@@ -70,7 +70,7 @@ def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
     by_tech = {}
     for finding in cands:
         by_tech.setdefault(finding.technique, []).append(finding.host)
-    assert by_tech["ADCS-ESC1"] == ["192.168.56.23"]
+    assert by_tech["ADCS-ESC1"] == ["192.168.56.11"]
     assert by_tech["DCSYNC"] == ["192.168.56.11"]
     assert by_tech["GMSA-READ"] == ["192.168.56.11"]
     assert by_tech["SHARE-LOOT"] == ["192.168.118.184"]

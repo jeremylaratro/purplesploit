@@ -16,7 +16,7 @@ def key_material_obligation(out_dir: Path, **targets) -> dict:
 def _key_files(out_dir: Path) -> dict[str, tuple[int, int, int, int]]:
     files = {}
     for path in out_dir.iterdir():
-        if path.suffix.lower() in {".pfx", ".ccache"} and path.is_file():
+        if path.suffix.lower() in {".pfx", ".ccache", ".key"} and path.is_file():
             stat = path.stat()
             files[str(path)] = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     return files

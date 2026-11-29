@@ -630,11 +630,11 @@ class _ADCSRequestProbe(PreconditionProbe):
                 r"(?:EDITF_ATTRIBUTESUBJECTALTNAME2|User Specified SAN)\s*[:=]\s*"
                 r"(?:Enabled|True)\b", text, re.I))
         elif self.esc == "ESC7":
-            # ESC7 is a CA-ACL issue (ManageCA/ManageCertificates), not a
-            # per-template setting -- a CA permissions listing naming either
-            # right is itself the CA-wide marker, like ESC6's EDITF flag.
-            marker = marker or bool(re.search(
-                r"\b(Manage[- ]?CA|Manage[- ]?Certificates)\b", text, re.I))
+            # Every CA normally lists ManageCa/ManageCertificates rights for
+            # administrators. Their mere presence says nothing about this
+            # operator. Only Certipy's explicit ESC7 vulnerability marker is
+            # positive; otherwise keep the result unknown for manual review.
+            marker = marker or bool(re.search(r"(?m)^\s*ESC7\s*:", text))
         template_here = not template or bool(re.search(re.escape(template), text, re.I))
         if marker and template_here:
             return ProbeResult(True, f"certipy find reports {self.esc} request surface -> viable",
@@ -696,6 +696,12 @@ class ADCSESC7Probe(_ADCSRequestProbe):
     """CA-wide (ManageCA/ManageCertificates ACL), like ESC6 -- a missing
     vulnerable template does NOT disprove a CA ACL issue."""
     technique = "ADCS-ESC7"
+    esc = "ESC7"
+
+
+class ADCSESC7PendingProbe(_ADCSRequestProbe):
+    """ManageCertificates approval route; requires an explicit ESC7 marker."""
+    technique = "ADCS-ESC7-PENDING"
     esc = "ESC7"
 
 
@@ -1647,7 +1653,8 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     RbcdProbe, OpenSharesProbe, ShadowCredsProbe, ADCSESC1Probe,
     ADCSESC2Probe, ADCSESC3Probe, ADCSESC6Probe,
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
-    ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC9Probe, ADCSESC10Probe, ADCSESC13Probe,
+    ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC7PendingProbe,
+    ADCSESC9Probe, ADCSESC10Probe, ADCSESC13Probe,
     ADCSESC15Probe,
     ADCSESC15ClientAuthProbe,
     ADCSESC16Probe,
@@ -1763,7 +1770,8 @@ __all__ = [
     "DPAPIBackupKeyProbe",
     "NTDSDumpProbe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
-    "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC9Probe", "ADCSESC10Probe",
+    "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC7PendingProbe",
+    "ADCSESC9Probe", "ADCSESC10Probe",
     "ADCSESC13Probe",
     "ADCSESC15Probe",
     "ADCSESC15ClientAuthProbe",
