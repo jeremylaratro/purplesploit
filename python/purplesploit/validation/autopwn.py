@@ -479,6 +479,8 @@ class _Identity:
     principal: str
     domain: str
     machine: bool = False
+    resume: bool = False
+    attempted: frozenset = frozenset()
 
     @property
     def key(self):
@@ -632,7 +634,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             while frontier:
                 admission.check()                      # kill/budget BETWEEN hops
                 identity = _pop_frontier(frontier)
-                if identity.key in visited:
+                if identity.key in visited and not identity.resume:
                     continue
                 visited.add(identity.key)
                 current["principal"] = identity.principal
@@ -652,7 +654,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 if not fence.contains(h):
                                     event("skipped_out_of_scope", target=host_name(h), in_scope=False)
                             continue
-                        event("identity_entered", in_scope=True)
+                        event("identity_resumed" if identity.resume else
+                              "identity_entered", in_scope=True)
                         if bloodhound_rescan and goal == states.S_DA:
                             try:
                                 admission.check()
@@ -684,6 +687,9 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             if ranked != verdicts:
                                 event("path_candidates_ranked")
                             verdicts = ranked
+                        if identity.attempted:
+                            verdicts = [v for v in verdicts
+                                        if _verdict_key(v) not in identity.attempted]
                         goal_reached = _run_composed_paths(
                             ctx, active_cfg, fence, admission, goal, params,
                             verdicts, store, frontier, visited, event, path, ctx_holder)
@@ -693,7 +699,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                         ctx_holder[0] = ctx
                         goal_reached = _run_identity_hops(
                             ctx, active_cfg, fence, admission, goal, params,
-                            verdicts, store, frontier, visited, event, path)
+                            verdicts, store, frontier, visited, event, path, identity)
                         if goal_reached:
                             status = "goal_reached"
                             break
@@ -736,11 +742,23 @@ class _LoopHalt(BaseException):
 
 
 def _pop_frontier(frontier):
-    """DA-adjacent first (machine accounts), else FIFO -- cycle-safe via visited."""
+    """New identities first; machine accounts retain priority among them."""
     for i, identity in enumerate(frontier):
-        if identity.machine:
+        if not identity.resume and identity.machine:
+            return frontier.pop(i)
+    for i, identity in enumerate(frontier):
+        if not identity.resume:
             return frontier.pop(i)
     return frontier.pop(0)
+
+
+def _verdict_key(verdict):
+    """Runtime-only identity of a candidate, including its graph-bound object."""
+    return (getattr(verdict, "technique", None), getattr(verdict, "host", None),
+            json.dumps(getattr(verdict, "candidate_params", None) or {},
+                       sort_keys=True, default=str),
+            json.dumps(getattr(verdict, "entity", None) or {},
+                       sort_keys=True, default=str))
 
 
 def _enumerate_into_fence(ctx, admission, fence, enum_domains):
@@ -902,14 +920,18 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
 
 
 def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
-                       verdicts, store, frontier, visited, event, path):
-    """Execute every eligible, goal-directed, fully-fenced hop for one identity.
+                       verdicts, store, frontier, visited, event, path, identity=None):
+    """Try eligible hops until a new identity or the terminal goal is gained.
 
     Returns True iff the goal was reached. Raises :class:`_LoopHalt` to stop the
     whole run on a dirty rollback, a kill/budget stop, or an interrupt mid-hop."""
     principal = active_cfg.username or ""
-    for verdict in verdicts or []:
+    attempted = set(identity.attempted if identity is not None else ())
+    for index, verdict in enumerate(verdicts or []):
         admission.check()                              # kill/budget BEFORE each hop
+        key = _verdict_key(verdict)
+        if key in attempted:
+            continue
         if not getattr(verdict, "eligible_for_autoexploit", False):
             continue
         technique = getattr(verdict, "technique", None)
@@ -938,6 +960,7 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
                       target=host_name(dest), in_scope=False)
             continue
         admission.expand()                             # budget: count the hop
+        attempted.add(key)
         event("executed_hop", technique=technique, target=host, in_scope=True)
         collected = []
         ctx.on_capabilities = lambda caps: collected.extend(c for c in caps if c is not None)
@@ -968,8 +991,19 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         if applied and not verified:
             event("rollback_dirty_halt", technique=technique, target=host, rollback="dirty")
             raise _LoopHalt("rollback_halt")
+        before = len(frontier)
         _extend_frontier(collected, active_cfg, store, frontier, visited)
         if reaches_goal and complete:
             event("goal_reached", technique=technique, target=host, in_scope=True)
             return True
+        if len(frontier) > before:
+            # Follow the newly gained identity before spending the next hop on
+            # this one. Keep untried candidates as fallback if that path dies.
+            if identity is not None and any(
+                    _verdict_key(v) not in attempted and
+                    getattr(v, "eligible_for_autoexploit", False)
+                    for v in verdicts[index + 1:]):
+                frontier.append(replace(identity, resume=True,
+                                        attempted=frozenset(attempted)))
+            return False
     return False
