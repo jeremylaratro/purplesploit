@@ -284,7 +284,11 @@ def build_parser() -> argparse.ArgumentParser:
                               "in --execute mode; runtime probes still decide viability")
     autopwn.add_argument("--bloodhound-rescan", action="store_true",
                          help="collect DC-only BloodHound ACL/group data as each authenticated "
-                              "identity in --execute mode; temporary archives are removed")
+                              "identity in --execute mode; this is the default without "
+                              "--bloodhound-zip (temporary archives are removed)")
+    autopwn.add_argument("--no-bloodhound-rescan", action="store_true",
+                         help="skip automatic per-identity BloodHound collection in "
+                              "--execute mode (use when the collector is unavailable)")
     autopwn.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                          help="public per-technique selectors; never executed")
     autopwn.add_argument("--prefer-technique", action="append", default=[],
@@ -366,6 +370,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.command == "creds":
         return _creds(args)
     if args.command == "autopwn":
+        if args.bloodhound_rescan and args.no_bloodhound_rescan:
+            parser.error("--bloodhound-rescan and --no-bloodhound-rescan conflict")
         # Phase 4b execution gate: enforce ALL of --execute --yes
         # --allow-destructive and a scope fence BEFORE build_config (which reads
         # files) or any identity re-scope. --dangerous bypasses ONLY the later
@@ -378,7 +384,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             if missing:
                 parser.error("autopwn --execute requires " + ", ".join(missing)
                              + " (a scope fence is --scope / --scope-domain / --scope-enumerate)")
-        elif args.bloodhound_zip or args.bloodhound_rescan or args.as_cred:
+        elif (args.bloodhound_zip or args.bloodhound_rescan
+              or args.no_bloodhound_rescan or args.as_cred):
             parser.error("BloodHound options and --as-cred require autopwn --execute")
         if not args.domain or not args.dc_ip:
             parser.error("autopwn requires --domain and --dc-ip")
@@ -393,12 +400,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 scoped.setdefault(tech.upper(), {})[param] = value
             if args.execute:
                 from .autopwn import execute
+                rescan = args.bloodhound_rescan or (
+                    not args.no_bloodhound_rescan and not args.bloodhound_zip)
                 report = execute(build_config(args), scope=args.scope,
                                  scope_domain=args.scope_domain, scope_enumerate=args.scope_enumerate,
                                  goal=args.goal, max_hops=args.max_hops, max_time=args.max_time,
                                  kill_file=args.kill_file, params=scoped, dangerous=args.dangerous,
                                  bloodhound_source=args.bloodhound_zip,
-                                 bloodhound_rescan=args.bloodhound_rescan,
+                                 bloodhound_rescan=rescan,
                                  prefer_techniques=args.prefer_technique,
                                  start_selector=args.as_cred)
                 status = 2 if report["status"] in (

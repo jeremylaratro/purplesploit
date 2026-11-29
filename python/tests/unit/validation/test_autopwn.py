@@ -155,10 +155,37 @@ def test_execute_all_gate_flags_present_dispatches(monkeypatch, tmp_path, capsys
                        "--allow-destructive", "--dangerous", "--scope", DC])
     assert status == 0
     assert recorded["dangerous"] is True and recorded["scope"] == [DC]
+    assert recorded["bloodhound_rescan"] is True
     assert recorded["cfg"].allow_destructive is True
     out = capsys.readouterr().out
     assert json.loads(out)["header"]["mode"] == "execute"
     assert SECRET not in out
+
+
+def test_cli_rescan_opt_out_and_archive_selection(monkeypatch, tmp_path, capsys):
+    recorded = []
+    def fake_execute(cfg, **kwargs):
+        recorded.append(kwargs["bloodhound_rescan"])
+        return {"status": "empty_frontier"}
+    monkeypatch.setattr(autopwn, "execute", fake_execute)
+    base = ["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+            "--output", str(tmp_path), "--execute", "--yes",
+            "--allow-destructive", "--dangerous", "--scope", DC]
+    assert cli.main(base + ["--no-bloodhound-rescan"]) == 0
+    assert cli.main(base + ["--bloodhound-zip", "graph.zip"]) == 0
+    assert cli.main(base + ["--bloodhound-zip", "graph.zip",
+                            "--bloodhound-rescan"]) == 0
+    assert recorded == [False, False, True]
+    assert "private" not in capsys.readouterr().out
+
+
+def test_cli_rejects_conflicting_rescan_flags(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "build_config", forbid)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+                  "--bloodhound-rescan", "--no-bloodhound-rescan"])
+    assert exc.value.code == 2
+    assert "conflict" in capsys.readouterr().err
 
 
 def test_cli_passes_stored_start_selector_only_in_execute(monkeypatch, tmp_path, capsys):
