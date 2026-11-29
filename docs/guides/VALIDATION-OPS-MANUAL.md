@@ -663,10 +663,15 @@ secret-safe by construction** — recovered values never enter the receipt.
   directive. Export **paths** are the NFS access-control catalog (the analogue of SMB
   share names) and surface in the receipt under the safe-name policy; file/dir paths
   beneath an export stay opaque.
+  Install the optional Python client with `pip install '.[nfs]'` from `python/`.
+  Its RPC transport binds a reserved source port (500–1023); run with permission
+  to bind that range. Without that permission the reader fails immediately with
+  `nfs_reserved_rpc_port_unavailable` instead of retrying indefinitely.
 
 **Access mode (`config.share_access_mode`):**
 
-- **`crawl` (default):** programmatic client reads, no OS mount, no privilege, portable.
+- **`crawl` (default):** programmatic client reads without an OS mount. SMB needs no
+  mount privilege; the NFS client needs permission to bind a reserved RPC source port.
 - **`mount` (S1b):** the kernel SMB/NFS client mounts each discovered share **read-only**
   (`ro,nosuid,nodev,noexec`) and the mounted, attacker-controlled tree is crawled with a
   **descriptor-anchored containment walk** (`mount_reader._ContainedDir`): `mnt_id`-pinned
