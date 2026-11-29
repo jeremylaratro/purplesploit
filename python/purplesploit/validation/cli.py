@@ -260,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
                               "identity in --execute mode; temporary archives are removed")
     autopwn.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                          help="public per-technique selectors; never executed")
+    autopwn.add_argument("--prefer-technique", action="append", default=[],
+                         metavar="TECHNIQUE",
+                         help="try this discovered technique first under each identity; "
+                              "repeat for priority order (does not bypass probes or scope)")
     chain = commands.add_parser("chain", parents=[shared], help="compose a capability path")
     chain.add_argument("--goal", default=states.S_DA)
     chain.add_argument("--allow-crack", action="store_true")
@@ -367,7 +371,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                                  goal=args.goal, max_hops=args.max_hops, max_time=args.max_time,
                                  kill_file=args.kill_file, params=scoped, dangerous=args.dangerous,
                                  bloodhound_source=args.bloodhound_zip,
-                                 bloodhound_rescan=args.bloodhound_rescan)
+                                 bloodhound_rescan=args.bloodhound_rescan,
+                                 prefer_techniques=args.prefer_technique)
                 status = 2 if report["status"] in (
                     "acceptance_declined", "execution_failed") else 0
             else:

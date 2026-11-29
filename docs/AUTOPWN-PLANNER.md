@@ -49,6 +49,26 @@ each gained identity. Annotated capability edges can also form a causal path
 through the modular chain engine. Every dispatched destination is fenced; a
 mutating hop with unverified rollback halts the run.
 
+An operator can repeat `--prefer-technique TECHNIQUE` to try viable findings in
+that order under each newly gained identity. Preference only reorders findings;
+it does not bypass probes, the scope fence, rollback checks, or hop/time limits.
+For example, `--prefer-technique GENERIC-ALL` tries a discovered GenericAll
+pivot before other eligible credential producers. The engine rescans under the
+resulting identity and continues toward the goal.
+
+For a fenced operator run after reviewing the scope and selectors:
+
+```sh
+purplesploit-validate autopwn --domain lab.example --dc-ip dc.lab.example \
+  --user operator --scope dc.lab.example,member.lab.example \
+  --share-protocol smb --prefer-technique GENERIC-ALL \
+  --max-hops 4 --yes --allow-destructive --execute
+```
+
+The command requests typed risk acceptance at the terminal. Omit
+`--prefer-technique` to use the default discovery/ranking order, or select
+`--share-protocol nfs` for NFS export discovery.
+
 For `SHARE-LOOT`, anonymous NFS export discovery is eligible without an
 initial SMB credential. A named credential found in a fetched NFS file can
 enter the same private credential frontier as any other producer. A share

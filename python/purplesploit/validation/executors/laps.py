@@ -58,8 +58,8 @@ class LAPSExecutor(ValidationExecutor):
     terminal_kind = "authn_success"
     mutating = False
     verified_recipe = False      # read proved; login inconclusive on GOAD (#66146)
-    recipe_ref = ("#66146 LAPS = impacket-GetLAPSPassword -> login (READ proved braavos; "
-                  "login inconclusive: AD attr not synced to local SAM in GOAD)")
+    recipe_ref = ("LAPS = impacket-GetLAPSPassword -> local login "
+                  "(read proven; local login has not been confirmed)")
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:
@@ -165,7 +165,7 @@ class LAPSExecutor(ValidationExecutor):
         login_ok = bool(_RE_NXC_PWNED.search(lout) or _RE_NXC_AUTH_OK.search(lout))
         record("local_login", login_argv, res, login_ok,
                note="pwn3d" if _RE_NXC_PWNED.search(lout) else "auth" if login_ok else
-               "login failed (GOAD LAPS-SAM sync quirk?)")
+               "local login failed with recovered LAPS password")
         if not login_ok:
             errors.append("local_login_failed")
 
