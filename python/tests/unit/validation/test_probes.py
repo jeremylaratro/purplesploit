@@ -388,6 +388,7 @@ def test_registry_covers_all_implemented_techniques():
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure
         "ADCS-ESC4", "ADCS-ESC5", "ADCS-ESC7", "ADCS-ESC7-PENDING",
+        "ADCS-ESC7-OFFICER",
         "ADCS-ESC9", "ADCS-ESC10",
         "ADCS-ESC13", "ADCS-ESC15", "ADCS-ESC15-CLIENT-AUTH",
         "ADCS-ESC16"}  # T2: ADCS additions
