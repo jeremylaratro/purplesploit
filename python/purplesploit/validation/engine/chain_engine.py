@@ -238,10 +238,8 @@ class ChainEngine:
 
         SEQUENTIAL fallback, NOT a race (H4): one path runs at a time and every
         mutation it made is torn down + verified BEFORE the next path is tried.
-        Cleanliness is AGGREGATED across ALL attempted paths (review H2): a
-        leftover mutation from an earlier fallback path is folded into the
-        returned report's ``clean`` and teardown log, so a later clean path can
-        never hide an earlier unverified rollback."""
+        A failed teardown halts the search before any alternative path is tried.
+        Cleanliness and teardown are aggregated across all clean attempts."""
         paths = self.search(base_ctx, finding_for)
         if not paths:
             return ChainReport(goal=self.goal, reached=False, escalation=False, clean=True,
@@ -254,6 +252,10 @@ class ChainEngine:
             report = self._run_one(base_ctx, finding_for, path, tag=f"p{idx}")
             merged_clean = report.clean and prior_clean
             merged_teardown = prior_teardown + report.teardown
+            if not merged_clean:
+                halted = self._finalize(report, False, merged_teardown)
+                halted.note = "rollback_halt"
+                return halted
             if report.reached:
                 return self._finalize(report, merged_clean, merged_teardown)
             prior_teardown, prior_clean = merged_teardown, merged_clean
