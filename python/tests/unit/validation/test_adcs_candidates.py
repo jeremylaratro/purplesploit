@@ -23,6 +23,34 @@ Certificate Templates
 """
 
 
+FIND_OFFICER = """[*] Found 2 certificate authorities
+Certificate Authorities
+  0
+    CA Name : LAB-CA
+    DNS Name : ca.lab.example
+    Permissions
+      Access Rights
+        ManageCa : LAB\\Administrators
+                   LAB\\lowpriv
+        ManageCertificates : LAB\\Administrators
+        Enroll : LAB\\Authenticated Users
+  1
+    CA Name : OTHER-CA
+    DNS Name : other.lab.example
+    Permissions
+      Access Rights
+        ManageCa : LAB\\Administrators
+        ManageCertificates : LAB\\Administrators
+Certificate Templates
+  0
+    Template Name : SubCA
+    Certificate Authorities : LAB-CA
+  1
+    Template Name : Unpublished
+    Certificate Authorities : OTHER-CA
+"""
+
+
 def _graph():
     graph = AttackGraph()
     user = graph.add_node(NodeType.USER, "DA@LAB.EXAMPLE")
@@ -36,6 +64,51 @@ def test_parse_requires_explicit_esc1_finding_and_issuing_ca_dns():
     assert adcs_candidates.parse_esc1(FIND.replace("DNS Name", "Missing DNS")) == []
     assert adcs_candidates.parse_esc1(FIND.replace(
         "ESC1 : Enrollee supplies subject", "Other : Enrollee supplies subject")) == []
+
+
+def test_parse_officer_requires_exact_ca_role_and_published_template():
+    parse = adcs_candidates.parse_esc7_officer
+    assert parse(FIND_OFFICER, "lowpriv") == [("LAB-CA", "ca.lab.example", "SubCA")]
+    assert parse(FIND_OFFICER, "other") == []
+    assert parse(FIND_OFFICER, "lowpriv", "Unpublished") == []
+    assert parse(FIND_OFFICER.replace("DNS Name : ca.lab.example", "DNS Name : "),
+                 "lowpriv") == []
+    assert parse(FIND_OFFICER.replace(
+        "ManageCertificates : LAB\\Administrators",
+        "ManageCertificates : LAB\\Administrators\n                   LAB\\lowpriv", 1),
+        "lowpriv") == []
+    assert parse(FIND_OFFICER.replace(
+        "    CA Name : OTHER-CA", "    CA Name : LAB-CA"), "lowpriv") == []
+
+
+def test_officer_projection_binds_da_and_fence_without_operator_selectors(tmp_path, monkeypatch):
+    cfg = ValidationConfig(domain="lab.example", dc_ip="dc.lab.example",
+                           username="lowpriv", password="test-only",
+                           output_dir=tmp_path, allow_destructive=True)
+    ctx = ExecutorContext(cfg, runner=object(), authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    monkeypatch.setattr(adcs_candidates.probes, "_certipy_find",
+                        lambda ctx, vulnerable=False: RunResult(0, stdout=FIND_OFFICER))
+    admission = autopwn.Admission(max_hops=3, max_time=60)
+    fence = autopwn.ScopeFence.parse(hosts=["dc.lab.example", "ca.lab.example"])
+    verdicts = adcs_candidates.project_esc7_officer_verdicts(
+        ctx, _graph(), cfg, fence, {}, admission)
+    assert len(verdicts) == 1
+    verdict = verdicts[0]
+    assert verdict.eligible_for_autoexploit
+    assert verdict.technique == "ADCS-ESC7-OFFICER"
+    assert verdict.candidate_params == {
+        "ca": "LAB-CA", "ca_host": "ca.lab.example", "template": "SubCA",
+        "impersonate": "da", "target_host": "dc.lab.example", "ldap_scheme": "ldap"}
+    assert adcs_candidates.project_esc7_officer_verdicts(
+        ctx, _graph(), cfg, autopwn.ScopeFence.parse(hosts=["dc.lab.example"]),
+        {}, admission) == []
+    assert adcs_candidates.project_esc7_officer_verdicts(
+        ctx, _graph(), cfg, fence,
+        {"ADCS-ESC7-OFFICER": {"template": "Unpublished"}}, admission) == []
+    assert adcs_candidates.project_esc7_officer_verdicts(
+        ctx, _graph(), cfg, fence,
+        {"ADCS-ESC7-OFFICER": {"ca": "WRONG-CA"}}, admission) == []
 
 
 def test_projection_binds_fenced_ca_and_graph_da(tmp_path, monkeypatch):

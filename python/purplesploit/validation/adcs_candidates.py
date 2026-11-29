@@ -1,4 +1,4 @@
-"""Bind observed ESC1 templates and CAs to BloodHound DA users for autopwn."""
+"""Bind observed ADCS CA/template facts to BloodHound DA users for autopwn."""
 from __future__ import annotations
 
 import re
@@ -6,6 +6,7 @@ import re
 from . import discovery, probes
 from .bloodhound_rank import BloodHoundRanker
 from .executors import get_executor
+from .executors.adcs_esc7_officer import _ca_role_members, _has_direct_member
 from .findings import NormalizedFinding
 
 
@@ -90,6 +91,71 @@ def parse_esc1(text):
     return list(dict.fromkeys(templates))
 
 
+def parse_esc7_officer(text, account, template_name=None):
+    """Return uniquely identified CAs where this account can self-add officer.
+
+    The selected template must be explicitly published by that CA. `SubCA` is
+    the ordinary pending-request choice when the operator supplies no template;
+    it is accepted only when it appears in the observed CA's published list.
+    """
+    authorities = []
+    templates = []
+    section = ""
+    ca = None
+    template = None
+    issuers = []
+
+    def finish_template():
+        if template:
+            templates.append((template, tuple(issuers)))
+
+    for line in (text or "").splitlines():
+        heading = line.strip()
+        if heading == "Certificate Authorities":
+            section, template, issuers = "ca", None, []
+            continue
+        if heading == "Certificate Templates":
+            finish_template()
+            section, template, issuers = "template", None, []
+            continue
+        match = _FIELD.match(line)
+        if not match:
+            continue
+        name, value = match[1].strip().casefold(), match[2].strip()
+        if section == "ca":
+            if name == "ca name":
+                ca = {"name": value, "host": None}
+                authorities.append(ca)
+            elif name == "dns name" and ca is not None and value:
+                ca["host"] = value.rstrip('.').lower()
+        elif section == "template":
+            if name == "template name":
+                finish_template()
+                template, issuers = value, []
+            elif name == "certificate authorities":
+                issuers = [item.strip() for item in value.split(',') if item.strip()]
+    finish_template()
+
+    selected = template_name or "SubCA"
+    out = []
+    for authority in authorities:
+        name, host = authority["name"], authority["host"]
+        if not name or not host or sum(
+                item["name"].casefold() == name.casefold() for item in authorities) != 1:
+            continue
+        managers = _ca_role_members(text, name, "ManageCa")
+        officers = _ca_role_members(text, name, "ManageCertificates")
+        if (managers is None or officers is None
+                or not _has_direct_member(managers, account)
+                or _has_direct_member(officers, account)):
+            continue
+        matching = [t for t, issuers in templates if t.casefold() == selected.casefold()
+                    and name.casefold() in {issuer.casefold() for issuer in issuers}]
+        if len(matching) == 1:
+            out.append((name, host, matching[0]))
+    return out
+
+
 def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
     """Produce only fully observed, in-fence ESC1 candidates for current user."""
     if not cfg.username or graph is None:
@@ -150,6 +216,68 @@ def project_esc1_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
             verdict = discovery._make_verdict(
                 ctx, finding, True, False, "observed_esc1_template_and_ca",
                 {"esc1_confirmed": True}, True, {**operator, **bound})
+            verdict.candidate_params = bound
+            verdict.entity = entity
+            if verdict.eligible_for_autoexploit:
+                out.append(verdict)
+    return out
+
+
+def project_esc7_officer_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
+    """Project a direct ManageCA -> officer -> DA identity route from CA facts."""
+    if not cfg.username or graph is None:
+        return []
+    operator = params.get("ADCS-ESC7-OFFICER") or {}
+    if not isinstance(operator, dict):
+        return []
+    ranker = BloodHoundRanker(graph, cfg.domain)
+    da_users = list(dict.fromkeys(
+        node.label.split('@', 1)[0].lower()
+        for node in ranker.users.values() if ranker._is_da(node.id)))
+    if operator.get("impersonate"):
+        da_users = [name for name in da_users
+                    if name.casefold() == str(operator["impersonate"]).casefold()]
+    if not da_users:
+        return []
+    admission.check()
+    probe_ctx = discovery._probe_ctx(ctx, 30)
+    try:
+        result = probes._certipy_find(probe_ctx)
+    except Exception:
+        return []
+    admission.check()
+    if result.returncode != 0 or probes._tool_errored(result):
+        return []
+    account = cfg.username.rsplit("\\", 1)[-1].split("@", 1)[0]
+    observed = parse_esc7_officer(probes._text(result), account, operator.get("template"))
+    priorities = {name: _account_priority(probe_ctx, name, admission) for name in da_users}
+    da_users.sort(key=lambda name: (priorities[name], name == "administrator"))
+    da_users = [name for name in da_users if priorities[name] != 3]
+    executor = get_executor("ADCS-ESC7-OFFICER")
+    if executor is None:
+        return []
+    out = []
+    for ca, ca_host, template in observed:
+        target_host = operator.get("target_host") or cfg.dc_ip
+        if (not fence.contains(ca_host) or not fence.contains(target_host)
+                or any(operator.get(key) and str(operator[key]).casefold() != value.casefold()
+                       for key, value in (("ca", ca), ("ca_host", ca_host)))):
+            continue
+        for principal in da_users:
+            if len(out) >= limit:
+                return out
+            bound = {"ca": ca, "ca_host": ca_host, "template": template,
+                     "impersonate": principal, "target_host": target_host,
+                     "ldap_scheme": operator.get("ldap_scheme", "ldap")}
+            entity = {"ca": ca, "ca_host": ca_host, "template": template}
+            finding = NormalizedFinding(
+                source={}, finding_id="autopwn-observed-esc7-officer", host=ca_host,
+                technique=executor.technique, technique_class=executor.technique_class,
+                entity=entity)
+            verdict = discovery._make_verdict(
+                ctx, finding, True, False, "observed_direct_manage_ca_and_published_template",
+                {"manage_ca_direct": True, "officer_present": False}, True,
+                {**operator, **bound})
             verdict.candidate_params = bound
             verdict.entity = entity
             if verdict.eligible_for_autoexploit:

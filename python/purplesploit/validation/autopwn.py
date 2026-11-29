@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import discovery, probes, proof, states
-from .adcs_candidates import project_esc1_verdicts
+from .adcs_candidates import project_esc1_verdicts, project_esc7_officer_verdicts
 from .bloodhound_collect import collect_identity_graph
 from .bloodhound_candidates import project_acl_verdicts, project_da_verdicts
 from .bloodhound_rank import BloodHoundRanker
@@ -712,6 +712,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                         if auto_discover and bh_graph is not None and goal == states.S_DA:
                             projected = project_esc1_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission)
+                            projected.extend(project_esc7_officer_verdicts(
+                                ctx, bh_graph, active_cfg, fence, params, admission))
                             if projected:
                                 event("path_candidates_projected")
                                 verdicts.extend(projected)
