@@ -78,6 +78,21 @@ Certificate Templates
 """
 
 
+FIND_ESC4 = """Certificate Authorities
+  0
+    CA Name : LAB-CA
+    DNS Name : ca.lab.example
+Certificate Templates
+  0
+    Template Name : WRITABLE
+    Certificate Authorities : LAB-CA
+      ESC4 : User has dangerous permissions.
+  1
+    Template Name : ESC4-LOOKALIKE
+    Certificate Authorities : LAB-CA
+"""
+
+
 FIND_OFFICER = """[*] Found 2 certificate authorities
 Certificate Authorities
   0
@@ -176,6 +191,36 @@ def test_esc3_projection_chooses_both_templates_without_selectors(tmp_path, monk
     assert adcs_candidates.project_esc3_verdicts(
         ctx, _graph(), cfg, fence,
         {"ADCS-ESC3": {"on_behalf_template": "UNPUBLISHED"}}, admission) == []
+
+
+def test_esc4_projection_requires_observed_writable_published_template(tmp_path, monkeypatch):
+    cfg = ValidationConfig(domain="lab.example", dc_ip="dc.lab.example",
+                           username="lowpriv", password="test-only",
+                           output_dir=tmp_path, allow_destructive=True)
+    ctx = ExecutorContext(cfg, runner=object(), authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    monkeypatch.setattr(adcs_candidates.probes, "_certipy_find",
+                        lambda ctx, vulnerable=False: RunResult(0, stdout=FIND_ESC4))
+    admission = autopwn.Admission(max_hops=3, max_time=60)
+    fence = autopwn.ScopeFence.parse(hosts=["dc.lab.example", "ca.lab.example"])
+    verdicts = adcs_candidates.project_esc4_verdicts(
+        ctx, _graph(), cfg, fence, {}, admission)
+    assert len(verdicts) == 1 and verdicts[0].eligible_for_autoexploit
+    assert verdicts[0].candidate_params == {
+        "template": "WRITABLE", "ca": "LAB-CA", "ca_host": "ca.lab.example",
+        "target_host": "ca.lab.example", "impersonate": "da", "ldap_scheme": "ldap"}
+    parse = adcs_candidates.parse_esc_templates
+    assert parse(FIND_ESC4, "ESC4") == [("WRITABLE", "LAB-CA", "ca.lab.example")]
+    assert parse(FIND_ESC4.replace("ESC4 : User", "OTHER : User"), "ESC4") == []
+    assert parse(FIND_ESC4.replace("DNS Name : ca.lab.example", "DNS Name : "), "ESC4") == []
+    assert parse(FIND_ESC4.replace("Certificate Authorities : LAB-CA",
+                                   "Certificate Authorities : OTHER-CA", 1), "ESC4") == []
+    assert adcs_candidates.project_esc4_verdicts(
+        ctx, _graph(), cfg, autopwn.ScopeFence.parse(hosts=["dc.lab.example"]),
+        {}, admission) == []
+    assert adcs_candidates.project_esc4_verdicts(
+        ctx, _graph(), cfg, fence,
+        {"ADCS-ESC4": {"template": "ESC4-LOOKALIKE"}}, admission) == []
 
 
 def test_parse_officer_requires_exact_ca_role_and_published_template():

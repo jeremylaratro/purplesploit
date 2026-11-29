@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import discovery, probes, proof, states
 from .adcs_candidates import (project_esc1_verdicts, project_esc2_verdicts,
-                              project_esc3_verdicts,
+                              project_esc3_verdicts, project_esc4_verdicts,
                               project_esc7_officer_verdicts)
 from .bloodhound_collect import collect_identity_graph
 from .bloodhound_candidates import project_acl_verdicts, project_da_verdicts
@@ -717,6 +717,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             projected.extend(project_esc2_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission))
                             projected.extend(project_esc3_verdicts(
+                                ctx, bh_graph, active_cfg, fence, params, admission))
+                            projected.extend(project_esc4_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission))
                             projected.extend(project_esc7_officer_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission))
