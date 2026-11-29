@@ -60,7 +60,7 @@ _RE_ACCOUNT_CREATED = re.compile(
     r"(Successfully created account|Successfully added (machine|computer) account|"
     r"account created)", re.I)
 _RE_ACCOUNT_DELETED = re.compile(
-    r"(Successfully deleted account|Successfully deleted (machine|computer) account|"
+    r"(Successfully deleted(?: account| (?:machine|computer) account|\s+['\"])|"
     r"account deleted)", re.I)
 _RE_REQ_ISSUED = re.compile(
     r"(Saved certificate and private key|Successfully requested certificate|"
@@ -363,7 +363,9 @@ class CertifriedExecutor(ValidationExecutor):
             "destroy issued pfx")
 
         del_argv = ["certipy-ad", "account", "delete", *op_auth, "-dc-ip", dc, "-user", new]
-        res = ctx.runner.run(del_argv, timeout=cfg.tool_timeout_s)
+        # Certipy 5 asks for confirmation on stdin and otherwise exits after
+        # EOF without deleting the object, sometimes with return code zero.
+        res = ctx.runner.run(del_argv, timeout=cfg.tool_timeout_s, input_data="y\n")
         del_ok = bool(_RE_ACCOUNT_DELETED.search((res.stdout or "") + (res.stderr or "")))
         record("rollback_delete_computer", del_argv, res, del_ok)
 

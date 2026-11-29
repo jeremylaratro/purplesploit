@@ -474,6 +474,7 @@ positive LDAP read-back.
 
 - **Recipe:** `N1 CERTIFRIED (CVE-2022-26923) = certipy account create -dns <dc_fqdn> (MAQ>0) ; certipy req -template Machine -ca <ca> -target <ca_host> ; certipy auth -pfx (PKINIT as DC) ; ROLLBACK delete computer + positive LDAP read-back + destroy pfx (recipe-known, NOT lab-proven)`
 - **Prerequisites:** domain creds able to create a computer (MachineAccountQuota > 0); an AD CS CA. **Mutating** (computer created + cert issued) — rollback deletes the computer (verified bind-ok AND computer-absent) and destroys the PFX. `verified_recipe=False`.
+- **GOAD status:** a 29 Nov 2026 low-privilege run created the computer and obtained a Machine certificate, but PKINIT failed. The creating identity could not delete the computer; a lab Domain Admin removed it and a read-back confirmed absence. The executor now answers Certipy's deletion confirmation prompt, but rollback still requires directory delete rights. This recipe remains unverified and should be attempted only with a confirmed cleanup identity.
 - **Run:** `--target` → `ca_host`. Params: `ca_host`, `ca`, `new_computer` (default `<user>_cmp_certifried`), `dc_fqdn` (the DC FQDN to spoof — operator-supplied, no default).
   ```bash
   python -m purplesploit.validation.cli run CERTIFRIED \
@@ -831,8 +832,8 @@ receipt = edge.run(ctx, finding)
 | GENERIC-ALL | acl | (pivot) | yes | **yes** | yes | `target` | {S0_user_creds,S_acl_control} → {S_acl_cred,S_impersonation_tgt} |
 | GPO-ABUSE | acl | file_write_readback | yes | **yes** | **no** | `gpo_guid` | S0_user_creds → S_acl_control |
 | ADCS-ESC1 | adcs | cert_issued_and_used | yes | – | yes | `ca_host` | run/pipeline only |
-| ESC8 | adcs | cert_issued_and_used | yes | – | **no** | `ca_host` | S0_user_creds → dc_tgt |
-| ESC11 | adcs | cert_issued_and_used | yes | – | **no** | `ca_host` | S0_user_creds → dc_tgt |
+| ESC8 | adcs | cert_issued_and_used | yes | – | yes | `ca_host` | S0_user_creds → dc_tgt |
+| ESC11 | adcs | cert_issued_and_used | yes | – | yes | `ca_host` | S0_user_creds → dc_tgt |
 | CERTIFRIED | adcs | cert_issued_and_used | yes | – | **no** | `ca_host` | S0_user_creds → dc_tgt |
 | COERCION | coerce | authn_success | – | – | **no** | `victim_dc` | run/pipeline only |
 | NTLM-RELAY | relay | replication_dump / rbcd_access | mode | – | **no** | `relay_target` | run/pipeline only |
