@@ -78,14 +78,17 @@ def candidate_findings(cfg, hosts, *, params=None,
     for tech in sorted(IMPLEMENTED):
         selected = host_list
         overrides = (params or {}).get(tech)
-        if route_by_params and isinstance(overrides, dict):
+        if route_by_params:
             # Autopwn's bound target is the host the operator explicitly chose.
             # Do not probe/execute the same CA or DC once per unrelated scope
             # host, or label the receipt with that unrelated host.
-            primary = next((overrides[name] for name in
+            bound = overrides if isinstance(overrides, dict) else {}
+            primary = next((bound[name] for name in
                             ("target_host", "dc_host", "ca_host", "hosts")
-                            if isinstance(overrides.get(name), str) and overrides[name].strip()),
+                            if isinstance(bound.get(name), str) and bound[name].strip()),
                            None)
+            if primary is None and tech in {"DCSYNC", "NTDS-DUMP", "DPAPI-BACKUP-KEY"}:
+                primary = cfg.dc_ip
             if primary is not None:
                 requested = {value.strip().rstrip('.').casefold()
                              for value in primary.split(',') if value.strip()}

@@ -19,8 +19,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import discovery, probes, states
+from .adcs_candidates import project_esc1_verdicts
 from .bloodhound_collect import collect_identity_graph
-from .bloodhound_candidates import project_acl_verdicts
+from .bloodhound_candidates import project_acl_verdicts, project_da_verdicts
 from .bloodhound_rank import BloodHoundRanker
 from .credential_store import CredentialStore
 from .executors import IMPLEMENTED, get_executor
@@ -528,6 +529,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     admission = Admission(max_hops, max_time, kill_file, clock)
     warn_fn = warn_fn or (lambda s: print(s, file=sys.stderr))
     prompt_fn = prompt_fn if prompt_fn is not None else input
+    auto_discover = discover is None
     if discover is None:
         def discover(ctx, hosts):
             return discovery.build_verdicts(ctx, hosts, allow_destructive=True,
@@ -674,7 +676,29 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 raise
                             except Exception:
                                 event("path_data_unavailable")
+                        if auto_discover and bh_graph is not None and goal == states.S_DA:
+                            direct = project_da_verdicts(
+                                ctx, bh_graph, active_cfg, fence, params, admission)
+                            if direct:
+                                event("path_candidates_projected")
+                                ctx_holder[0] = ctx
+                                goal_reached = _run_identity_hops(
+                                    ctx, active_cfg, fence, admission, goal, params,
+                                    direct, store, frontier, visited, event, path, identity)
+                                if goal_reached:
+                                    status = "goal_reached"
+                                    break
+                                # A graph-confirmed DA identity gets its direct
+                                # replication proof before the broad probe sweep.
+                                # If it fails cleanly, try other frontier identities.
+                                continue
                         verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
+                        if auto_discover and bh_graph is not None and goal == states.S_DA:
+                            projected = project_esc1_verdicts(
+                                ctx, bh_graph, active_cfg, fence, params, admission)
+                            if projected:
+                                event("path_candidates_projected")
+                                verdicts.extend(projected)
                         if bh_graph is not None and goal == states.S_DA:
                             projected = project_acl_verdicts(ctx, bh_graph, active_cfg,
                                                               params, admission)

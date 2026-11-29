@@ -75,6 +75,9 @@ def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
     assert by_tech["SHARE-LOOT"] == ["192.168.118.184"]
     assert "ESC8" not in by_tech                 # no probe of an out-of-scope override
     assert by_tech["KERBEROAST"] == hosts         # unbound techniques still scan the scope
+    unbound = discovery.candidate_findings(_cfg(tmp_path), hosts,
+                                           route_by_params=True)
+    assert [f.host for f in unbound if f.technique == "DCSYNC"] == ["192.168.56.11"]
 
 
 def test_eligibility_gate(tmp_path, monkeypatch):
