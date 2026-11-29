@@ -90,6 +90,13 @@ def test_nxc_kerberos_flags_with_opt_in_dns_server():
     assert flags.count("--kdcHost") == 1 and flags.count("--dns-server") == 1
 
 
+def test_selected_cache_uses_kerberos_for_nxc_without_ambient_fallback():
+    cfg = _cfg(username="operator", use_kerberos_cache=True)
+    assert netresolve.nxc_auth_flags(cfg) == [
+        "-u", "operator", "--use-kcache", "--kdcHost", "10.0.0.11"]
+    assert netresolve.nxc_auth_flags(_cfg(username="operator")) == ["-u", "operator"]
+
+
 # ================================================= post-hoc classifier (G1/G5)
 
 def test_classify_realm_kdc_failure_is_rich_and_actionable():

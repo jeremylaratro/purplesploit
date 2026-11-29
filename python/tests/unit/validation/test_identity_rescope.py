@@ -55,8 +55,10 @@ def test_derive_config_keeps_base_and_settings(tmp_path, kind, field, domain):
     for name in ("password", "nt_hash", "aes_key"):
         assert getattr(active, name) == (SECRET if name == field else None)
     for name, value in before.items():
-        if name not in {"username", "domain", "password", "nt_hash", "aes_key"}:
+        if name not in {"username", "domain", "password", "nt_hash", "aes_key",
+                        "use_kerberos_cache"}:
             assert getattr(active, name) == value
+    assert active.use_kerberos_cache is (kind == "ccache")
     assert asdict(base) == before
     assert SECRET not in json.dumps(active.redacted())
 
@@ -129,6 +131,7 @@ def test_ccache_private_material_environment_and_cleanup(tmp_path, monkeypatch, 
             assert stat.S_IMODE(cache.parent.stat().st_mode) == 0o700
             assert active.username == "svc_sql"
             assert active.password is active.nt_hash is active.aes_key is None
+            assert active.use_kerberos_cache and active.has_credentials()
             if fails:
                 raise RuntimeError("fake dispatch failure")
     except RuntimeError:

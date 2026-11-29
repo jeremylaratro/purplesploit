@@ -76,19 +76,11 @@ def run_inventory(ctx, *, vulnerable_only=False):
     if ctx.authorizer.authorize("adcs_inventory", {"dc_host": cfg.dc_ip}) == "denied":
         report["reason"] = "authorization_denied"
         return report
-    if not cfg.username or (cfg.password is None and not cfg.nt_hash):
+    if not cfg.username or not cfg.has_credentials():
         report["reason"] = "credential_required"
         return report
-    argv = ["certipy-ad", "find", "-dc-ip", cfg.dc_ip, "-stdout",
-            "-u", f"{cfg.username}@{cfg.domain}"]
-    if cfg.nt_hash:
-        argv += ["-hashes", cfg.nt_hash]
-    else:
-        argv += ["-p", cfg.password]
-    if vulnerable_only:
-        argv.append("-vulnerable")
     try:
-        result = ctx.runner.run(argv, timeout=cfg.tool_timeout_s)
+        result = probes._certipy_find(ctx, vulnerable=vulnerable_only)
     except Exception:
         report["reason"] = "tool_unavailable"
         return report

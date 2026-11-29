@@ -49,6 +49,11 @@ Use the same output directory or specify the same `--cred-store-dir` on each
 invocation. A retained certificate or ticket has its own expiry and can be
 revoked by the CA; the store preserves bearer bytes, while the issuing command
 also leaves its original files in the run directory with mode `0600`.
+Selecting a stored Kerberos ticket also authenticates subsequent NetExec
+discovery probes and SMB share searches, so the same ticket can be used for
+`run SHARE-LOOT --as-cred <principal@domain> --target <share-host>`.
+For an IP target, the operator host must resolve it to a DNS name so the SMB
+Kerberos service ticket uses the host name; otherwise the reader fails closed.
 
 Use `--share-protocol nfs` to search an in-scope NFS export; SMB is the default
 share transport. A run may start without `--user` and `--password` if in-scope

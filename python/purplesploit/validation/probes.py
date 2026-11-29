@@ -199,7 +199,13 @@ def _certipy_find(ctx: ExecutorContext, *, vulnerable: bool = False) -> RunResul
     cfg = ctx.config
     argv = ["certipy-ad", "find", "-dc-ip", cfg.dc_ip, "-stdout",
             "-u", f"{cfg.username or ''}@{cfg.domain}"]
-    if cfg.nt_hash:
+    if getattr(cfg, "use_kerberos_cache", False):
+        target = netresolve.dc_fqdn(cfg, ctx.runner, cfg.tool_timeout_s)
+        if not target:
+            return RunResult(1, error="dc_hostname_unresolved")
+        argv += ["-dc-host", target, "-target", target, "-target-ip", cfg.dc_ip]
+        argv += ["-k", "-no-pass"]
+    elif cfg.nt_hash:
         argv += ["-hashes", cfg.nt_hash]
     elif cfg.password is not None:
         argv += ["-p", cfg.password]

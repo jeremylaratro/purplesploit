@@ -46,8 +46,10 @@ paged-listing follow-up is tracked (S1b).
 from __future__ import annotations
 
 import json
+import ipaddress
 import os
 import secrets
+import socket
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -143,15 +145,36 @@ def _impacket_reader(cfg, host: str, timeout: int) -> ShareReader:
     """Default factory: a read-only impacket SMB session to ``host`` (password or
     NT-hash auth from ``cfg``). Imported lazily so the module loads without
     impacket (tests inject a fake reader)."""
+    remote_name = host
+    if getattr(cfg, "use_kerberos_cache", False):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            try:
+                remote_name = socket.gethostbyaddr(host)[0]
+            except OSError as exc:
+                raise ValueError("Kerberos SMB requires a resolvable host name") from exc
+            try:
+                ipaddress.ip_address(remote_name)
+            except ValueError:
+                pass
+            else:
+                raise ValueError("Kerberos SMB requires a resolvable host name")
     from impacket.smbconnection import SMBConnection
-    conn = SMBConnection(host, host, sess_port=445, timeout=timeout)
+    conn = SMBConnection(remote_name, host, sess_port=445, timeout=timeout)
     lm = nt = ""
     if getattr(cfg, "nt_hash", None):
         parts = cfg.nt_hash.split(":")
         nt = parts[-1]
         lm = parts[0] if len(parts) > 1 and parts[0] else "aad3b435b51404eeaad3b435b51404ee"
-    conn.login(cfg.username or "", "" if nt else (cfg.password or ""),
-               cfg.domain or "", lm, nt)
+    if getattr(cfg, "use_kerberos_cache", False):
+        conn.kerberosLogin(cfg.username or "", "", cfg.domain or "",
+                           kdcHost=cfg.kdc_host or cfg.dc_ip, useCache=True)
+    else:
+        conn.login(cfg.username or "", "" if nt else (cfg.password or ""),
+                   cfg.domain or "", lm, nt)
     return _ImpacketReader(conn)
 
 

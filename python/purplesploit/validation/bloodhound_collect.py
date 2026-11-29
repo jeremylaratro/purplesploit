@@ -1,38 +1,17 @@
 """Bounded, DC-only BloodHound collection for the active autopwn identity."""
 from __future__ import annotations
 
-import ipaddress
-import re
 import tempfile
 from pathlib import Path
 
 from purplesploit.interop.bloodhound import import_bloodhound
-
-
-_DC_BANNER = re.compile(r"\(name:([A-Za-z0-9-]{1,63})\).*?\(domain:([A-Za-z0-9.-]+)\)", re.I)
-
-
-def _is_ip(value):
-    try:
-        ipaddress.ip_address(value)
-        return True
-    except ValueError:
-        return False
+from . import netresolve
 
 
 def _dc_fqdn(cfg, runner, fence, timeout):
     """Resolve an IP-supplied DC through its fenced, read-only LDAP banner."""
-    dc = cfg.kdc_host or cfg.dc_ip
-    if not _is_ip(dc):
-        return dc if fence.contains(dc) else None
-    result = runner.run(["nxc", "ldap", dc], timeout=min(timeout, 15))
-    if result.returncode != 0 or result.error or result.timed_out:
-        return None
-    match = _DC_BANNER.search((result.stdout or "") + "\n" + (result.stderr or ""))
-    if not match or match.group(2).casefold() != cfg.domain.casefold():
-        return None
-    name = match.group(1).lower() + "." + cfg.domain.lower()
-    return name if fence.contains(name) else None
+    name = netresolve.dc_fqdn(cfg, runner, timeout)
+    return name if name and fence.contains(name) else None
 
 
 def collect_identity_graph(cfg, runner, fence, timeout):
@@ -62,7 +41,7 @@ def collect_identity_graph(cfg, runner, fence, timeout):
     else:
         # credential_scope materializes a private KRB5CCNAME for ccache creds.
         import os
-        if not os.environ.get("KRB5CCNAME"):
+        if not cfg.use_kerberos_cache or not os.environ.get("KRB5CCNAME"):
             return None
         auth = ["-k", "-no-pass"]
     argv = ["bloodhound-python", "-c", "ACL,Group,ObjectProps", "--zip",
