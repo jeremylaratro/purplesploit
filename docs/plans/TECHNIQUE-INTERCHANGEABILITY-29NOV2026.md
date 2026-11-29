@@ -39,6 +39,14 @@ extends that narrow proof into a registry-wide compatibility contract.
 passing contract test, and at least two distinct producer families have live
 handoff proofs. The compatibility report states which pairs remain unknown.
 
+Initial registry inventory: `python -m purplesploit.validation.handoff_inventory
+--matrix` lists all 3,025 ordered pairs among the current 55 techniques. It
+marks 2,205 as *candidates* from declared state overlap or a possible credential
+rescan, and 820 as *unestablished*. Candidate does not mean compatible or proved.
+Twenty-five techniques have no static `pre` and 27 have no static `eff`; dynamic
+hooks and intentionally standalone actions need individual review before a
+pairwise yes/no claim.
+
 ## 2. Three hops, then four
 
 After the pairwise gate passes, generate all *feasible* three-hop state paths
