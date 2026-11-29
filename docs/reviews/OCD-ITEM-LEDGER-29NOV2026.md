@@ -1,0 +1,35 @@
+# Orange Cyberdefense item ledger — 29 Nov 2026
+
+The pinned 2025.03 taxonomy contains 707 nested items under 128 subjects in 17
+attack categories. This revision adds a deterministic, package-local item index
+and a strict claim file. Run `python -m purplesploit.capabilities.ocd --items`
+to inspect every row. The source digest is
+`08873e1f4392ca860f9cca9ce5a69ee432dd8ab0a0e1163f303d68cc23e9d3a2`.
+
+Current item status: **5 explicitly implemented, 0 partial, 702 unmapped**.
+The first claims bind exact map commands to existing code: DNS zone transfer,
+AS-REP roasting, ESC1 certificate request, NetExec Pass the Hash, and DCSync.
+These are audited examples of the claim contract, not a claim that the entire
+subject or all alternative commands are implemented. The subject audit is now
+4 complete, 44 partial, 80 unmapped; a subject status does not silently fill
+its item rows.
+
+An item may be a command spelling, a concept, or a distinct technique. Several
+commands are alternate tools for one technique. Item claims must name a real
+executor or module; the ledger separately exposes whether a mapped executor's
+recipe is verified. The package rejects stale IDs, missing module references,
+and duplicate claims. The build script regenerates the index from the pinned
+taxonomy and its test compares every row and source hash.
+
+Next executable slices should classify the remaining items into distinct
+techniques and command alternatives, then implement the missing modules. The
+`low_access / Search files` map item is still unmapped: SHARE-LOOT covers SMB
+and NFS discovery/crawl, while the map's `findstr` command is an on-host file
+search. TimeRoasting is also unmapped; its upstream `timeroast.py` tool is not
+provisioned as an operator command. A temporary copy of the upstream script
+was run in the Kali test container against the owned lab with RIDs 1000–1100,
+rate 30/s, and a five-second no-response limit. It returned one NTP hash for
+RID 1001. The hash is kept in a mode-600 research artifact and is not in the
+repository or this record. This proves bounded hash acquisition, not cracking,
+account mapping, authentication, or a chainable credential. Neither gap should
+be papered over by mapping SHARE-LOOT or a raw hash to unrelated rows.

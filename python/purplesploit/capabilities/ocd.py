@@ -27,6 +27,8 @@ from typing import Any
 
 _REGISTRY_PATH = Path(__file__).with_name("ocd_registry.json")
 _SUBJECT_PATH = Path(__file__).with_name("ocd_subject_coverage.json")
+_ITEM_INDEX_PATH = Path(__file__).with_name("ocd_items.json")
+_ITEM_CLAIMS_PATH = Path(__file__).with_name("ocd_item_coverage.json")
 _MODULES_ROOT = Path(__file__).resolve().parent.parent / "modules"
 
 STATUSES = ("HAVE", "PARTIAL", "STUB", "GAP")
@@ -48,6 +50,20 @@ class Category:
 class SubjectCoverage:
     category: str
     subject: str
+    module_scope: str
+    executors: tuple[str, ...]
+    modules: tuple[str, ...]
+    recipe_verified: bool
+
+
+@dataclass(frozen=True)
+class ItemCoverage:
+    id: str
+    category: str
+    subject: str
+    text: str
+    depth: int
+    command: bool
     module_scope: str
     executors: tuple[str, ...]
     modules: tuple[str, ...]
@@ -161,6 +177,80 @@ def subject_coverage(path: Path | None = None) -> list[SubjectCoverage]:
     ]
 
 
+def item_coverage(claims_path: Path | None = None,
+                  index_path: Path | None = None) -> list[ItemCoverage]:
+    """Join every pinned map item to an explicit, validated module claim.
+
+    A command spelling is a map item, not automatically a distinct technique.
+    Claims require a real executor or module and never inherit broad subject
+    coverage. Unclaimed items remain visible as UNMAPPED.
+    """
+    from purplesploit.validation.executors import REGISTRY, IMPLEMENTED
+
+    index = json.loads((index_path or _ITEM_INDEX_PATH).read_text(encoding="utf-8"))
+    if index.get("schema") != "ocd-items/1":
+        raise ValueError("unsupported item index schema")
+    items = index.get("items")
+    if not isinstance(items, list):
+        raise ValueError("item index must be a list")
+    by_id = {item["id"]: item for item in items}
+    if len(by_id) != len(items):
+        raise ValueError("duplicate item id")
+    claims = json.loads((claims_path or _ITEM_CLAIMS_PATH).read_text(encoding="utf-8"))
+    if claims.get("schema") != "ocd-item-coverage/1":
+        raise ValueError("unsupported item coverage schema")
+    by_claim: dict[str, dict[str, Any]] = {}
+    for claim in claims.get("claims", []):
+        item_id = claim.get("id")
+        if item_id not in by_id or item_id in by_claim:
+            raise ValueError(f"unknown or duplicate item: {item_id!r}")
+        if claim.get("scope") not in ("PARTIAL", "IMPLEMENTED"):
+            raise ValueError(f"{item_id}: invalid item scope")
+        executors = claim.get("executors", [])
+        modules = claim.get("modules", [])
+        if (not isinstance(executors, list) or not isinstance(modules, list)
+                or not (executors or modules)
+                or len(set(executors)) != len(executors)
+                or len(set(modules)) != len(modules)):
+            raise ValueError(f"{item_id}: expected unique executor or module names")
+        stale = [name for name in executors if name not in IMPLEMENTED]
+        stale_modules = [name for name in modules if not _module_file(name).is_file()]
+        if stale or stale_modules:
+            raise ValueError(f"{item_id}: missing refs {stale + stale_modules!r}")
+        by_claim[item_id] = claim
+    rows = []
+    for item in items:
+        claim = by_claim.get(item["id"], {})
+        executors = tuple(claim.get("executors", ()))
+        modules = tuple(claim.get("modules", ()))
+        rows.append(ItemCoverage(
+            id=item["id"], category=item["category"], subject=item["subject"],
+            text=item["text"], depth=item["depth"], command=item["command"],
+            module_scope=claim.get("scope", "UNMAPPED"),
+            executors=executors, modules=modules,
+            recipe_verified=bool(executors) and not modules
+            and all(REGISTRY[name].verified_recipe for name in executors),
+        ))
+    return rows
+
+
+def item_report() -> str:
+    rows = item_coverage()
+    counts = {state: sum(row.module_scope == state for row in rows)
+              for state in ("IMPLEMENTED", "PARTIAL", "UNMAPPED")}
+    lines = [
+        f"OCD items: {len(rows)} total; "
+        + ", ".join(f"{state.lower()} {count}" for state, count in counts.items()),
+        "One command row may be an alternative spelling of a technique; status is an explicit claim.",
+    ]
+    for row in rows:
+        names = ",".join((*row.executors, *row.modules)) or "-"
+        verified = ("verified" if row.recipe_verified else "not-verified")
+        lines.append(f"{row.id} | {row.subject} | {row.module_scope} | {names} | "
+                     f"{verified} | {row.text}")
+    return "\n".join(lines)
+
+
 def subject_report(path: Path | None = None) -> str:
     rows = subject_coverage(path)
     counts = {state: sum(row.module_scope == state for row in rows)
@@ -207,9 +297,17 @@ def coverage_report(path: Path | None = None) -> str:
             f"{sum(s.module_scope == 'UNMAPPED' for s in subjects)} unmapped; "
             "run with --subjects for the individual ledger."
         )
+        items = item_coverage()
+        lines.append(
+            f"  Item audit: {sum(i.module_scope == 'IMPLEMENTED' for i in items)} implemented, "
+            f"{sum(i.module_scope == 'PARTIAL' for i in items)} partial, "
+            f"{sum(i.module_scope == 'UNMAPPED' for i in items)} unmapped; "
+            "run with --items for the command-level ledger."
+        )
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
     import sys
-    print(subject_report() if "--subjects" in sys.argv[1:] else coverage_report())
+    print(item_report() if "--items" in sys.argv[1:] else
+          subject_report() if "--subjects" in sys.argv[1:] else coverage_report())
