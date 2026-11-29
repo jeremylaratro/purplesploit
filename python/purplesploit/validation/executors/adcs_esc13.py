@@ -25,10 +25,14 @@ _PRINCIPAL = re.compile(r"Using principal:\s*['\"]?([^'\"\s]+)", re.I)
 
 class ADCSESC13Executor(ADCSRequestExecutor):
     technique = "ADCS-ESC13"
+    # The linked-group right exists only in the issued ticket. The ticket is
+    # destroyed during verified cleanup; its account's NT hash does not carry
+    # that issuance-policy group. Do not offer it as a new autopwn identity.
+    recovers_credentials = False
     verified_recipe = True
     template_default = ""
     template_description = "Client-authentication template with issuance-policy linked group."
-    recipe_ref = ("GOAD-verified ADCS-ESC13: confirm linked group and baseline non-admin "
+    recipe_ref = ("ADCS-ESC13: confirm linked group and baseline non-admin "
                   "access; request own ESC13 certificate -> PKINIT -> require new "
                   "ticket-backed admin access; destroy issued key material")
 
