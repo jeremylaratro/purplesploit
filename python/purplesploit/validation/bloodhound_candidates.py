@@ -16,6 +16,38 @@ _RIGHT_CANDIDATES = (
 )
 
 
+def project_da_verdicts(ctx, graph, cfg, fence, params, admission):
+    """Use a fresh graph's DA membership as a DCSYNC precondition candidate.
+
+    The graph confirms only membership; the DCSYNC executor still must produce
+    its replication receipt to establish the goal. Bound the DC to the same
+    fence as every other hop.
+    """
+    admission.check()
+    ranker = BloodHoundRanker(graph, cfg.domain)
+    actor = ranker.by_account.get(_account(cfg.username))
+    if actor is None or not ranker._is_da(actor):
+        return []
+    operator = params.get("DCSYNC") or {}
+    if not isinstance(operator, dict):
+        return []
+    host = operator.get("dc_host") or cfg.dc_ip
+    if not fence.contains(host):
+        return []
+    executor = get_executor("DCSYNC")
+    if executor is None:
+        return []
+    finding = NormalizedFinding(
+        source={}, finding_id="bloodhound-da-dcsync", host=host,
+        technique="DCSYNC", technique_class=executor.technique_class, entity={})
+    bound = {"dc_host": host}
+    verdict = discovery._make_verdict(
+        ctx, finding, True, False, "bloodhound_da_membership",
+        {"domain_admins_membership": True}, True, {**operator, **bound})
+    verdict.candidate_params = bound
+    return [verdict] if verdict.eligible_for_autoexploit else []
+
+
 def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
     """Probe direct user-takeover ACLs held by this identity.
 

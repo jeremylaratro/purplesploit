@@ -1014,6 +1014,22 @@ def test_bloodhound_archive_ranks_eligible_hops_before_execution(tmp_path, monke
     assert "collection.zip" not in json.dumps(report) + audit_text(tmp_path)
 
 
+def test_graph_confirmed_da_runs_dcsync_before_full_discovery(tmp_path, monkeypatch):
+    monkeypatch.setattr(autopwn, "import_bloodhound", lambda source: object())
+    monkeypatch.setattr(autopwn, "project_da_verdicts",
+                        lambda *args: [Verdict("DCSYNC", DC)])
+    monkeypatch.setattr(discovery, "build_verdicts",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            AssertionError("full discovery ran before direct DA proof")))
+    report = autopwn.execute(
+        exec_cfg(tmp_path), scope=[f"{DC},{HOST}"], goal=states.S_DA,
+        max_hops=1, max_time=60, runner=ExecRunner(_asrep_hook),
+        dangerous=True, warn_fn=lambda message: None,
+        bloodhound_source=tmp_path / "graph.zip")
+    assert report["status"] == "goal_reached"
+    assert [hop["technique"] for hop in report["executed_path"]] == ["DCSYNC"]
+
+
 def test_missing_bloodhound_archive_keeps_runtime_probe_authority(tmp_path):
     runner = ExecRunner()
     report = run_exec(tmp_path, lambda ctx, hosts: [Verdict("DCSYNC", HOST)],
