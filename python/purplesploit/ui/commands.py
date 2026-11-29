@@ -283,6 +283,7 @@ class CommandHandler:
 [blue]webserver stop[/blue]         Stop web portal
 [blue]webserver status[/blue]       Check web portal status
 [blue]ligolo[/blue]                 Launch ligolo-ng (CTRL+D to return)
+[blue]ligolo auto[/blue]            Start proxy, foothold tunnel, routes, and session agents
 [blue]shell[/blue]                  Drop to localhost shell (CTRL+D to return)
 [blue]exit, quit[/blue]             Exit framework"""
 
@@ -1658,6 +1659,11 @@ class CommandHandler:
         import subprocess
         import os
         import shutil
+
+        if args and args[0] == "auto":
+            from purplesploit.modules.deploy.ligolo_auto import command
+            command(self.framework, self.display, args[1:])
+            return True
 
         # Special commands
         if args and args[0] == "kill":
