@@ -1,0 +1,7 @@
+# OCD subject audit — 29 Nov 2026
+
+The pinned Orange Cyberdefense v2025.03 taxonomy has 128 subjects across 17 attack categories (excluding the `authors` metadata category). The existing category registry names all 128, but category-level `HAVE`/`PARTIAL` statuses cannot establish individual module coverage. Run `PYTHONPATH=python python3 -m purplesploit.capabilities.ocd --subjects` for the new individual audit.
+
+Current deliberately conservative count: **2 COMPLETE, 42 PARTIAL, 84 UNMAPPED**. `COMPLETE` means an explicit claim of subject-level module coverage, not proof that every command variant in the taxonomy is automated. `PARTIAL` names existing executors or modules that cover some of a broader subject. `UNMAPPED` means no subject-level claim has been made; it does not assert that no code exists. The report separately reads each mapped executor's `verified_recipe` flag. A module file's existence does not count as live proof.
+
+The full taxonomy contains 707 nested items, including 450 commands. Subject-level accounting is a first gate; the owner's whole-map goal still requires item/technique-level module and proof coverage. The next expansion should turn each `PARTIAL` subject into explicit technique rows, then implement the 84 unmapped subjects and remaining rows with profile-specific proof where needed. The source taxonomy remains `docs/research/data/ocd-ad-mindmap-2025.03.taxonomy.json`; the curated claim file is `python/purplesploit/capabilities/ocd_subject_coverage.json`.
