@@ -10,6 +10,7 @@
     {"category": "no_creds", "subject": "Enumerate LDAP", "module_scope": "PARTIAL", "modules": ["network/nxc_ldap"]},
     {"category": "no_creds", "subject": "Enumerate Users", "module_scope": "PARTIAL", "modules": ["ad/kerbrute"]},
     {"category": "no_creds", "subject": "Coerce", "module_scope": "PARTIAL", "executors": ["COERCION"]},
+    {"category": "no_creds", "subject": "TimeRoasting", "module_scope": "PARTIAL", "executors": ["TIMEROAST"]},
     {"category": "valid_user", "subject": "Password Spray", "module_scope": "PARTIAL", "modules": ["ad/kerbrute"]},
     {"category": "valid_user", "subject": "ASREPRoast", "module_scope": "COMPLETE", "executors": ["ASREP"]},
     {"category": "authenticated", "subject": "Kerberoasting", "module_scope": "COMPLETE", "executors": ["KERBEROAST"]},

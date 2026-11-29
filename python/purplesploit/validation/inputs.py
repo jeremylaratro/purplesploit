@@ -46,6 +46,7 @@ TARGET_PARAM = {
     "BRONZE-BIT": "target_host", "S4U2SELF": "self_host",
     # SIGNING-RELAY: --target is the host scope to assess signing posture on (like SHARE-LOOT).
     "SIGNING-RELAY": "hosts",
+    "TIMEROAST": "dc_host",
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.
