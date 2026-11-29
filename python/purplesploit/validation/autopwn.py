@@ -1,9 +1,8 @@
-"""Phase 4a: a fenced, non-secret, projective planner. No execution path.
+"""Fenced dry-run planner and gated execution loop with causal capability paths.
 
-Only the start identity is inspected. Alternatives are projections, never proof
-of a credential or permission gain. Missing posture stays unknown. In particular
-we do not run generic discovery/recon, load the credential store, read key files,
-follow ADCS discovery, or call any executor lifecycle/preview/produce method.
+Dry-run inspects only the start identity and never loads credential material;
+its alternatives are projections. Execute mode is separately acceptance-gated,
+fenced, budgeted, and audits each attempted hop without secret values.
 """
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ import sys
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import discovery, probes, states
@@ -25,6 +24,7 @@ from .executors import IMPLEMENTED, get_executor
 from .executors.acl_common import dacledit_read_argv
 from .executors.base import (ExecutorContext, AuthorizedLabProvider, Credential,
                              RunResult, SubprocessRunner)
+from .engine import ChainEngine
 from .findings import NormalizedFinding
 from .identity import credential_scope
 from .recommend import resolve_params
@@ -627,7 +627,14 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                     event("skipped_out_of_scope", target=host_name(h), in_scope=False)
                             continue
                         event("identity_entered", in_scope=True)
-                        verdicts = discover(ctx, in_fence_hosts(active_cfg))
+                        verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
+                        goal_reached = _run_composed_paths(
+                            ctx, active_cfg, fence, admission, goal, params,
+                            verdicts, store, frontier, visited, event, path, ctx_holder)
+                        if goal_reached:
+                            status = "goal_reached"
+                            break
+                        ctx_holder[0] = ctx
                         goal_reached = _run_identity_hops(
                             ctx, active_cfg, fence, admission, goal, params,
                             verdicts, store, frontier, visited, event, path)
@@ -707,6 +714,135 @@ def _rollback_status(ctx):
     return applied, verified
 
 
+def _extend_frontier(collected, active_cfg, store, frontier, visited):
+    """Persist recovered secrets and queue only named authentication identities."""
+    try:
+        store.upsert(collected)
+    except Exception:
+        pass
+    for cap in collected:
+        if not (isinstance(cap, Credential) and cap.secret and cap.principal
+                and cap.auth_usable):
+            continue
+        domain = cap.domain or active_cfg.domain
+        account = cap.principal
+        if domain and account.casefold().endswith("@" + domain.casefold()):
+            account = account[:-(len(domain) + 1)]
+        elif "\\" in account and account.split("\\", 1)[0].casefold() == (domain or "").casefold():
+            account = account.split("\\", 1)[1]
+        key = (account.casefold(), (domain or "").casefold())
+        if key not in visited:
+            selector = (cap.principal if account != cap.principal else
+                        f"{account}@{domain}" if domain else account)
+            frontier.append(_Identity(selector, account, domain,
+                                      machine=bool(cap.is_machine)))
+
+
+def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
+                        verdicts, store, frontier, visited, event, path, ctx_holder):
+    """Execute causal capability paths while keeping their rollback deferred.
+
+    Each candidate is independently fenced and budgeted. A failed path may be
+    followed by another only after every mutation was verifiably torn down.
+    """
+    bindings = {}
+    for verdict in verdicts:
+        if not getattr(verdict, "eligible_for_autoexploit", False):
+            continue
+        technique = getattr(verdict, "technique", None)
+        executor = get_executor(technique)
+        if executor is None or not (executor.pre and executor.eff):
+            continue
+        finding = NormalizedFinding(source={}, finding_id="autopwn-chain-" + str(technique),
+                                    host=getattr(verdict, "host", None), technique=technique,
+                                    technique_class=executor.technique_class, entity={})
+        overrides = params.get(technique, {})
+        finding._overrides = overrides
+        try:
+            specs = executor.param_specs(ctx, finding)
+            vals = {s.name: overrides.get(s.name, s.recommended) for s in specs}
+            outside = [h for h in resolved_destinations(active_cfg, finding, specs, vals)
+                       if not fence.contains(h)]
+            if outside:
+                for dest in outside:
+                    event("skipped_out_of_scope", technique=technique,
+                          target=host_name(dest), in_scope=False)
+                continue
+            resolve_params(specs, overrides)
+        except Exception:
+            continue
+        bindings[executor] = finding
+    if len(bindings) < 2:
+        return False
+
+    executed = []
+
+    def before_edge(edge, edge_ctx, finding):
+        overrides = finding._overrides
+        specs = edge.param_specs(edge_ctx, finding)
+        vals = {s.name: overrides.get(s.name, s.recommended) for s in specs}
+        outside = [h for h in resolved_destinations(edge_ctx.config, finding, specs, vals)
+                   if not fence.contains(h)]
+        if outside:
+            for dest in outside:
+                event("skipped_out_of_scope", technique=edge.technique,
+                      target=host_name(dest), in_scope=False)
+            raise PlanStopped("out_of_scope")
+        admission.expand()
+        ctx_holder[0] = edge_ctx
+        executed.append((edge, finding))
+        event("executed_hop", technique=edge.technique, target=finding.host, in_scope=True)
+
+    def before_teardown(edge, edge_ctx):
+        ctx_holder[0] = edge_ctx
+
+    engine = ChainEngine(list(bindings), goal=goal,
+                         allow_destructive=active_cfg.allow_destructive,
+                         before_edge=before_edge, before_teardown=before_teardown)
+    candidates = [candidate for candidate in engine.search(ctx, bindings.get)
+                  if 1 < len(candidate) <= admission.max_hops - admission.expansions]
+    for candidate in candidates:
+        admission.check()
+        executed.clear()
+        collected = []
+        chain_ctx = replace(ctx, output_dir=ctx.output_dir / ("autopwn-chain-" + uuid.uuid4().hex))
+        chain_ctx.on_capabilities = lambda caps: collected.extend(c for c in caps if c is not None)
+        try:
+            report = engine.run(chain_ctx, bindings.get, candidate_paths=[candidate])
+        except BaseException as exc:             # teardown was drained inside ChainEngine
+            if executed:
+                edge, finding = executed[-1]
+                event("hop_interrupted", technique=edge.technique, target=finding.host,
+                      rollback=("dirty" if engine.last_interruption_clean is False else "unknown"))
+            if engine.last_interruption_clean is False:
+                event("rollback_dirty_halt", rollback="dirty", in_scope=True)
+                raise _LoopHalt("rollback_halt")
+            raise _LoopHalt(exc.code if isinstance(exc, PlanStopped) else
+                            "interrupted" if isinstance(exc, KeyboardInterrupt) else "execution_failed")
+        for (edge, finding), receipt in zip(executed, report.receipts):
+            mutation = receipt.get("mutation") or {}
+            applied = bool(mutation.get("applied"))
+            rollback = ("not_applicable" if not applied else
+                        "verified" if (mutation.get("rollback") or {}).get("verified") else "dirty")
+            complete = bool(receipt.get("complete"))
+            path.append({"technique": edge.technique, "target": finding.host,
+                         "principal": active_cfg.username or "", "mutating": bool(edge.mutating),
+                         "rollback": rollback, "complete": complete,
+                         "reached_goal": report.reached and report.clean
+                         and goal in edge.eff and complete})
+            event("hop_result", technique=edge.technique, target=finding.host,
+                  rollback=rollback, in_scope=True)
+        if not report.clean:
+            event("rollback_dirty_halt", rollback="dirty", in_scope=True)
+            raise _LoopHalt("rollback_halt")
+        _extend_frontier(collected, active_cfg, store, frontier, visited)
+        if report.reached:
+            edge, finding = executed[-1]
+            event("goal_reached", technique=edge.technique, target=finding.host, in_scope=True)
+            return True
+    return False
+
+
 def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
                        verdicts, store, frontier, visited, event, path):
     """Execute every eligible, goal-directed, fully-fenced hop for one identity.
@@ -758,6 +894,9 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         applied, verified = _rollback_status(ctx)
         rollback = ("not_applicable" if not applied else "verified" if verified else "dirty")
         complete = bool(receipt.get("complete"))
+        if goal in states.CAPABILITY_BACKED_BASE_STATES:
+            reaches_goal = reaches_goal and any(
+                cap.state == goal and cap.secret and cap.value for cap in collected)
         path.append({"technique": technique, "target": host, "principal": principal,
                      "mutating": bool(executor.mutating), "rollback": rollback,
                      "complete": complete, "reached_goal": reaches_goal and complete})
@@ -767,26 +906,7 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         if applied and not verified:
             event("rollback_dirty_halt", technique=technique, target=host, rollback="dirty")
             raise _LoopHalt("rollback_halt")
-        # Collect produced credentials (Phase 2 store) and extend the frontier.
-        try:
-            store.upsert(collected)
-        except Exception:
-            pass                                       # store errors stay private
-        for cap in collected:
-            if (isinstance(cap, Credential) and cap.secret and cap.principal
-                    and cap.auth_usable):
-                domain = cap.domain or active_cfg.domain
-                account = cap.principal
-                if domain and account.casefold().endswith("@" + domain.casefold()):
-                    account = account[:-(len(domain) + 1)]
-                elif "\\" in account and account.split("\\", 1)[0].casefold() == (domain or "").casefold():
-                    account = account.split("\\", 1)[1]
-                key = (account.casefold(), (domain or "").casefold())
-                if key not in visited:
-                    selector = (cap.principal if account != cap.principal else
-                                f"{account}@{domain}" if domain else account)
-                    frontier.append(_Identity(selector, account, domain,
-                                              machine=bool(cap.is_machine)))
+        _extend_frontier(collected, active_cfg, store, frontier, visited)
         if reaches_goal and complete:
             event("goal_reached", technique=technique, target=host, in_scope=True)
             return True
