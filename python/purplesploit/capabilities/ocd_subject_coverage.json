@@ -13,6 +13,7 @@
     {"category": "no_creds", "subject": "TimeRoasting", "module_scope": "PARTIAL", "executors": ["TIMEROAST"]},
     {"category": "valid_user", "subject": "Password Spray", "module_scope": "PARTIAL", "modules": ["ad/kerbrute"]},
     {"category": "valid_user", "subject": "ASREPRoast", "module_scope": "COMPLETE", "executors": ["ASREP"]},
+    {"category": "low_access", "subject": "Search files", "module_scope": "PARTIAL", "executors": ["HOST-FILE-SEARCH"]},
     {"category": "authenticated", "subject": "Kerberoasting", "module_scope": "COMPLETE", "executors": ["KERBEROAST"]},
     {"category": "authenticated", "subject": "Coerce", "module_scope": "PARTIAL", "executors": ["COERCION"]},
     {"category": "authenticated", "subject": "Classic Enumeration (users, shares, ACL, delegation, ...)", "module_scope": "PARTIAL", "modules": ["network/nxc_ldap", "network/nxc_smb"]},

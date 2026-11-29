@@ -381,6 +381,7 @@ def test_registry_covers_all_implemented_techniques():
         "SHARE-LOOT", "GMSA-READ", "SAM-DUMP", "LSA-DUMP",     # credential reads
         "PASS-THE-HASH",                                         # NT-hash login
         "TIMEROAST",                                             # targeted MS-SNTP hash
+        "HOST-FILE-SEARCH",                                      # bounded WinRM file search
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure

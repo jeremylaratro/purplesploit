@@ -59,7 +59,9 @@ def test_item_claims_are_exact_and_unmapped_items_stay_visible():
     assert by_id["acl/0/2"].recipe_verified
     assert by_id["no_creds/2/0"].modules == ("recon/dns",)
     assert not by_id["no_creds/2/0"].recipe_verified
-    assert by_id["low_access/3/0"].module_scope == "UNMAPPED"
+    assert by_id["low_access/3/0"].module_scope == "PARTIAL"
+    assert by_id["low_access/3/0"].executors == ("HOST-FILE-SEARCH",)
+    assert by_id["low_access/3/0"].recipe_verified
     assert "OCD items: 707 total" in ocd.item_report()
 
 

@@ -7,6 +7,7 @@ contract, not a special case for a particular technique pair.
 from __future__ import annotations
 
 import json
+import base64
 import ast
 from itertools import permutations, product
 from pathlib import Path
@@ -464,6 +465,57 @@ def test_real_share_secret_pivots_across_scan_rounds(
         path.read_text() for path in tmp_path.glob("autopwn-*.jsonl"))
     assert all(secret not in public for secret in
                (EXEC_SECRET, share_password, CRACKED, next_password))
+
+
+def test_onhost_search_credential_rescans_and_reaches_da(
+        tmp_path, monkeypatch):
+    """The real WinRM search executor feeds a second real executor after a rescan."""
+    from purplesploit.validation.executors import onhost_search
+
+    pivot_password = "neutral-onhost-pivot-secret"
+    nonce = "abcdef0123456789abcdef01"
+    monkeypatch.setattr(onhost_search.secrets, "token_hex", lambda length: nonce)
+    path = r"C:\Users\Public\.env"
+    data = f"USER=lab.example\\pivot\nPASS={pivot_password}\n".encode()
+    file_row = (f"WINRM {HOST} {nonce}|F|"
+                + base64.b64encode(path.encode()).decode() + "|"
+                + base64.b64encode(data).decode())
+    scanned = []
+
+    def discover(ctx, hosts):
+        scanned.append(ctx.config.username)
+        if ctx.config.username == "operator":
+            assert ctx.config.password == EXEC_SECRET
+            return [Verdict("HOST-FILE-SEARCH", HOST)]
+        if ctx.config.username == "pivot":
+            assert ctx.config.password == pivot_password
+            return [Verdict("DCSYNC", DC)]
+        raise AssertionError(ctx.config.username)
+
+    def hook(argv):
+        if argv[:2] == ["nxc", "winrm"]:
+            return RunResult(0, stdout=file_row + f"\nWINRM {HOST} {nonce}|D|1|1|false")
+        if argv[:2] == ["nxc", "smb"]:
+            return RunResult(0, stdout=f"SMB {DC} [+] lab.example\\pivot")
+        if argv[0] == "impacket-secretsdump":
+            assert "pivot" in argv[-1]
+            return RunResult(0, stdout=(
+                "krbtgt:502:aad3b435b51404eeaad3b435b51404ee:"
+                "0123456789abcdef0123456789abcdef:::"))
+        return RunResult(0)
+
+    cfg = exec_cfg(tmp_path)
+    report = autopwn.execute(
+        cfg, scope=[f"{DC},{HOST}"], runner=ExecRunner(hook),
+        discover=discover, dangerous=True, warn_fn=lambda message: None,
+        params={"HOST-FILE-SEARCH": {"root": r"C:\Users\Public"}}, max_hops=2)
+    assert report["status"] == "goal_reached"
+    assert scanned == ["operator", "pivot"]
+    assert [hop["technique"] for hop in report["executed_path"]] == [
+        "HOST-FILE-SEARCH", "DCSYNC"]
+    public = json.dumps(report) + "".join(
+        p.read_text() for p in tmp_path.glob("autopwn-*.jsonl"))
+    assert pivot_password not in public and path not in public
 
 
 @pytest.mark.parametrize("protocol", ["smb", "nfs"])

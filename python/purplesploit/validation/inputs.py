@@ -47,6 +47,7 @@ TARGET_PARAM = {
     # SIGNING-RELAY: --target is the host scope to assess signing posture on (like SHARE-LOOT).
     "SIGNING-RELAY": "hosts",
     "TIMEROAST": "dc_host",
+    "HOST-FILE-SEARCH": "target_host",
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.

@@ -6,12 +6,12 @@ and a strict claim file. Run `python -m purplesploit.capabilities.ocd --items`
 to inspect every row. The source digest is
 `08873e1f4392ca860f9cca9ce5a69ee432dd8ab0a0e1163f303d68cc23e9d3a2`.
 
-Current item status: **5 explicitly implemented, 1 partial, 701 unmapped**.
+Current item status: **5 explicitly implemented, 2 partial, 700 unmapped**.
 The first claims bind exact map commands to existing code: DNS zone transfer,
 AS-REP roasting, ESC1 certificate request, NetExec Pass the Hash, and DCSync.
 These are audited examples of the claim contract, not a claim that the entire
 subject or all alternative commands are implemented. The subject audit is now
-4 complete, 45 partial, 79 unmapped; a subject status does not silently fill
+4 complete, 46 partial, 78 unmapped; a subject status does not silently fill
 its item rows.
 
 An item may be a command spelling, a concept, or a distinct technique. Several
@@ -22,10 +22,13 @@ and duplicate claims. The build script regenerates the index from the pinned
 taxonomy and its test compares every row and source hash.
 
 Next executable slices should classify the remaining items into distinct
-techniques and command alternatives, then implement the missing modules. The
-`low_access / Search files` map item is still unmapped: SHARE-LOOT covers SMB
-and NFS discovery/crawl, while the map's `findstr` command is an on-host file
-search. TimeRoasting was unmapped in the baseline; its upstream `timeroast.py`
+techniques and command alternatives, then implement the missing modules.
+The `low_access / Search files` item is now **partial**: the independent
+HOST-FILE-SEARCH executor reads text/XML/INI/config/dotenv files through
+operator-selected WinRM scope and can hand off a named account after SMB login.
+It does not parse compressed DOCX content or claim every alternative invocation
+of the map's `findstr` command. SHARE-LOOT remains the separate SMB/NFS crawl.
+TimeRoasting was unmapped in the baseline; its upstream `timeroast.py`
 tool was not provisioned as an operator command. A temporary copy of the script
 was run in the Kali test container against the owned lab with RIDs 1000–1100,
 rate 30/s, and a five-second no-response limit. It returned one NTP hash for
