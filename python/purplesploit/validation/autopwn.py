@@ -531,7 +531,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     if discover is None:
         def discover(ctx, hosts):
             return discovery.build_verdicts(ctx, hosts, allow_destructive=True,
-                                            params=params)
+                                            params=params, route_by_params=True)
     base_cfg = cfg
     start_principal = cfg.username or ""
     warning = _execute_warning(fence, goal)
