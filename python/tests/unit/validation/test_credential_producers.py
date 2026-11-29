@@ -190,21 +190,25 @@ def test_identity_metadata_uses_captured_principal(principal, domain, machine, t
 
 
 def test_ticket_snapshot_lifetime_follows_threaded_value(tmp_path):
-    edge, ctx, finding, overrides, runner = _setup("RBCD", tmp_path)
-    artifact = {"_reveal": [SecretReveal("RBCD", "ccache_base64", "Administrator",
-                                        base64.b64encode(b"ticket bytes").decode())]}
-    cap, = edge.produced(ctx, finding, {}, artifact)
-    assert edge.produced(ctx, finding, {}, artifact)[0] is cap  # stable reads
-    copied = replace(cap, provenance=("RBCD",))
-    threaded, env = ChainEngine._thread_caps(edge, {cap.state: _StateEntry(copied, "RBCD")})
-    path = Path(cap.value)
-    assert path.read_bytes() == b"ticket bytes" and env["KRB5CCNAME"] == str(path)
-    del cap, copied, artifact
-    gc.collect()
-    assert Path(threaded["ccache"]).read_bytes() == b"ticket bytes"
-    # Drop the ancillary objects too: different Python versions retain a
-    # temporary reference to the test call's cache until the frame unwinds.
-    del threaded, env, ctx, edge, finding, overrides, runner
+    def consume_then_release():
+        edge, ctx, finding, overrides, runner = _setup("RBCD", tmp_path)
+        artifact = {"_reveal": [SecretReveal("RBCD", "ccache_base64", "Administrator",
+                                            base64.b64encode(b"ticket bytes").decode())]}
+        cap, = edge.produced(ctx, finding, {}, artifact)
+        assert edge.produced(ctx, finding, {}, artifact)[0] is cap  # stable reads
+        copied = replace(cap, provenance=("RBCD",))
+        threaded, env = ChainEngine._thread_caps(
+            edge, {cap.state: _StateEntry(copied, "RBCD")})
+        path = Path(cap.value)
+        assert path.read_bytes() == b"ticket bytes" and env["KRB5CCNAME"] == str(path)
+        del cap, copied, artifact
+        gc.collect()
+        assert Path(threaded["ccache"]).read_bytes() == b"ticket bytes"
+        # Return only a plain Path. The helper frame releases all runtime
+        # owners, including temporary references retained by a Python version.
+        return path
+
+    path = consume_then_release()
     gc.collect()
     assert not path.exists()
 
