@@ -59,10 +59,17 @@ def test_item_claims_are_exact_and_unmapped_items_stay_visible():
     assert by_id["acl/0/2"].recipe_verified
     assert by_id["no_creds/2/0"].modules == ("recon/dns",)
     assert not by_id["no_creds/2/0"].recipe_verified
+    assert by_id["adcs/0/2"].modules == ("validation/adcs_inventory",)
+    assert by_id["adcs/0/2"].module_scope == "IMPLEMENTED"
     assert by_id["low_access/3/0"].module_scope == "PARTIAL"
     assert by_id["low_access/3/0"].executors == ("HOST-FILE-SEARCH",)
     assert by_id["low_access/3/0"].recipe_verified
     assert "OCD items: 707 total" in ocd.item_report()
+
+
+def test_validation_module_ref_resolves_without_directory_escape():
+    assert ocd._module_file("validation/adcs_inventory").is_file()
+    assert not ocd._module_file("validation/../../capabilities/ocd").is_file()
 
 
 def test_item_claims_reject_unknown_duplicate_and_stale_refs(tmp_path):

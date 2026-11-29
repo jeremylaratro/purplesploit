@@ -17,7 +17,8 @@ from .identity import credential_scope, CredentialScopeError
 from .orchestrator import (ValidationOrchestrator, ConfirmationProvider, Choice,
                            AutoConfirm)
 from .executors import is_implemented, get_executor, IMPLEMENTED
-from .executors.base import ValidationPlan, SecretReveal
+from .executors.base import (AuthorizedLabProvider, ExecutorContext, SubprocessRunner,
+                             ValidationPlan, SecretReveal)
 from .inputs import finding_from_inputs, InputError
 from .engine import da_in_minutes, default_edges
 from . import states, proof
@@ -124,6 +125,15 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
     return ValidationConfig(**kwargs)
 
 
+def build_inventory_config(args: argparse.Namespace) -> ValidationConfig:
+    """Keep the read-only inventory command free of unrelated attack flags."""
+    return ValidationConfig(
+        domain=args.domain, dc_ip=args.dc_ip, username=args.user,
+        password=args.password, nt_hash=args.hash, output_dir=Path(args.output),
+        cred_store_dir=args.cred_store_dir, cred_store_file=args.cred_store_file,
+        authorized=not args.unauthorized, tool_timeout_s=args.timeout)
+
+
 class DispatchParser(argparse.ArgumentParser):
     def parse_args(self, args=None, namespace=None):
         args = list(sys.argv[1:] if args is None else args)
@@ -132,7 +142,8 @@ class DispatchParser(argparse.ArgumentParser):
         i = 0
         while i < len(args):
             token = args[i]
-            if token in {"pipeline", "run", "chain", "discover", "autopwn", "creds"}:
+            if token in {"pipeline", "run", "chain", "discover", "autopwn",
+                         "adcs-inventory", "creds"}:
                 args.insert(0, args.pop(i))
                 break
             if not token.startswith("-"):
@@ -227,6 +238,22 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--exploit", action="store_true",
                           help="auto-exploit the eligible techniques (verified + viable + complete + "
                                "non-mutating unless --allow-destructive); discovery alone is read-only")
+    inventory = commands.add_parser(
+        "adcs-inventory",
+        help="read-only Certipy CA/template inventory; save normalized JSON")
+    inventory.add_argument("--domain", required=True)
+    inventory.add_argument("--dc-ip", required=True)
+    inventory.add_argument("--user")
+    inventory.add_argument("--password")
+    inventory.add_argument("--hash")
+    inventory.add_argument("--as-cred", metavar="SELECTOR")
+    inventory.add_argument("--output", default="./validation-run")
+    inventory.add_argument("--cred-store-dir")
+    inventory.add_argument("--cred-store-file")
+    inventory.add_argument("--unauthorized", action="store_true")
+    inventory.add_argument("--timeout", type=int, default=300)
+    inventory.add_argument("--vulnerable", action="store_true",
+                           help="show only Certipy's vulnerable CA/templates")
     # Permit --execute to fail with the Phase 4b error even without auth/scope.
     import copy
     planner_shared = copy.deepcopy(shared)
@@ -391,14 +418,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         json.dump(report, sys.stdout, indent=2)
         sys.stdout.write('\n')
         return status
-    config = build_config(args)
+    config = (build_inventory_config(args) if args.command == "adcs-inventory"
+              else build_config(args))
     if args.as_cred is not None:
         try:
             with credential_scope(config, args.as_cred) as (active, credential):
                 # Only public identity metadata goes to the live banner.
                 identity = f"{active.username}@{active.domain}"
                 source = credential["source_technique"]
-                print(f"now acting as {identity} [source: {source}]")
+                print(f"now acting as {identity} [source: {source}]",
+                      file=sys.stderr if args.command == "adcs-inventory" else sys.stdout)
                 return _dispatch(args, active)
         except CredentialScopeError as exc:
             json.dump({"errors": [str(exc)]}, sys.stdout)
@@ -408,6 +437,20 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
+    if args.command == "adcs-inventory":
+        from .adcs_inventory import run_inventory
+        ctx = ExecutorContext(
+            config, SubprocessRunner(default_timeout=config.tool_timeout_s),
+            AuthorizedLabProvider(config.authorized), config.output_dir)
+        report = run_inventory(ctx, vulnerable_only=args.vulnerable)
+        try:
+            proof.write_receipt(report, config.output_dir / "adcs-inventory.json")
+        except OSError:
+            report = {"schema": "purplesploit.adcs-inventory.v1",
+                      "status": "inconclusive", "reason": "output_error"}
+        json.dump(report, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0 if report["status"] == "complete" else 2
     confirmer = AutoConfirm() if args.yes else InteractivePrompt()
     orch = ValidationOrchestrator(config, confirmer=confirmer)
     if config.collect_creds:

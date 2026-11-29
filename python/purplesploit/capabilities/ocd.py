@@ -30,6 +30,7 @@ _SUBJECT_PATH = Path(__file__).with_name("ocd_subject_coverage.json")
 _ITEM_INDEX_PATH = Path(__file__).with_name("ocd_items.json")
 _ITEM_CLAIMS_PATH = Path(__file__).with_name("ocd_item_coverage.json")
 _MODULES_ROOT = Path(__file__).resolve().parent.parent / "modules"
+_PACKAGE_ROOT = _MODULES_ROOT.parent
 
 STATUSES = ("HAVE", "PARTIAL", "STUB", "GAP")
 
@@ -105,7 +106,13 @@ def categories(path: Path | None = None) -> list[Category]:
 
 
 def _module_file(ref: str) -> Path:
-    """Resolve a 'category/name' ref to its module file path."""
+    """Resolve a module ref, including operator validation modules, to a file."""
+    path = Path(ref)
+    parts = path.parts
+    if path.is_absolute() or not parts or any(part in (".", "..") for part in parts):
+        return _MODULES_ROOT / "__invalid__.py"
+    if parts[0] == "validation":
+        return _PACKAGE_ROOT / f"{ref}.py"
     return _MODULES_ROOT / f"{ref}.py"
 
 
