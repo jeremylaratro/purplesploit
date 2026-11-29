@@ -1,6 +1,6 @@
 """ADCS-ESC3: Enrollment Agent certificate -> on-behalf-of victim certificate.
 
-GOAD proved that the first ``req -template <template>`` issues an Enrollment
+The first ``req -template <template>`` issues an Enrollment
 Agent cert for the operator. Second ``req -template <on_behalf_template> -pfx
 <agent.pfx> -on-behalf-of '<DOMAIN>\\<victim>'`` issues the victim cert, subject
 to enrollment-agent restrictions. Both requests are assumed to emit ESC1's
@@ -18,7 +18,7 @@ class ADCSESC3Executor(ADCSRequestExecutor):
     verified_recipe = True
     template_default = ""
     template_description = "Enrollment Agent template used for the first certificate."
-    recipe_ref = ("GOAD-verified ADCS-ESC3: req Enrollment Agent -> req -pfx <EA> "
+    recipe_ref = ("ADCS-ESC3: req Enrollment Agent -> req -pfx <EA> "
                   "-on-behalf-of <DOMAIN\\victim> -> auth (PKINIT) -> nxc smb --use-kcache; "
                   "verified destruction of both issued PFXs and the cache")
 
