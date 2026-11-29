@@ -65,6 +65,7 @@ def test_eligibility_gate(tmp_path, monkeypatch):
         "BRONZE-BIT": ProbeResult(viable=True, reason="deleg"),            # viable but UNVERIFIED
         "ASREP": ProbeResult(viable=False, reason="preauth on"),          # not viable
         "LAPS": ProbeResult(viable=True, unknown=True, reason="?"),        # unknown
+        "SHARE-LOOT": ProbeResult(viable=True, reason="share read applicable"),
     }
     monkeypatch.setattr(discovery.probes_mod, "run_probes",
                         _fake_probes(mapping, ProbeResult(viable=True, unknown=True, reason="?")))
@@ -76,6 +77,7 @@ def test_eligibility_gate(tmp_path, monkeypatch):
     assert v["BRONZE-BIT"].eligible_for_autoexploit is False and v["BRONZE-BIT"].viable is True     # unverified
     assert v["ASREP"].eligible_for_autoexploit is False and v["ASREP"].viable is False
     assert v["LAPS"].eligible_for_autoexploit is False and v["LAPS"].unknown is True                # review #2
+    assert v["SHARE-LOOT"].eligible_for_autoexploit is True and v["SHARE-LOOT"].mutating is False
 
 
 def test_mutating_eligible_only_with_allow_destructive(tmp_path, monkeypatch):

@@ -118,6 +118,16 @@ def test_read_only_invariant_only_read_methods_called(tmp_path):
     _run(_cfg(), tmp_path, reader)
     used = {c[0] for c in reader.calls}
     assert used <= {"list_shares", "list_dir", "read_file", "close"}   # all READ ops; no write/delete/mkdir
+
+
+def test_bounded_crawl_visits_file_share_before_admin_share(tmp_path):
+    reader = _FakeReader(["ADMIN$", "C$", "public"], {("public", ""): []})
+    receipt = _run(_cfg(share_max_shares=1), tmp_path, reader)
+    assert receipt["terminal_fact"]["per_share"][0]["share"] == "public"
+    assert ("list_dir", "public", "") in reader.calls
+    assert not any(call[0] == "list_dir" and call[1] in ("ADMIN$", "C$")
+                   for call in reader.calls)
+    assert receipt["terminal_fact"]["coverage"]["shares_omitted"] == 2
     # and the interface itself exposes no write verb
     assert not any(hasattr(ShareReader, m) for m in ("put_file", "write", "delete", "mkdir", "rename"))
 
