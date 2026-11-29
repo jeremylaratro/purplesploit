@@ -1302,7 +1302,7 @@ def test_bloodhound_rescan_derives_fenced_fqdn_from_dc_ip(tmp_path):
     ({"password": "collection-pw-93"}, "-p", "collection-pw-93"),
     ({"nt_hash": "a" * 32}, "--hashes", ":" + "a" * 32),
     ({"aes_key": "b" * 64}, "-aesKey", "b" * 64),
-    ({}, "-k", "-no-pass"),
+    ({"use_kerberos_cache": True}, "-k", "-no-pass"),
 ])
 def test_bloodhound_rescan_routes_auth_in_private_collector_only(
         tmp_path, monkeypatch, auth, flag, value):
@@ -1331,6 +1331,19 @@ def test_bloodhound_rescan_routes_auth_in_private_collector_only(
     assert graph is not None
     assert runner.argv[runner.argv.index(flag) + 1] == value
     assert not list(tmp_path.glob(".bh-*"))
+
+
+def test_bloodhound_rescan_does_not_use_ambient_cache(tmp_path, monkeypatch):
+    from purplesploit.validation.bloodhound_collect import collect_identity_graph
+    monkeypatch.setenv("KRB5CCNAME", str(tmp_path / "ambient.ccache"))
+    cfg = exec_cfg(tmp_path, password=None)
+
+    class NoCollector:
+        def run(self, argv, *, timeout=None, cwd=None):
+            raise AssertionError("ambient cache must not start collection")
+
+    assert collect_identity_graph(cfg, NoCollector(),
+                                  autopwn.ScopeFence.parse(hosts=[DC, HOST]), 5) is None
 
 
 def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):

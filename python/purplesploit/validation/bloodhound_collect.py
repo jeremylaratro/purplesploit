@@ -62,7 +62,7 @@ def collect_identity_graph(cfg, runner, fence, timeout):
     else:
         # credential_scope materializes a private KRB5CCNAME for ccache creds.
         import os
-        if not os.environ.get("KRB5CCNAME"):
+        if not cfg.use_kerberos_cache or not os.environ.get("KRB5CCNAME"):
             return None
         auth = ["-k", "-no-pass"]
     argv = ["bloodhound-python", "-c", "ACL,Group,ObjectProps", "--zip",
