@@ -83,8 +83,12 @@ def candidate_findings(cfg, hosts, *, params=None,
             # Do not probe/execute the same CA or DC once per unrelated scope
             # host, or label the receipt with that unrelated host.
             bound = overrides if isinstance(overrides, dict) else {}
-            primary = next((bound[name] for name in
-                            ("target_host", "dc_host", "ca_host", "hosts")
+            # ADCS findings are anchored to the CA. The proof target can be a
+            # different DC; routing by target_host would suppress the CA probe.
+            selectors = (("ca_host", "target_host", "dc_host", "hosts")
+                         if tech.startswith("ADCS-") else
+                         ("target_host", "dc_host", "ca_host", "hosts"))
+            primary = next((bound[name] for name in selectors
                             if isinstance(bound.get(name), str) and bound[name].strip()),
                            None)
             if primary is None and tech in {"DCSYNC", "NTDS-DUMP", "DPAPI-BACKUP-KEY", "GMSA-READ"}:

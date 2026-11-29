@@ -18,7 +18,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import discovery, probes, states
+from . import discovery, probes, proof, states
 from .adcs_candidates import project_esc1_verdicts
 from .bloodhound_collect import collect_identity_graph
 from .bloodhound_candidates import project_acl_verdicts, project_da_verdicts
@@ -864,6 +864,18 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
                                       machine=bool(cap.is_machine)))
 
 
+def _persist_receipt(output_dir, hop_number, receipt):
+    """Keep the public per-hop proof for independent scoring after an operator run."""
+    if not isinstance(receipt, dict) or receipt.get("schema") != proof.PROOF_SCHEMA:
+        return None
+    technique = receipt.get("technique")
+    if not isinstance(technique, str) or technique not in IMPLEMENTED:
+        return None
+    name = f"autopwn-{hop_number:03d}-{technique}.json"
+    proof.write_receipt(receipt, Path(output_dir) / "receipts" / name)
+    return f"receipts/{name}"
+
+
 def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
                         verdicts, store, frontier, visited, event, path, ctx_holder,
                         identity=None):
@@ -957,11 +969,15 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
             rollback = ("not_applicable" if not applied else
                         "verified" if (mutation.get("rollback") or {}).get("verified") else "dirty")
             complete = bool(receipt.get("complete"))
-            path.append({"technique": edge.technique, "target": finding.host,
+            entry = {"technique": edge.technique, "target": finding.host,
                          "principal": active_cfg.username or "", "mutating": bool(edge.mutating),
                          "rollback": rollback, "complete": complete,
                          "reached_goal": report.reached and report.clean
-                         and goal in edge.eff and complete})
+                         and goal in edge.eff and complete}
+            receipt_ref = _persist_receipt(ctx.output_dir, len(path) + 1, receipt)
+            if receipt_ref:
+                entry["receipt"] = receipt_ref
+            path.append(entry)
             event("hop_result", technique=edge.technique, target=finding.host,
                   rollback=rollback, in_scope=True)
         if not report.clean:
@@ -1056,9 +1072,13 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
                 cap.state == goal and cap.value and
                 (cap.secret or goal == states.S_DOMAIN_HASHES)
                 for cap in collected)
-        path.append({"technique": technique, "target": host, "principal": principal,
+        entry = {"technique": technique, "target": host, "principal": principal,
                      "mutating": bool(executor.mutating), "rollback": rollback,
-                     "complete": complete, "reached_goal": reaches_goal and complete})
+                     "complete": complete, "reached_goal": reaches_goal and complete}
+        receipt_ref = _persist_receipt(ctx.output_dir, len(path) + 1, receipt)
+        if receipt_ref:
+            entry["receipt"] = receipt_ref
+        path.append(entry)
         event("hop_result", technique=technique, target=host, rollback=rollback,
               in_scope=True)
         # Advance ONLY on a verified rollback; a dirty mutation HALTS the loop.

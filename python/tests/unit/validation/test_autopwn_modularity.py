@@ -454,6 +454,12 @@ def test_real_share_secret_pivots_across_scan_rounds(
                 ["SHARE-LOOT", "ASREP", third.technique, "DCSYNC"])
     assert report["status"] == "goal_reached"
     assert [hop["technique"] for hop in report["executed_path"]] == expected
+    for hop in report["executed_path"]:
+        if hop["technique"] == third.technique:
+            continue  # synthetic hop returns no proof.v1 receipt
+        receipt_path = tmp_path / hop["receipt"]
+        assert receipt_path.is_file()
+        assert json.loads(receipt_path.read_text())["schema"] == "adlab.plan003.proof.v1"
     assert scanned == (["operator", "share_user"] if depth == 2 else
                        ["operator", "share_user", "svc", "third_user"])
     if protocol == "smb":
