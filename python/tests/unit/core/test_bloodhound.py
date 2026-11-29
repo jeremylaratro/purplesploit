@@ -2,10 +2,11 @@
 
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
-from purplesploit.core.attack_graph import AttackGraph, NodeType
+from purplesploit.core.attack_graph import AttackGraph, EdgeType, NodeType
 from purplesploit.interop.bloodhound import export_bloodhound, import_bloodhound
 
 
@@ -110,3 +111,49 @@ def test_directory_fixture_boundary(tmp_path):
     (tmp_path / "users.json").write_text(json.dumps(source["users"]))
     graph = import_bloodhound(tmp_path)
     assert len(graph.get_nodes_by_type(NodeType.USER)) == 1
+
+
+def test_acl_rights_preserve_multiple_aces_and_object_types():
+    source = {
+        "users": [{"ObjectIdentifier": "user-a", "Properties": {"name": "ALICE@LAB"}},
+                  {"ObjectIdentifier": "user-b", "Properties": {"name": "BOB@LAB"},
+                   "Aces": [
+                       {"PrincipalSID": "user-a", "PrincipalType": "User",
+                        "RightName": "GenericAll", "IsInherited": False},
+                       {"PrincipalSID": "user-a", "PrincipalType": "User",
+                        "RightName": "WriteDacl", "IsInherited": True}]}],
+        "ous": [{"ObjectIdentifier": "ou-1", "Properties": {"name": "OU=LAB"},
+                 "Aces": [{"PrincipalSID": "user-a", "PrincipalType": "User",
+                           "RightName": "GenericWrite", "IsInherited": False}]}],
+        "gpos": [{"ObjectIdentifier": "gpo-1", "Properties": {"name": "POLICY"}}],
+        "containers": [{"ObjectIdentifier": "cn-1", "Properties": {"name": "CN=LAB"}}],
+    }
+    graph = import_bloodhound(source)
+    ace_edges = [e for e in graph.edges.values() if e.edge_type == EdgeType.ACL_RIGHT]
+    assert len(ace_edges) == 2
+    by_target = {graph.nodes[e.target_id].metadata["raw_source_id"]: e for e in ace_edges}
+    assert by_target["user-b"].properties["acl_entries"] == [
+        {"right": "GenericAll", "is_inherited": False},
+        {"right": "WriteDacl", "is_inherited": True}]
+    assert by_target["ou-1"].properties["acl_entries"] == [
+        {"right": "GenericWrite", "is_inherited": False}]
+    assert {n.metadata["raw_source_type"] for n in graph.nodes.values()} >= {
+        "User", "OU", "GPO", "Container"}
+    assert set(export_bloodhound(graph)) == {"users", "groups", "computers", "domains"}
+    before = graph.to_dict()
+    import_bloodhound(source, graph)
+    assert graph.to_dict() == before
+
+
+def test_collector_zip_imports_json_members_without_extracting(tmp_path):
+    archive = tmp_path / "collection.zip"
+    with ZipFile(archive, "w") as out:
+        out.writestr("run_users.json", json.dumps({"meta": {"type": "users"}, "data": [
+            {"ObjectIdentifier": "alice", "Properties": {"name": "ALICE@LAB"}}]}))
+        out.writestr("run_groups.json", json.dumps({"meta": {"type": "groups"}, "data": [
+            {"ObjectIdentifier": "admins", "Properties": {"name": "ADMINS@LAB"},
+             "Members": [{"ObjectIdentifier": "alice", "ObjectType": "User"}]}]}))
+        out.writestr("ignored.txt", "not json")
+    graph = import_bloodhound(archive)
+    assert len(graph.nodes) == 2
+    assert relationships(graph) == [("alice", "member_of", "admins")]

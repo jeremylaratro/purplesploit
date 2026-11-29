@@ -3,19 +3,21 @@
 Import accepts a collector {meta: {type}, data: [...]} envelope, a list of
 envelopes, a mapping of type to envelope, a JSON file, or a directory of JSON
 files. Legacy envelopes with an array named after meta.type are also accepted.
-Supported objects: users, groups, computers, domains. Supported relations:
+Supported objects: users, groups, computers, domains, OUs, GPOs, containers.
+Supported relations:
 Members/PrimaryGroupSID, Sessions/PrivilegedSessions/RegistrySessions,
 LocalAdmins (and CE LocalGroups named Administrators or SID ending -544),
-and domain Trusts. MemberOf is principal->group, AdminTo is principal->computer,
-HasSession is computer->user, TrustedBy is trusted domain->trusting domain.
+domain Trusts, and Aces. MemberOf is principal->group, AdminTo is
+principal->computer, HasSession is computer->user, TrustedBy is trusted
+domain->trusting domain. ACL_RIGHT is principal->object, with every distinct
+right preserved in ``acl_entries``; it is candidate path evidence, not proof
+that an exploit succeeded.
 References with a known type create placeholders, updated by later imports.
 Unknown object types/records are retained in graph.metadata for inspection.
 
-Export returns one v5/v6 collector envelope per supported type, for writing to
-separate JSON files. Only nodes carrying raw BloodHound ObjectIdentifiers are
-exported; arbitrary host names are not invented as AD SIDs. This is a supported
-AD subset, not OpenGraph, AzureHound, an ACL exporter, or a promise of full
-collector parity. Generic graph JSON/CSV retain all other node/edge types.
+Export retains the original four object types and relationship subset. ACL
+rights and additional object types remain available in generic graph JSON/CSV;
+this importer does not claim OpenGraph or full collector export parity.
 Raw IDs/types and synthetic stable observation IDs retain source provenance.
 """
 
@@ -23,13 +25,19 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 from purplesploit.core.attack_graph import AttackGraph, EdgeType, NodeType
 
 
 OBJECT_TYPES = {"users": NodeType.USER, "groups": NodeType.GROUP,
                 "computers": NodeType.COMPUTER, "domains": NodeType.DOMAIN}
+IMPORT_TYPES = {**OBJECT_TYPES, "ous": NodeType.RESOURCE,
+                "gpos": NodeType.POLICY, "containers": NodeType.RESOURCE}
+RAW_TYPES = {"ous": "OU", "gpos": "GPO", "containers": "Container"}
 REFERENCE_TYPES = {kind.value: kind for kind in OBJECT_TYPES.values()}
+REFERENCE_TYPES.update({"ou": NodeType.RESOURCE, "gpo": NodeType.POLICY,
+                        "container": NodeType.RESOURCE})
 
 
 def _envelopes(source: Any):
@@ -38,6 +46,20 @@ def _envelopes(source: Any):
         if path.is_dir():
             for child in sorted(path.glob("*.json")):
                 yield from _envelopes(child)
+        elif path.suffix.lower() == ".zip":
+            # Collector archives are consumed in memory. Bound each member to
+            # avoid decompressing an unexpectedly large file into the process.
+            with ZipFile(path) as archive:
+                for member in sorted(archive.infolist(), key=lambda item: item.filename):
+                    if member.is_dir() or not member.filename.lower().endswith(".json"):
+                        continue
+                    if member.file_size > 64 * 1024 * 1024:
+                        raise ValueError("BloodHound JSON member exceeds 64 MiB")
+                    with archive.open(member) as stream:
+                        payload = stream.read(64 * 1024 * 1024 + 1)
+                    if len(payload) > 64 * 1024 * 1024:
+                        raise ValueError("BloodHound JSON member exceeds 64 MiB")
+                    yield from _envelopes(json.loads(payload.decode("utf-8-sig")))
         else:
             yield from _envelopes(json.loads(path.read_text(encoding="utf-8-sig")))
     elif isinstance(source, str):
@@ -77,10 +99,14 @@ def import_bloodhound(source: Any, graph: AttackGraph | None = None) -> AttackGr
         if value not in report["unsupported_records"]:
             report["unsupported_records"].append(value)
 
-    def put(raw_id, node_type, properties=None, provenance=None, placeholder=False):
+    def put(raw_id, node_type, properties=None, provenance=None, placeholder=False,
+            raw_type=None):
         properties = properties or {}
+        if raw_type is None and str(raw_id) in index:
+            raw_type = index[str(raw_id)].metadata.get("raw_source_type")
         metadata = {"source_format": "bloodhound", "raw_source_id": str(raw_id),
-                    "raw_source_type": node_type.value.capitalize(), "placeholder": placeholder}
+                    "raw_source_type": raw_type or node_type.value.capitalize(),
+                    "placeholder": placeholder}
         metadata.update(provenance or {})
         node = graph.add_node(node_type, properties.get("name") or str(raw_id),
                               identifier=f"bloodhound:{raw_id}", properties=properties, metadata=metadata)
@@ -113,7 +139,7 @@ def import_bloodhound(source: Any, graph: AttackGraph | None = None) -> AttackGr
     for envelope in _envelopes(source):
         kind = str(envelope.get("meta", {}).get("type", "")).lower()
         for record in _rows(envelope.get("data", envelope.get(kind, []))):
-            if not isinstance(record, dict) or kind not in OBJECT_TYPES or not record.get("ObjectIdentifier"):
+            if not isinstance(record, dict) or kind not in IMPORT_TYPES or not record.get("ObjectIdentifier"):
                 unsupported(kind, record)
                 continue
             raw_id = str(record["ObjectIdentifier"])
@@ -121,7 +147,8 @@ def import_bloodhound(source: Any, graph: AttackGraph | None = None) -> AttackGr
             provenance = {"source_observation_ids": [f"bloodhound:{digest}"],
                           "source_records": [{"id": raw_id, "type": kind,
                                               "version": envelope.get("meta", {}).get("version")} ]}
-            node = put(raw_id, OBJECT_TYPES[kind], record.get("Properties"), provenance)
+            node = put(raw_id, IMPORT_TYPES[kind], record.get("Properties"), provenance,
+                       raw_type=RAW_TYPES.get(kind))
             pending.append((node, record, provenance))
 
     for node, record, provenance in pending:
@@ -169,6 +196,23 @@ def import_bloodhound(source: Any, graph: AttackGraph | None = None) -> AttackGr
                     link(target, node, EdgeType.TRUSTED_BY, {"trust": trust})
                 if direction not in {"1", "2", "3", "inbound", "outbound", "bidirectional"}:
                     unsupported("trust_direction", trust)
+        for ace in _rows(record.get("Aces", [])):
+            if not isinstance(ace, dict):
+                unsupported("ace", ace)
+                continue
+            sid, right = ace.get("PrincipalSID"), ace.get("RightName")
+            principal_type = str(ace.get("PrincipalType", "")).lower()
+            if not isinstance(sid, str) or not isinstance(right, str) or not sid or not right:
+                unsupported("ace", ace)
+                continue
+            principal = reference({"ObjectIdentifier": sid, "ObjectType": principal_type},
+                                  provenance=provenance)
+            if principal is None:
+                unsupported("ace", ace)
+                continue
+            link(principal, node, EdgeType.ACL_RIGHT,
+                 {"acl_entries": [{"right": right,
+                                   "is_inherited": ace.get("IsInherited") is True}]})
     return graph
 
 

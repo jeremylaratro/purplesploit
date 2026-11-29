@@ -50,6 +50,7 @@ class EdgeType(Enum):
     SESSION_ON = "session_on"            # Session → Computer/host
     SESSION_USER = "session_user"        # Session → User
     ADMIN_TO = "admin_to"                # Principal → Computer/host
+    ACL_RIGHT = "acl_right"              # Principal → AD object; acl_entries names rights
     TRUSTED_BY = "trusted_by"            # Trusted domain → Trusting domain
     IDENTIFIES = "identifies"            # Credential/identity → User
     ASSUMES = "assumes"                  # Identity → Role
@@ -86,7 +87,8 @@ SEVERITY_ORDER = {"unknown": -1, "info": 0, "informational": 0,
 def _merge_properties(existing: dict, incoming: dict) -> None:
     """Merge evidence without dropping provenance or lowering severity."""
     for key, value in incoming.items():
-        if key in {"source_observation_ids", "source_execution_ids", "source_records"}:
+        if key in {"source_observation_ids", "source_execution_ids", "source_records",
+                   "acl_entries"}:
             values = list(existing.get(key, []))
             for item in value:
                 if item not in values:

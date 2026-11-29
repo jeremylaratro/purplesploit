@@ -929,6 +929,18 @@ def test_share_inventory_alone_does_not_reach_looted_credential_goal(tmp_path, m
     assert report["executed_path"][0]["reached_goal"] is False
 
 
+def test_completed_ntds_dump_reaches_capability_backed_goal(tmp_path):
+    records = ("LAB\\Administrator:500:" + "0" * 32 + ":" + "1" * 32 + ":::\n"
+               "LAB\\krbtgt:502:" + "0" * 32 + ":" + "2" * 32 + ":::\n")
+    runner = ExecRunner(lambda argv: RunResult(0, stdout=records)
+                        if argv[0] == "impacket-secretsdump" else RunResult(0, stdout=""))
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict("NTDS-DUMP", DC)],
+                      runner, goal=states.S_DOMAIN_HASHES, max_hops=1)
+    assert report["status"] == "goal_reached"
+    assert report["executed_path"][0]["reached_goal"] is True
+    assert "1" * 32 not in json.dumps(report) + audit_text(tmp_path)
+
+
 def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):
     from .test_chain_engine import _FakeEdge
     front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
