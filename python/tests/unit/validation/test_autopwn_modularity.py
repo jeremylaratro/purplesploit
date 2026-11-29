@@ -642,6 +642,52 @@ def test_retained_esc13_ticket_rescans_same_principal_and_feeds_share_search(
     assert first_receipt["mutation"]["retained"] is True
 
 
+def test_retained_esc1_ticket_rescans_target_identity_and_feeds_dcsync(tmp_path):
+    """The real ESC1 and DCSYNC executors share the generic stored-ticket handoff."""
+    ca = "ca.example.test"
+    scans = []
+    dump_auth = []
+
+    class Runner:
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            if argv[:2] == ["certipy-ad", "req"]:
+                (Path(cwd) / "admin.pfx").write_bytes(b"private-certificate")
+                return RunResult(0, stdout="Successfully requested certificate\n"
+                                 "Saved certificate and private key to 'admin.pfx'\n")
+            if argv[:2] == ["certipy-ad", "auth"]:
+                (Path(cwd) / "admin.ccache").write_bytes(b"private-ticket")
+                return RunResult(0, stdout="Got TGT\n"
+                                 "Saved credential cache to 'admin.ccache'\n")
+            if argv[:2] == ["nxc", "smb"]:
+                return RunResult(0, stdout="SMB [+] example\\admin")
+            if argv[0] == "impacket-secretsdump":
+                dump_auth.append((list(argv), os.environ.get("KRB5CCNAME")))
+                return RunResult(0, stdout="krbtgt:502:aad3b435b51404eeaad3b435b51404ee:"
+                                 "0123456789abcdef0123456789abcdef:::")
+            return RunResult(0, stdout="")
+
+    def discover(ctx, hosts):
+        scans.append((ctx.config.username, ctx.config.use_kerberos_cache))
+        return ([Verdict("ADCS-ESC1", ca)] if ctx.config.username == "operator"
+                else [Verdict("DCSYNC", DC)])
+
+    cfg = exec_cfg(tmp_path, domain="example.test", dc_ip=DC,
+                   extra_targets=[ca], retain_access=True)
+    report = autopwn.execute(
+        cfg, scope=[f"{DC},{ca}"], runner=Runner(), discover=discover,
+        dangerous=True, warn_fn=lambda message: None, max_hops=2,
+        params={"ADCS-ESC1": {"ca": "EXAMPLE-CA", "ca_host": ca,
+                              "template": "EngagementTemplate", "impersonate": "admin",
+                              "target_host": ca}})
+    assert report["goal_reached"] is True
+    assert [step["technique"] for step in report["executed_path"]] == [
+        "ADCS-ESC1", "DCSYNC"]
+    assert report["executed_path"][0]["rollback"] == "retained"
+    assert scans == [("operator", False), ("admin", True)]
+    assert len(dump_auth) == 1 and "-k" in dump_auth[0][0]
+    assert dump_auth[0][1]
+
+
 def test_retained_self_membership_rescans_same_identity_once_for_next_hop(tmp_path):
     """A proved group write can unlock a fresh scan without a new secret."""
     group = "ops-admins.lab.example"

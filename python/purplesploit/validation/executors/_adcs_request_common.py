@@ -18,14 +18,13 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from .. import netresolve, proof, states
-from ..credential_store import CredentialStore
+from .. import netresolve, proof
 from ..recommend import values
 from .adcs_esc1 import (ADCSESC1Executor, _RE_REQ_ISSUED, _RE_AUTH_OK,
                         _RE_NXC_PWNED, _RE_NXC_AUTH_OK)
 from ._reveal_common import pkinit_hashes
 from ._rollback_common import key_material_obligation
-from .base import CAP_CCACHE, CAP_PFX, Credential, StepRecord, redact_argv
+from .base import StepRecord, redact_argv
 
 
 class ADCSRequestExecutor(ADCSESC1Executor):
@@ -34,12 +33,6 @@ class ADCSRequestExecutor(ADCSESC1Executor):
     verified_recipe = False
     template_default = ""
     template_description = ""
-
-    def produced(self, ctx, finding, params, artifact):
-        recovered = super().produced(ctx, finding, params, artifact)
-        if artifact.get("complete"):
-            recovered.extend(artifact.get("_retained_credentials", ()))
-        return recovered
 
     def _auth_binding_ok(self, output, cfg, v):
         """Allow a recipe to demand evidence of the certificate's mapped identity."""
@@ -99,26 +92,8 @@ class ADCSRequestExecutor(ADCSESC1Executor):
         ]
 
     def _retained_credentials(self, ctx, principal, pfx, ccache):
-        """Save both bearer forms before declaring a retained path complete."""
-        if not pfx or not ccache:
-            raise ValueError("missing bearer material")
-        for path in (pfx, ccache):
-            material = Path(path)
-            if not material.is_file() or not material.stat().st_size:
-                raise ValueError("missing bearer material")
-            material.chmod(0o600)
-        account = self._upn(principal, ctx.config.domain)
-        credentials = [
-            Credential(state=states.cred_for(account), channel=channel,
-                       value=str(path), principal=account,
-                       domain=ctx.config.domain, secret_type=kind,
-                       source_technique=self.technique,
-                       auth_usable=(kind == "ccache"))
-            for kind, channel, path in (("pfx", CAP_PFX, pfx),
-                                        ("ccache", CAP_CCACHE, ccache))
-        ]
-        CredentialStore.from_config(ctx.config).upsert(credentials)
-        return credentials
+        return super()._retained_credentials(
+            ctx, self._upn(principal, ctx.config.domain), pfx, ccache)
 
     def execute(self, ctx, finding, params):
         artifact = {"_reveal": []}
@@ -233,4 +208,6 @@ class ADCSRequestExecutor(ADCSESC1Executor):
         errors.append(f"advisory:rotate_credentials:{self._upn(v['impersonate'], cfg.domain)}")
         if serial:
             errors.append(f"advisory:ca_db_revocation_followup:serial={serial}")
-        return finish(terminal, bool(auth_ok and access_ok and mutation["rollback"]["verified"]))
+        return finish(terminal, bool(auth_ok and access_ok
+                                     and mutation["rollback"]["verified"]
+                                     and not cfg.retain_access))

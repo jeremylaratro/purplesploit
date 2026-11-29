@@ -14,6 +14,12 @@ tests. The live owned-lab proof `ADCS-ESC13 → SHARE-LOOT` reused a retained
 ticket in a later CLI invocation; it did not establish Domain Admin. This plan
 extends that narrow proof into a registry-wide compatibility contract.
 
+Implementation update: ESC1 now has the same opt-in, proved PFX/ticket retention
+contract as the other request paths. An execution-level test runs real ESC1 →
+stored-ticket re-scope → real DCSYNC through the generic autopwn loop. This is
+an injected-runner proof of interchangeability; it does not claim an additional
+live-lab ESC1 route.
+
 ## 1. Pairwise contract first
 
 1. Inventory every registered executor's `pre`, `eff`, credential channel,

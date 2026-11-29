@@ -31,7 +31,7 @@ manual or automated use, add `--retain-access` to the execution command. The
 report records `access_lifecycle: retain` and marks retained hops with
 `rollback: retained`; it never labels intentional retention as verified
 cleanup. A failed hop or interruption still attempts cleanup. The current
-retention adapters cover ADCS ESC2, ESC3, ESC6, ESC13, and ESC15 certificate
+retention adapters cover ADCS ESC1, ESC2, ESC3, ESC6, ESC13, and ESC15 certificate
 requests, plus ADD-MEMBER group membership. Other mutating techniques are
 skipped before their first write in retain mode and emit
 `retention_unsupported`.
