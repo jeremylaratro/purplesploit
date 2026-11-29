@@ -25,6 +25,11 @@ Next executable slices should classify the remaining items into distinct
 techniques and command alternatives, then implement the missing modules. The
 `low_access / Search files` map item is still unmapped: SHARE-LOOT covers SMB
 and NFS discovery/crawl, while the map's `findstr` command is an on-host file
-search. TimeRoasting is also unmapped and its upstream `timeroast.py` tool is
-not present in the current host or Kali test container. Neither gap should be
-papered over by mapping SHARE-LOOT or an uninstalled tool to unrelated rows.
+search. TimeRoasting is also unmapped; its upstream `timeroast.py` tool is not
+provisioned as an operator command. A temporary copy of the upstream script
+was run in the Kali test container against the owned lab with RIDs 1000–1100,
+rate 30/s, and a five-second no-response limit. It returned one NTP hash for
+RID 1001. The hash is kept in a mode-600 research artifact and is not in the
+repository or this record. This proves bounded hash acquisition, not cracking,
+account mapping, authentication, or a chainable credential. Neither gap should
+be papered over by mapping SHARE-LOOT or a raw hash to unrelated rows.
