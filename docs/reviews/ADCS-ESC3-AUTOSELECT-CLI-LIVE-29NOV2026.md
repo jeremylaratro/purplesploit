@@ -46,3 +46,10 @@ or `.ccache` file remained; seven public evidence files matched zero known lab
 passwords. The CA issuance records remain a revocation follow-up. This proves
 one selector-free two-hop ESC3 route. It does not establish that arbitrary
 techniques compose or that every ADCS variant works in every environment.
+
+The first-stage Certipy `req` command also establishes the exact mind-map item
+`adcs/2/7`; the second on-behalf-of command was already mapped as `adcs/2/8`.
+The operator invocation is documented in `docs/ADCS-ESC3-OPERATOR.md`.
+After this exact claim, the item ledger reads 34 implemented, 8 partial, and
+32 unmapped ADCS rows out of 74. The full index reads 51 implemented, 13
+partial, and 643 unmapped items out of 707.
