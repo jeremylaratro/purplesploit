@@ -73,9 +73,10 @@ class ADCSESC9Executor(_WeakMappingExecutor):
 
 class ADCSESC16Executor(_WeakMappingExecutor):
     technique = "ADCS-ESC16"
+    verified_recipe = True  # GOAD CA-wide fixture proved; stock CA has no ESC16 flag
     template_default = "User"
-    template_description = "Client-auth template on a CA with SID extension globally disabled."
-    recipe_ref = ("UNVERIFIED ADCS-ESC16 + ESC6: certipy req -template <client-auth> "
+    template_description = "Client-auth template on a CA with SID extension globally disabled; prefer V2."
+    recipe_ref = ("GOAD-fixture-verified ADCS-ESC16 + ESC6: certipy req -template <client-auth> "
                   "-upn <target> -sid <target SID>; auth must show SAN URL SID and "
                   "mapped target principal; nxc -k proves ticket-backed access; "
                   "destroy issued key material")
