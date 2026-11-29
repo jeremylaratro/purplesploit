@@ -42,7 +42,7 @@ def test_store_load_upsert_dedup_and_clear(tmp_path):
     assert not store.path.exists()
     store.upsert([_credential()])
     original, = store.load()
-    assert set(original) == {"principal", "domain", "is_machine", "secret_type",
+    assert set(original) == {"principal", "domain", "is_machine", "auth_usable", "secret_type",
                              "source_technique", "value", "first_seen"}
     assert original["value"] == SENTINEL
     # A fresh instance reads the same session, preserving the original timestamp.
@@ -64,6 +64,23 @@ def test_store_only_collects_secret_credentials(tmp_path):
     store.upsert([Capability("legacy", CAP_PASSWORD, "IGNORE_ME"),
                   _credential(channel=CAP_PRINCIPAL)])
     assert not store.path.exists()
+
+
+def test_location_only_secret_stored_but_cannot_be_used_for_auth(tmp_path):
+    from purplesploit.validation.identity import CredentialScopeError, resolve_credential
+
+    store = _store(tmp_path)
+    store.upsert([_credential(principal="host/share/.env", auth_usable=False)])
+    assert store.list()[0]["auth_usable"] is False
+    with pytest.raises(CredentialScopeError, match="as_cred_unresolved_principal"):
+        resolve_credential(store, "0")
+    # Existing operator stores written before the flag also retain the boundary.
+    old = store.load()
+    old[0].pop("auth_usable")
+    store._save(old)
+    assert store.list()[0]["auth_usable"] is False
+    with pytest.raises(CredentialScopeError, match="as_cred_unresolved_principal"):
+        resolve_credential(store, "0")
 
 
 def test_store_uses_exclusive_0600_creation_for_every_write(tmp_path, monkeypatch):
@@ -140,7 +157,8 @@ def test_creds_list_metadata_only_and_terminal_reveal(tmp_path, monkeypatch, cap
                     (["--show-flag"] if show else [])) == 0
     captured = capsys.readouterr()
     entry, = json.loads(captured.out)
-    assert set(entry) == {"principal", "domain", "secret_type", "source_technique", "first_seen"}
+    assert set(entry) == {"principal", "domain", "secret_type", "source_technique",
+                          "auth_usable", "first_seen"}
     assert entry == store.list()[0]
     assert entry["principal"] == "svc_sql" and entry["domain"] == "example.test"
     assert SENTINEL not in captured.out + captured.err

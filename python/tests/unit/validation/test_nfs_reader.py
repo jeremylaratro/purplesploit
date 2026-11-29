@@ -372,6 +372,37 @@ def test_gpp_nonascii_principal_extracted_through_nfs(tmp_path):
     assert res.receipt["terminal_fact"]["loot"]["usable_credentials"] == 1
 
 
+def test_dotenv_named_credential_handoff_through_nfs(tmp_path):
+    from purplesploit.validation.executors.base import Credential
+    secret = "OnlyInPrivateStore-17!"
+    account = "svc_backup"
+    data = f'AD_USERNAME={account}\nAD_PASSWORD="{secret}"\n'.encode()
+    roots = {"/export": _dir("r", {".env": _file("f", data)})}
+    reader, _ = _reader(roots)
+    runner = _FakeRunner({"showmount": _showmount("Export list for x:\n/export *\n")})
+    res = get_executor("SHARE-LOOT").run_composable(
+        _nctx(_cfg(), tmp_path, reader, runner), _finding())
+    creds = [c for c in res.capabilities if isinstance(c, Credential) and c.auth_usable]
+    assert len(creds) == 1
+    assert (creds[0].principal, creds[0].domain, creds[0].value) == (
+        account, "north.sevenkingdoms.local", secret)
+    assert res.receipt["terminal_fact"]["loot"]["usable_credentials"] == 1
+    assert all(value not in json.dumps(res.receipt) for value in (secret, account, ".env"))
+
+
+def test_dotenv_unpaired_password_is_location_only(tmp_path):
+    from purplesploit.validation.executors.base import Credential
+    data = b"AD_PASSWORD=LocationOnly-17!\nAD_USERNAME=${USER}\n"
+    roots = {"/export": _dir("r", {".env": _file("f", data)})}
+    reader, _ = _reader(roots)
+    runner = _FakeRunner({"showmount": _showmount("Export list for x:\n/export *\n")})
+    res = get_executor("SHARE-LOOT").run_composable(
+        _nctx(_cfg(), tmp_path, reader, runner), _finding())
+    creds = [c for c in res.capabilities if isinstance(c, Credential)]
+    assert creds and all(not c.auth_usable for c in creds)
+    assert res.receipt["terminal_fact"]["loot"]["usable_credentials"] == 0
+
+
 def test_case_variant_dirs_both_crawled_via_nfs(tmp_path):
     # NFS backing FS is case-SENSITIVE: Admin and admin are distinct dirs; the crawl
     # must descend BOTH (lower-casing the cycle key would drop one -> missed loot).

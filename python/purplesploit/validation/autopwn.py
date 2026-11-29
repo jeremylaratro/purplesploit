@@ -773,7 +773,8 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         except Exception:
             pass                                       # store errors stay private
         for cap in collected:
-            if isinstance(cap, Credential) and cap.secret and cap.principal:
+            if (isinstance(cap, Credential) and cap.secret and cap.principal
+                    and cap.auth_usable):
                 domain = cap.domain or active_cfg.domain
                 account = cap.principal
                 if domain and account.casefold().endswith("@" + domain.casefold()):
