@@ -1,5 +1,6 @@
 """Tests for the OCD AD mind-map capability registry."""
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,54 @@ def test_coverage_report_runs():
     assert "capability coverage" in report
     assert "crack_hash" in report
     assert "Subject audit:" in report
+    assert "Item audit:" in report
+
+
+def test_item_index_matches_every_pinned_taxonomy_item():
+    source = Path(__file__).resolve().parents[4] / "docs/research/data/ocd-ad-mindmap-2025.03.taxonomy.json"
+    raw = source.read_bytes()
+    taxonomy = json.loads(raw)
+    index = json.loads(ocd._ITEM_INDEX_PATH.read_text(encoding="utf-8"))
+    expected = [
+        (f"{category}/{subject_index}/{item_index}", category, subject["title"],
+         item["d"], item["cmd"], item["t"])
+        for category, group in taxonomy["categories"].items() if category != "authors"
+        for subject_index, subject in enumerate(group["subjects"])
+        for item_index, item in enumerate(subject["items"])
+    ]
+    actual = [(item["id"], item["category"], item["subject"], item["depth"],
+               item["command"], item["text"]) for item in index["items"]]
+    assert index["source_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert actual == expected
+    assert len(actual) == 707
+
+
+def test_item_claims_are_exact_and_unmapped_items_stay_visible():
+    rows = ocd.item_coverage()
+    assert len(rows) == 707
+    by_id = {row.id: row for row in rows}
+    assert by_id["acl/0/2"].executors == ("DCSYNC",)
+    assert by_id["acl/0/2"].recipe_verified
+    assert by_id["no_creds/2/0"].modules == ("recon/dns",)
+    assert not by_id["no_creds/2/0"].recipe_verified
+    assert by_id["low_access/3/0"].module_scope == "UNMAPPED"
+    assert "OCD items: 707 total" in ocd.item_report()
+
+
+def test_item_claims_reject_unknown_duplicate_and_stale_refs(tmp_path):
+    path = tmp_path / "claims.json"
+    claim = {"id": "no_creds/2/0", "scope": "IMPLEMENTED", "modules": ["recon/dns"]}
+    def write(claims):
+        path.write_text(json.dumps({"schema": "ocd-item-coverage/1", "claims": claims}))
+    write([{**claim, "id": "no_creds/999/0"}])
+    with pytest.raises(ValueError, match="unknown or duplicate item"):
+        ocd.item_coverage(path)
+    write([claim, claim])
+    with pytest.raises(ValueError, match="unknown or duplicate item"):
+        ocd.item_coverage(path)
+    write([{**claim, "modules": ["recon/not_a_module"]}])
+    with pytest.raises(ValueError, match="missing refs"):
+        ocd.item_coverage(path)
 
 
 def test_subject_audit_matches_source_taxonomy():
