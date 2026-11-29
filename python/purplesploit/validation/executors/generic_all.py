@@ -35,6 +35,7 @@ from .. import netresolve
 
 import re
 import secrets
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -580,7 +581,11 @@ class GenericAllExecutor(ValidationExecutor):
         shadow_argv = ["certipy-ad", "shadow", "auto", "-account", target,
                        *self._certipy_auth_argv(cfg), "-dc-ip", dc]
         ctx._pending_teardown = {"pivot": "shadow_creds", "target": target}
-        res = ctx.runner.run(shadow_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
+        # Certipy also writes a bearer .ccache during shadow auto. Its LDAP
+        # self-restore marker says nothing about that local key material.
+        with tempfile.TemporaryDirectory(prefix=".shadow-", dir=out_dir) as private_dir:
+            res = ctx.runner.run(shadow_argv, timeout=cfg.tool_timeout_s, cwd=private_dir)
+        local_keys_removed = not Path(private_dir).exists()
         out = (res.stdout or "") + (res.stderr or "")
         ctx._pending_reveal_artifact["_reveal"].extend(pkinit_hashes(self.technique, target, out))
         hash_ok = bool(_RE_SHADOW_HASH.search(out))
@@ -591,8 +596,8 @@ class GenericAllExecutor(ValidationExecutor):
         mutation["applied"] = True
         mutation["rollback"]["performed"] = True
         mutation["rollback"]["method"] = "certipy shadow auto self-restore"
-        mutation["rollback"]["verified"] = restore_ok
-        if not restore_ok:
+        mutation["rollback"]["verified"] = restore_ok and local_keys_removed
+        if not mutation["rollback"]["verified"]:
             errors.append("rollback_unverified")
 
         if not hash_ok:

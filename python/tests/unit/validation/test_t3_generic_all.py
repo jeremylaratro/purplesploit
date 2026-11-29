@@ -277,6 +277,27 @@ def test_genericall_shadow_creds_proved(tmp_path):
     assert tf["kind"] == "secret_recovered" and tf["ok"] is True
 
 
+def test_genericall_shadow_removes_certipy_ticket_cache(tmp_path):
+    script = _base_script()
+    script["shadow"] = RunResult(0, stdout=(
+        "[*] Got hash for 'arya.stark': "
+        "aad3b435b51404eeaad3b435b51404ee:deadbeefdeadbeefdeadbeefdeadbeef\n"
+        "[*] Successfully restored previous object\n"))
+
+    class WritingRunner(_FakeRunner):
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            if self._key(argv) == "shadow":
+                (Path(cwd) / "arya.stark.ccache").write_bytes(b"private-ticket")
+            return super().run(argv, env=env, timeout=timeout, cwd=cwd)
+
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(_cfg(), WritingRunner(script), tmp_path), _finding(),
+        overrides={"pivot": "shadow_creds", "new_computer": "testpc"})
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert not list(tmp_path.rglob("*.ccache"))
+    assert not list(tmp_path.glob(".shadow-*"))
+
+
 def test_genericall_shadow_creds_gate_denied(tmp_path):
     cfg = _cfg()
     runner = _FakeRunner(_base_script())

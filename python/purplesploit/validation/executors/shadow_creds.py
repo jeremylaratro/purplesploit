@@ -31,6 +31,7 @@ honestly reports not-proved/inconclusive -- it never fabricates a recovery.
 from __future__ import annotations
 
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -164,7 +165,9 @@ class ShadowCredsExecutor(ValidationExecutor):
         shadow_argv = ["certipy-ad", "shadow", "auto", "-account", account,
                        *self._op_auth_argv(cfg), "-dc-ip", dc]
         ctx._pending_teardown = {"account": account, "reason": "tool-owned original Key Credentials unavailable"}
-        res = ctx.runner.run(shadow_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
+        with tempfile.TemporaryDirectory(prefix=".shadow-", dir=out_dir) as private_dir:
+            res = ctx.runner.run(shadow_argv, timeout=cfg.tool_timeout_s, cwd=private_dir)
+        local_keys_removed = not Path(private_dir).exists()
         out = (res.stdout or "") + (res.stderr or "")
         artifact["_reveal"].extend(pkinit_hashes(self.technique, account, out))
         # Proof remains a public presence predicate.
@@ -177,8 +180,8 @@ class ShadowCredsExecutor(ValidationExecutor):
         mutation["applied"] = True
         mutation["rollback"]["performed"] = True
         mutation["rollback"]["method"] = "certipy shadow auto self-restore"
-        mutation["rollback"]["verified"] = restore_ok
-        if not restore_ok:
+        mutation["rollback"]["verified"] = restore_ok and local_keys_removed
+        if not mutation["rollback"]["verified"]:
             errors.append("rollback_unverified")
 
         if not hash_ok:

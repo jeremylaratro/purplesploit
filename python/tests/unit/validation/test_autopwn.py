@@ -987,6 +987,79 @@ def test_missing_bloodhound_archive_keeps_runtime_probe_authority(tmp_path):
     assert "missing.zip" not in json.dumps(report) + audit_text(tmp_path)
 
 
+def test_bloodhound_acl_target_is_probed_and_bound_to_executor(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    archive = tmp_path / "acl.zip"
+    with ZipFile(archive, "w") as out:
+        out.writestr("users.json", json.dumps({"meta": {"type": "users"}, "data": [
+            {"ObjectIdentifier": "operator", "Properties": {"name": "OPERATOR@LAB.EXAMPLE"}},
+            {"ObjectIdentifier": "da", "Properties": {"name": "DA@LAB.EXAMPLE"},
+             "Aces": [{"PrincipalSID": "operator", "PrincipalType": "User",
+                       "RightName": "GenericAll", "IsInherited": False}]}]}))
+        out.writestr("groups.json", json.dumps({"meta": {"type": "groups"}, "data": [
+            {"ObjectIdentifier": "admins", "Properties": {"name": "DOMAIN ADMINS@LAB.EXAMPLE"},
+             "Members": [{"ObjectIdentifier": "da", "ObjectType": "User"}]}]}))
+
+    observed = []
+    def fake_generic_run(self, ctx, finding, *, overrides=None):
+        observed.append((finding.entity, overrides))
+        return {"complete": False}
+    monkeypatch.setattr(type(get_executor("GENERIC-ALL")), "run", fake_generic_run)
+    dacl = ("[*] ACE[0] info\n"
+            "[*] ACE Type : ACCESS_ALLOWED_ACE\n"
+            "[*] Access mask : FullControl (0xf01ff)\n"
+            "[*] Trustee (SID) : OPERATOR (S-1-5-21-1-2-3-1100)\n")
+    runner = ExecRunner(lambda argv: RunResult(0, stdout=dacl)
+                        if argv[0] == "impacket-dacledit" else RunResult(0))
+    report = run_exec(tmp_path, lambda ctx, hosts: [], runner,
+                      bloodhound_source=archive,
+                      params={"GENERIC-ALL": {"target": "WRONG", "pivot": "shadow_creds"}},
+                      max_hops=1)
+    assert observed == [({"target": "DA"}, {"target": "DA", "pivot": "shadow_creds"})]
+    assert [h["technique"] for h in report["executed_path"]] == ["GENERIC-ALL"]
+    assert any(e["outcome"] == "path_candidates_projected" for e in report["events"])
+    assert EXEC_SECRET not in json.dumps(report) + audit_text(tmp_path)
+
+
+def test_genericall_account_selector_is_not_a_network_host_but_rbcd_target_is():
+    from types import SimpleNamespace
+
+    finding = SimpleNamespace(host=DC, technique="GENERIC-ALL")
+    cfg = SimpleNamespace(dc_ip=DC, kdc_host=None, dns_server=None, extra_targets=[])
+    specs = [SimpleNamespace(name="target", kind="target_host"),
+             SimpleNamespace(name="spn", kind="spn")]
+    shadow = autopwn.resolved_destinations(
+        cfg, finding, specs,
+        {"target": "DA", "pivot": "shadow_creds", "spn": "http/DA"})
+    assert "DA" not in shadow
+    rbcd = autopwn.resolved_destinations(
+        cfg, finding, specs,
+        {"target": HOST, "pivot": "rbcd", "spn": "cifs/" + HOST})
+    assert HOST in rbcd
+
+
+def test_bloodhound_unsupported_acl_and_other_domain_do_not_auto_execute(tmp_path):
+    from zipfile import ZipFile
+
+    archive = tmp_path / "unsupported.zip"
+    with ZipFile(archive, "w") as out:
+        out.writestr("users.json", json.dumps({"meta": {"type": "users"}, "data": [
+            {"ObjectIdentifier": "operator", "Properties": {"name": "OPERATOR@LAB.EXAMPLE"}},
+            {"ObjectIdentifier": "local", "Properties": {"name": "DA@LAB.EXAMPLE"},
+             "Aces": [{"PrincipalSID": "operator", "PrincipalType": "User",
+                       "RightName": "WriteDacl"}]},
+            {"ObjectIdentifier": "foreign", "Properties": {"name": "DA@OTHER.EXAMPLE"},
+             "Aces": [{"PrincipalSID": "operator", "PrincipalType": "User",
+                       "RightName": "GenericAll"}]}]}))
+    runner = ExecRunner()
+    report = run_exec(tmp_path, lambda ctx, hosts: [], runner,
+                      bloodhound_source=archive)
+    assert report["executed_path"] == []
+    assert not any(e["outcome"] == "path_candidates_projected" for e in report["events"])
+    assert not runner.calls
+
+
 def test_bloodhound_rescan_uses_each_scoped_identity_and_removes_archives(tmp_path):
     from pathlib import Path
     from zipfile import ZipFile
