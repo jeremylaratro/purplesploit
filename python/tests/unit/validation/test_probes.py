@@ -378,7 +378,7 @@ def test_registry_covers_all_implemented_techniques():
         "GENERIC-ALL", "GPO-ABUSE",                              # T3: ACL edges (all 7)
         "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
-        "SHARE-LOOT", "GMSA-READ",                              # credential reads
+        "SHARE-LOOT", "GMSA-READ", "SAM-DUMP",                  # credential reads
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure

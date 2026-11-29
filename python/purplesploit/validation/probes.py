@@ -1441,6 +1441,36 @@ class GMSAReadProbe(PreconditionProbe):
                            evidence={"listed_accounts": 0})
 
 
+class SAMDumpProbe(PreconditionProbe):
+    """Confirm local administrator access before reading the target's SAM."""
+    technique = "SAM-DUMP"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        from .executors.sam_dump import SAMDumpExecutor
+
+        host = finding.host or ""
+        argv = SAMDumpExecutor().read_argv(ctx, host, dump=False) if host else None
+        if argv is None:
+            return ProbeResult(viable=False, reason="target and authentication required",
+                               evidence={"has_target_and_auth": False})
+        res = ctx.runner.run(argv, env=dict(ctx.env) if ctx.env else None,
+                             timeout=ctx.config.tool_timeout_s)
+        if res.returncode != 0 or res.error or res.timed_out:
+            return ProbeResult(viable=True, unknown=True,
+                               reason="SMB admin check inconclusive",
+                               evidence={"check_complete": False})
+        output = (res.stdout or "") + "\n" + (res.stderr or "")
+        if "Pwn3d!" in output and "[+]" in output:
+            return ProbeResult(viable=True, reason="SMB local administrator confirmed",
+                               evidence={"local_admin": True})
+        if "[+]" in output:
+            return ProbeResult(viable=False, reason="SMB login lacks local administrator",
+                               evidence={"local_admin": False})
+        return ProbeResult(viable=True, unknown=True,
+                           reason="SMB authentication inconclusive",
+                           evidence={"check_complete": False})
+
+
 class BronzeBitProbe(PreconditionProbe):
     """BRONZE-BIT (CVE-2020-17049): the service account (operator default) should hold
     ``msDS-AllowedToDelegateTo``; the no-protocol-transition case is Bronze Bit's
@@ -1552,6 +1582,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     # SIGNING-RELAY (27NOV2026) -- SMB/LDAP signing-posture read.
     SigningRelayProbe,
     GMSAReadProbe,
+    SAMDumpProbe,
 )
 
 # Technique -> probe class.
@@ -1569,6 +1600,7 @@ POSTURE_PROBES = {cls.technique: cls for cls in (
     WriteDaclProbe, WriteOwnerProbe, AddMemberProbe, TargetedKerberoastProbe,
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     ShareLootProbe, BronzeBitProbe, S4U2SelfProbe, SigningRelayProbe,
+    SAMDumpProbe,
 )}
 
 

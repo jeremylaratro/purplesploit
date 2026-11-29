@@ -21,6 +21,7 @@
     {"category": "delegation", "subject": "S4U2self abuse", "module_scope": "PARTIAL", "executors": ["S4U2SELF"]},
     {"category": "dom_admin", "subject": "Dump ntds.dit", "module_scope": "PARTIAL", "executors": ["NTDS-DUMP", "DCSYNC"]},
     {"category": "dom_admin", "subject": "Grab backup Keys", "module_scope": "PARTIAL", "executors": ["DPAPI-BACKUP-KEY"]},
+    {"category": "admin", "subject": "Extract credentials from SAM", "module_scope": "COMPLETE", "executors": ["SAM-DUMP"]},
     {"category": "mitm", "subject": "NTLM relay", "module_scope": "PARTIAL", "executors": ["NTLM-RELAY"]},
     {"category": "low_hanging", "subject": "Database", "module_scope": "PARTIAL", "modules": ["network/nxc_mssql"]},
     {"category": "know_vuln_auth", "subject": "Certifried (CVE-2022-26923)", "module_scope": "PARTIAL", "executors": ["CERTIFRIED"]},
