@@ -103,7 +103,9 @@ class ChainEngine:
     def __init__(self, edges: list[ValidationExecutor], *,
                  goal: str = states.S_DA,
                  seed: frozenset = frozenset({states.S0_USER_CREDS}),
-                 allow_crack: bool = False, allow_destructive: bool = False):
+                 allow_crack: bool = False, allow_destructive: bool = False,
+                 before_edge: Optional[Callable] = None,
+                 before_teardown: Optional[Callable] = None):
         forbidden = seed & {states.DA_CREDS, states.DC_TGT, states.KRBTGT, states.S_DA}
         if forbidden:
             raise ValueError(
@@ -111,9 +113,12 @@ class ChainEngine:
                 "the engine proves escalation from operator creds, never seeds DA)")
         self._bindings = {}
         self._private_errors: list[str] = []
+        self.last_interruption_clean: Optional[bool] = None
         self.goal = goal
         self.seed = frozenset(seed)
         self.edges = [e for e in edges if self._edge_allowed(e, allow_crack, allow_destructive)]
+        self.before_edge = before_edge
+        self.before_teardown = before_teardown
 
     @staticmethod
     def _edge_allowed(e: ValidationExecutor, allow_crack: bool, allow_destructive: bool) -> bool:
@@ -139,9 +144,12 @@ class ChainEngine:
         return bool(e.pre & have)
 
     def search(self, base_ctx=None, finding_for=None) -> list[list[ValidationExecutor]]:
-        """All simple edge paths ``seed -> ... -> goal``, ranked cheapest-first.
-        No path is baked in: adding an annotated edge makes it participate
-        automatically."""
+        """Causal edge paths ``seed -> ... -> goal``, ranked cheapest-first.
+
+        Each edge after the first must consume a state introduced by the
+        immediately preceding edge. An unrelated seed-action cannot be inserted
+        into a route to make it look like a longer chain.
+        """
         # Bounded candidate effects: bind each edge ONCE to the same finding and
         # resolved parameters used at execution. These are proposals, never facts.
         if base_ctx is not None:
@@ -159,7 +167,8 @@ class ChainEngine:
             candidates = self.edges
         results: list[tuple[float, int, list[ValidationExecutor]]] = []
 
-        def dfs(have: frozenset, path: list[ValidationExecutor], cost: float):
+        def dfs(have: frozenset, last_effects: frozenset,
+                path: list[ValidationExecutor], cost: float):
             if self.goal in have:
                 results.append((cost, len(path), list(path)))
                 return
@@ -167,14 +176,14 @@ class ChainEngine:
                 return
             for e in candidates:
                 pre, eff, _ = self._bindings.get(e, (e.pre, e.eff, None))
-                if e in path or not (pre & have):
+                if e in path or not (pre & last_effects):
                     continue
                 new_have = have | eff
                 if new_have == have:                         # edge added nothing -> prune
                     continue
-                dfs(new_have, path + [e], cost + self._edge_cost(e))
+                dfs(new_have, eff - have, path + [e], cost + self._edge_cost(e))
 
-        dfs(self.seed, [], 0.0)
+        dfs(self.seed, self.seed, [], 0.0)
         results.sort(key=lambda r: (r[0], r[1], [x.technique for x in r[2]]))
         return [p for _, _, p in results]
 
@@ -233,14 +242,18 @@ class ChainEngine:
         return {}
 
     # ------------------------------------------------------------ run
-    def run(self, base_ctx: ExecutorContext, finding_for: FindingFor) -> ChainReport:
+    def run(self, base_ctx: ExecutorContext, finding_for: FindingFor, *,
+            candidate_paths: Optional[list[list[ValidationExecutor]]] = None) -> ChainReport:
         """Execute candidate paths cheapest-first until one reaches the goal.
 
         SEQUENTIAL fallback, NOT a race (H4): one path runs at a time and every
         mutation it made is torn down + verified BEFORE the next path is tried.
         A failed teardown halts the search before any alternative path is tried.
         Cleanliness and teardown are aggregated across all clean attempts."""
-        paths = self.search(base_ctx, finding_for)
+        discovered = self.search(base_ctx, finding_for)
+        if candidate_paths is not None and any(path not in discovered for path in candidate_paths):
+            raise ValueError("invalid_candidate_path")
+        paths = discovered if candidate_paths is None else candidate_paths
         if not paths:
             return ChainReport(goal=self.goal, reached=False, escalation=False, clean=True,
                                label="no viable path",
@@ -270,6 +283,7 @@ class ChainEngine:
         ESTABLISHED by an upstream edge (H1), that cannot be parameterized, or
         that does not complete ends the path; its mutations are still torn down."""
         store: dict[str, _StateEntry] = {}
+        self.last_interruption_clean = None
         for st in self.seed:
             cap = None
             if st.startswith("control:"):
@@ -284,102 +298,130 @@ class ChainEngine:
         escalation = False
         fail_note = ""
         base_out = Path(base_ctx.output_dir)
+        previous_effects = self.seed
 
-        for edge in path:
-            pre, eff, finding = self._bindings.get(edge, (edge.pre, edge.eff, None))
-            try:
+        interruption = None
+        current_edge = current_ctx = None
+        try:
+            for edge in path:
+                pre, eff, finding = self._bindings.get(edge, (edge.pre, edge.eff, None))
+                try:
+                    if finding is None:
+                        finding = finding_for(edge)
+                except Exception as exc:
+                    self._private_errors.append(str(exc))
+                    fail_note = "finding_error"
+                    break
                 if finding is None:
-                    finding = finding_for(edge)
-            except Exception as exc:
-                self._private_errors.append(str(exc))
-                fail_note = "finding_error"
-                break
-            if finding is None:
-                fail_note = "finding_unavailable"
-                break
-            # Runtime applicability (H1): the edge's precondition must be
-            # ESTABLISHED in the store -- a real produced capability from an
-            # upstream edge, or the operator seed. An upstream that issued a cert
-            # but produced NO usable DC_TGT leaves nothing here, so the terminal
-            # never silently runs on operator creds while we claim an escalation.
-            consumed = self._consume(edge, pre, store, base_ctx, finding)
-            if not consumed:
-                fail_note = "precondition_not_established"
-                break
-            # Is THIS edge's precondition met by a PRODUCED state (a real
-            # escalation) rather than only the operator seed? Decide before the
-            # edge adds its own effects.
-            entry = next(iter(consumed.values()))
-            edge_escalation = self._satisfied_by_escalation(edge, consumed)
+                    fail_note = "finding_unavailable"
+                    break
+                # Runtime applicability (H1): the edge's precondition must be
+                # ESTABLISHED in the store -- a real produced capability from an
+                # upstream edge, or the operator seed. An upstream that issued a cert
+                # but produced NO usable DC_TGT leaves nothing here, so the terminal
+                # never silently runs on operator creds while we claim an escalation.
+                consumed = self._consume(edge, pre & previous_effects, store, base_ctx, finding)
+                if not consumed:
+                    fail_note = "precondition_not_established"
+                    break
+                # Is THIS edge's precondition met by a PRODUCED state (a real
+                # escalation) rather than only the operator seed? Decide before the
+                # edge adds its own effects.
+                entry = next(iter(consumed.values()))
+                edge_escalation = self._satisfied_by_escalation(edge, consumed)
 
-            input_caps, env = self._thread_caps(edge, consumed)
-            # FRESH per-edge context (never a shared mutated one): composed=True so
-            # mutating fronts DEFER rollback, and an ISOLATED output dir so one
-            # edge's issued *.pfx can't be mis-globbed as another's (M2).
-            ctx = replace(base_ctx, input_caps=input_caps, env=env, composed=True,
-                          output_dir=base_out / edge.technique)
+                input_caps, env = self._thread_caps(edge, consumed)
+                # FRESH per-edge context (never a shared mutated one): composed=True so
+                # mutating fronts DEFER rollback, and an ISOLATED output dir so one
+                # edge's issued *.pfx can't be mis-globbed as another's (M2).
+                ctx = replace(base_ctx, input_caps=input_caps, env=env, composed=True,
+                              output_dir=base_out / edge.technique)
+                current_edge, current_ctx = edge, ctx
 
-            try:
-                result = edge.run_composable(ctx, finding)
-            except Exception as exc:                         # e.g. required param absent
-                self._private_errors.append(str(exc))
-                fail_note = "edge_execution_error"
-                break
-            receipts.append(result.receipt)
+                if self.before_edge is not None:
+                    self.before_edge(edge, ctx, finding)
+                try:
+                    result = edge.run_composable(ctx, finding)
+                except Exception as exc:                         # e.g. required param absent
+                    self._private_errors.append(str(exc))
+                    artifact = getattr(ctx, "_last_artifact", None) or {}
+                    obligation = artifact.get("teardown_obligation")
+                    if obligation:
+                        teardown_stack.append((edge, obligation, ctx,
+                                               {"mutation": artifact.get("mutation", {})}))
+                    fail_note = "edge_execution_error"
+                    break
+                receipts.append(result.receipt)
 
-            # H4: register the deferred-teardown obligation the instant a mutation
-            # applied. Carry the receipt so teardown can reconcile its rollback.
-            if result.teardown_obligation:
-                teardown_stack.append((edge, result.teardown_obligation, ctx, result.receipt))
+                # H4: register the deferred-teardown obligation the instant a mutation
+                # applied. Carry the receipt so teardown can reconcile its rollback.
+                if result.teardown_obligation:
+                    teardown_stack.append((edge, result.teardown_obligation, ctx, result.receipt))
 
-            if not result.complete:
-                fail_note = "edge_incomplete"
-                break
+                if not result.complete:
+                    fail_note = "edge_incomplete"
+                    break
 
-            # H1: threadable states are established ONLY by a real produced
-            # capability -- NO blanket marking of eff states. A front that issued a
-            # cert but produced no usable DC_TGT does NOT establish DC_TGT, so the
-            # terminal's precondition check above fails and the path ends honestly.
-            # Hardening (review round-2): a produced capability must carry a USABLE
-            # credential value -- a CAP_NONE / valueless capability does NOT
-            # establish a threadable precondition, so a future edge that emits a
-            # value-less DC_TGT can never let a terminal fall back to operator creds
-            # while the state reads as "established".
-            for cap in result.capabilities:
-                if cap.channel == CAP_NONE or not cap.value:
-                    continue
-                if cap.state not in eff:
-                    continue
-                # Seed control is never overwritten by a redundant new grant.
-                # Nor can an alias of a seed cap acquire a producing-edge origin.
-                lineage = cap.provenance
-                if not lineage:
-                    parent = entry.capability
-                    lineage = ((parent.provenance if parent and parent.channel == CAP_CONTROL else ())
-                               + (edge.technique,))
-                    cap = replace(cap, provenance=lineage)
-                origin = OPERATOR_SEED if OPERATOR_SEED in lineage else lineage[0]
-                store.setdefault(cap.state, _StateEntry(capability=cap, provenance=origin))
+                # H1: threadable states are established ONLY by a real produced
+                # capability -- NO blanket marking of eff states. A front that issued a
+                # cert but produced no usable DC_TGT does NOT establish DC_TGT, so the
+                # terminal's precondition check above fails and the path ends honestly.
+                # Hardening (review round-2): a produced capability must carry a USABLE
+                # credential value -- a CAP_NONE / valueless capability does NOT
+                # establish a threadable precondition, so a future edge that emits a
+                # value-less DC_TGT can never let a terminal fall back to operator creds
+                # while the state reads as "established".
+                introduced: set[str] = set()
+                for cap in result.capabilities:
+                    if cap.channel == CAP_NONE or not cap.value:
+                        continue
+                    if cap.state not in eff:
+                        continue
+                    # Seed control is never overwritten by a redundant new grant.
+                    # Nor can an alias of a seed cap acquire a producing-edge origin.
+                    lineage = cap.provenance
+                    if not lineage:
+                        parent = entry.capability
+                        lineage = ((parent.provenance if parent and parent.channel == CAP_CONTROL else ())
+                                   + (edge.technique,))
+                        cap = replace(cap, provenance=lineage)
+                    origin = OPERATOR_SEED if OPERATOR_SEED in lineage else lineage[0]
+                    if cap.state not in store:
+                        introduced.add(cap.state)
+                    store.setdefault(cap.state, _StateEntry(capability=cap, provenance=origin))
+                previous_effects = frozenset(introduced)
 
-            # B3: a CAPABILITY-BACKED goal (cred:/control:, or S_PERSISTENCE) is
-            # reached ONLY when its produced capability is actually in the store --
-            # never from a declared eff alone (a forging edge that did not
-            # re-authenticate produces no capability, so it must not count). S_DA
-            # (a terminal state reached by a completing edge like DCSYNC) is
-            # unchanged, as it is not capability-backed.
-            cap_backed = (self.goal.startswith(("cred:", "control:"))
-                          or self.goal in states.CAPABILITY_BACKED_BASE_STATES)
-            if self.goal in eff and (not cap_backed or self.goal in store):
-                reached = True
-                escalation = edge_escalation
-                break                                        # early-exit at first goal (H4)
+                # B3: a CAPABILITY-BACKED goal (cred:/control:, or S_PERSISTENCE) is
+                # reached ONLY when its produced capability is actually in the store --
+                # never from a declared eff alone (a forging edge that did not
+                # re-authenticate produces no capability, so it must not count). S_DA
+                # (a terminal state reached by a completing edge like DCSYNC) is
+                # unchanged, as it is not capability-backed.
+                cap_backed = (self.goal.startswith(("cred:", "control:"))
+                              or self.goal in states.CAPABILITY_BACKED_BASE_STATES)
+                if self.goal in eff and (not cap_backed or self.goal in store):
+                    reached = True
+                    escalation = edge_escalation
+                    break                                        # early-exit at first goal (H4)
+
+        except BaseException as exc:
+            # Drain earlier deferred mutations when a kill switch or interrupt stops the path.
+            interruption = exc
+            if current_edge is not None and current_ctx is not None:
+                artifact = getattr(current_ctx, "_last_artifact", None) or {}
+                obligation = artifact.get("teardown_obligation")
+                if obligation and not any(item[2] is current_ctx for item in teardown_stack):
+                    teardown_stack.append((current_edge, obligation, current_ctx,
+                                           {"mutation": artifact.get("mutation", {})}))
 
         # ---- teardown: drain EVERY obligation in reverse, VERIFY + reconcile ----
         teardown_log: list[dict] = []
         for edge, obligation, ctx, receipt in reversed(teardown_stack):
             try:
+                if self.before_teardown is not None:
+                    self.before_teardown(edge, ctx)
                 td = edge.teardown(ctx, obligation)
-            except Exception as exc:
+            except BaseException as exc:
                 self._private_errors.append(str(exc))
                 td = {"performed": False, "verified": False, "note": "teardown_error"}
             performed, verified = bool(td.get("performed")), bool(td.get("verified"))
@@ -397,12 +439,25 @@ class ChainEngine:
                 if td.get("method"):
                     rb["method"] = td["method"]
 
+        if interruption is not None:
+            current_artifact = (getattr(current_ctx, "_last_artifact", None) or {}
+                                if current_ctx is not None else {})
+            current_mutation = current_artifact.get("mutation") or {}
+            def mutation_clean(mutation):
+                return (not mutation.get("applied") or
+                        (mutation.get("rollback") or {}).get("verified") is True)
+            self.last_interruption_clean = (
+                all(item["verified"] for item in teardown_log) and
+                all(mutation_clean(receipt.get("mutation") or {}) for receipt in receipts) and
+                mutation_clean(current_mutation))
+            raise interruption
+
         # Authoritative cleanliness (H2/M1): EVERY receipt whose mutation applied
         # must carry a VERIFIED rollback. This single check covers BOTH deferred
         # teardowns (reconciled above) AND inline rollbacks an executor ran itself
         # (e.g. certifried's cert-request-failed branch) -- an inline rollback that
         # did not verify is counted, not silently ignored.
-        clean = True
+        clean = all(item["verified"] for item in teardown_log)
         for r in receipts:
             mut = r.get("mutation") or {}
             if mut.get("applied") and not (mut.get("rollback") or {}).get("verified"):

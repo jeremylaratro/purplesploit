@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from purplesploit.validation import states
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.findings import map_finding
@@ -131,6 +133,14 @@ def test_search_shares_one_dcsync_edge_object():
     engine = ChainEngine(default_edges())
     terminals = {p[-1].technique for p in engine.search()}
     assert terminals == {"DCSYNC"}                         # one reusable terminal for all paths
+
+
+def test_search_excludes_edges_unrelated_to_the_next_hop():
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT})
+    side = _FakeEdge("SIDE", {states.S0_USER_CREDS}, {states.S_ACL_CONTROL})
+    terminal = _FakeEdge("TERM", {states.DC_TGT}, {states.S_DA})
+    paths = ChainEngine([front, side, terminal]).search()
+    assert [[edge.technique for edge in path] for path in paths] == [["FRONT", "TERM"]]
 
 
 def test_adding_no_goal_edge_gives_no_path():
@@ -357,6 +367,69 @@ def test_dirty_teardown_halts_before_alternative_path():
     assert called == []
     assert "not clean" in report.label.lower()
     assert any(t["edge"] == "AAA_DIRTY" and not t["verified"] for t in report.teardown)
+
+
+def test_runtime_does_not_fall_back_to_seed_after_missing_front_capability():
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT}, complete=True)
+    terminal = _FakeEdge("TERM", {states.S0_USER_CREDS, states.DC_TGT}, {states.S_DA})
+    engine = ChainEngine([front, terminal])
+    report = engine.run(_fake_ctx(), lambda e: object(), candidate_paths=[[front, terminal]])
+    assert report.reached is False
+    assert report.note == "precondition_not_established"
+    assert len(report.receipts) == 1
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_interrupt_drains_all_deferred_teardowns(verified):
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=Capability(states.DC_TGT, "ccache", "ticket"),
+                      mutated=True, defer_verified=verified)
+    terminal = _FakeEdge("TERM", {states.DC_TGT}, {states.S_DA})
+    torn_down = []
+    original = front.teardown
+
+    def record(ctx, obligation):
+        torn_down.append(front.technique)
+        return original(ctx, obligation)
+
+    front.teardown = record
+
+    def stop(edge, ctx, finding):
+        if edge is terminal:
+            raise KeyboardInterrupt
+
+    engine = ChainEngine([front, terminal], before_edge=stop)
+    with pytest.raises(KeyboardInterrupt):
+        engine.run(_fake_ctx(), lambda e: object())
+    assert torn_down == ["FRONT"]
+    assert engine.last_interruption_clean is verified
+
+
+def test_failed_executor_with_unverified_cleanup_halts_fallback():
+    bad = _FakeEdge("AAA_BAD", {states.S0_USER_CREDS}, {states.S_DA},
+                    mutated=True, defer_verified=False)
+    other = _FakeEdge("ZZZ_OTHER", {states.S0_USER_CREDS}, {states.S_DA},
+                      mutated=True)
+    called = []
+
+    def fail_after_write(ctx, finding, overrides=None):
+        ctx._last_artifact = {
+            "mutation": {"applied": True, "rollback": {"performed": False, "verified": False}},
+            "teardown_obligation": {"edge": "AAA_BAD"},
+        }
+        raise ValueError("private detail")
+
+    def other_run(*args, **kwargs):
+        called.append(True)
+        return _FakeEdge.run_composable(other, *args, **kwargs)
+
+    bad.run_composable = fail_after_write
+    other.run_composable = other_run
+    report = ChainEngine([bad, other]).run(_fake_ctx(), lambda e: object())
+    assert report.clean is False and report.note == "rollback_halt"
+    assert called == []
+    assert any(item["edge"] == "AAA_BAD" and not item["verified"]
+               for item in report.teardown)
 
 
 def test_valueless_produced_capability_does_not_establish_a_precondition():

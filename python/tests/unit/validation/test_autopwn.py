@@ -10,7 +10,10 @@ from purplesploit.validation import autopwn, cli, discovery, probes, states
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import IMPLEMENTED, get_executor
-from purplesploit.validation.executors.base import Credential, RunResult, CAP_PASSWORD
+from purplesploit.validation.executors.base import (
+    Capability, ComposableResult, ControlGrant, Credential, RunResult,
+    ValidationExecutor, CAP_CONTROL, CAP_PASSWORD,
+)
 
 
 DC = "dc.lab.example"
@@ -814,6 +817,198 @@ def test_full_loop_gain_rescope_reach_goal_and_visited(tmp_path):
     assert report["executed_path"][-1]["reached_goal"] is True
     # visited prevents re-exploiting an identity: each discovered exactly once.
     assert seen.count("operator") == 1 and seen.count("svc") == 1
+
+
+def test_execute_composes_three_control_hops_and_tears_down_in_reverse(tmp_path, monkeypatch):
+    trace = []
+    first = states.control_for("first")
+    second = states.control_for("second")
+
+    class Edge(ValidationExecutor):
+        verified_recipe = True
+        technique_class = "test"
+
+        def __init__(self, name, pre, eff, produce=None, *, rollback_verified=True):
+            self.technique = name
+            self.pre = frozenset(pre)
+            self.eff = frozenset(eff)
+            self.mutating = produce is not None
+            self.produce = produce
+            self.rollback_verified = rollback_verified
+
+        def param_specs(self, ctx, finding):
+            return []
+
+        def execute(self, ctx, finding, params):
+            raise AssertionError("composable path expected")
+
+        def accepts_control(self, ctx, finding, cap):
+            return cap.state in self.pre
+
+        def run_composable(self, ctx, finding, overrides=None):
+            trace.append("execute:" + self.technique)
+            if any(state.startswith("control:") for state in self.pre):
+                assert ctx.input_caps["control"].state in self.pre
+            mutation = {"applied": self.mutating,
+                        "rollback": {"performed": False, "verified": not self.mutating}}
+            receipt = {"mutation": mutation, "complete": True, "technique": self.technique}
+            cap = (Capability(self.produce, CAP_CONTROL,
+                              ControlGrant("operator", self.produce, "FullControl", "until teardown"),
+                              "operator") if self.produce else None)
+            if cap and ctx.on_capabilities:
+                ctx.on_capabilities([cap])
+            if cap:
+                ctx._pending_teardown = {"edge": self.technique}
+            return ComposableResult(receipt, True, [cap] if cap else [],
+                                    {"edge": self.technique} if cap else None, self)
+
+        def teardown(self, ctx, obligation):
+            trace.append("teardown:" + self.technique)
+            return {"performed": True, "verified": self.rollback_verified, "method": "test"}
+
+    edges = [Edge("FRONT", {states.S0_USER_CREDS}, {first}, first),
+             Edge("MIDDLE", {first}, {second}, second),
+             Edge("TERMINAL", {second}, {states.S_DA})]
+    by_name = {edge.technique: edge for edge in edges}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    verdicts = [Verdict(edge.technique, HOST) for edge in edges]
+    report = run_exec(tmp_path, lambda ctx, hosts: verdicts, max_hops=3)
+    assert report["status"] == "goal_reached"
+    assert [hop["technique"] for hop in report["executed_path"]] == list(by_name)
+    assert all(hop["rollback"] == "verified" for hop in report["executed_path"][:2])
+    assert trace == ["execute:FRONT", "execute:MIDDLE", "execute:TERMINAL",
+                     "teardown:MIDDLE", "teardown:FRONT"]
+    assert EXEC_SECRET not in json.dumps(report) + audit_text(tmp_path)
+
+
+def test_nfs_secret_rescope_then_three_hop_da_path(tmp_path, monkeypatch):
+    from .test_nfs_reader import _dir, _file, _reader
+    from purplesploit.validation.executors import nfs_reader
+
+    nfs_secret = "NFS-SYNTHETIC-ACCOUNT-PASSWORD-91"
+    roots = {"/export": _dir("root", {".env": _file(
+        "file", f"AD_USERNAME=svc_nfs\nAD_PASSWORD={nfs_secret}\n".encode())})}
+    reader, _ = _reader(roots)
+    monkeypatch.setattr(nfs_reader, "nfs_reader_factory", lambda cfg, host, timeout: reader)
+    seen = []
+
+    def discover(ctx, hosts):
+        seen.append(ctx.config.username)
+        if ctx.config.username == "operator":
+            return [Verdict("SHARE-LOOT", HOST)]
+        if ctx.config.username == "svc_nfs":
+            return [Verdict("ASREP", HOST)]
+        if ctx.config.username == "svc":
+            return [Verdict("DCSYNC", DC)]
+        return []
+
+    report = run_exec(tmp_path, discover, ExecRunner(_asrep_hook), max_hops=3,
+                      params={"ASREP": {"principal": "svc"}},
+                      cfg_kwargs={"share_protocol": "nfs"})
+    assert report["status"] == "goal_reached"
+    assert [hop["technique"] for hop in report["executed_path"]] == [
+        "SHARE-LOOT", "ASREP", "DCSYNC"]
+    assert seen == ["operator", "svc_nfs", "svc"]
+    assert all(secret not in json.dumps(report) + audit_text(tmp_path)
+               for secret in (nfs_secret, CRACKED, EXEC_SECRET))
+
+
+def test_share_inventory_alone_does_not_reach_looted_credential_goal(tmp_path, monkeypatch):
+    from .test_nfs_reader import _dir, _file, _reader
+    from purplesploit.validation.executors import nfs_reader
+
+    reader, _ = _reader({"/export": _dir("root", {
+        ".env": _file("file", b"AD_PASSWORD=LocationOnly-17!\n")})})
+    monkeypatch.setattr(nfs_reader, "nfs_reader_factory", lambda cfg, host, timeout: reader)
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict("SHARE-LOOT", HOST)],
+                      goal=states.S_LOOTED_CREDS, max_hops=1,
+                      cfg_kwargs={"share_protocol": "nfs"})
+    assert report["status"] == "empty_frontier"
+    assert report["goal_reached"] is False
+    assert report["executed_path"][0]["complete"] is True
+    assert report["executed_path"][0]["reached_goal"] is False
+
+
+def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):
+    from .test_chain_engine import _FakeEdge
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=Capability(states.DC_TGT, "ccache", "ticket"),
+                      mutated=True, defer_verified=False)
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA})
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict(name, HOST) for name in by_name],
+                      max_hops=2)
+    assert report["status"] == "rollback_halt"
+    assert report["goal_reached"] is False
+    assert any(event["outcome"] == "rollback_dirty_halt" for event in report["events"])
+
+
+def test_composed_kill_file_drains_front_before_stopping(tmp_path, monkeypatch):
+    from .test_chain_engine import _FakeEdge
+    sentinel = tmp_path / "STOP"
+    cap = Capability(states.DC_TGT, "ccache", "ticket")
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=cap, mutated=True)
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA})
+    original_run = front.run_composable
+    original_teardown = front.teardown
+    torn_down = []
+
+    def run_then_stop(*args, **kwargs):
+        result = original_run(*args, **kwargs)
+        sentinel.touch()
+        return result
+
+    def teardown(*args, **kwargs):
+        torn_down.append(True)
+        return original_teardown(*args, **kwargs)
+
+    front.run_composable = run_then_stop
+    front.teardown = teardown
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict(name, HOST) for name in by_name],
+                      max_hops=2, kill_file=str(sentinel))
+    assert report["status"] == "kill_file"
+    assert torn_down == [True]
+    assert report["goal_reached"] is False
+
+
+def test_composed_edge_rechecks_dynamic_destination_at_dispatch(tmp_path, monkeypatch):
+    from .test_chain_engine import _FakeEdge
+    from purplesploit.validation.recommend import ParamSpec
+
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=Capability(states.DC_TGT, "ccache", "ticket"), mutated=True)
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA})
+    spec_reads = []
+    terminal_calls = []
+    torn_down = []
+    original_teardown = front.teardown
+
+    def changing_specs(ctx, finding):
+        spec_reads.append(True)
+        target = HOST if len(spec_reads) == 1 else OUT
+        return [ParamSpec("target_host", "target_host", "test destination",
+                          target, "test")]
+
+    terminal.param_specs = changing_specs
+    terminal.run_composable = lambda *args, **kwargs: terminal_calls.append(True)
+
+    def teardown(*args, **kwargs):
+        torn_down.append(True)
+        return original_teardown(*args, **kwargs)
+
+    front.teardown = teardown
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    report = run_exec(tmp_path, lambda ctx, hosts: [Verdict(name, HOST) for name in by_name],
+                      max_hops=2)
+    assert report["status"] == "out_of_scope"
+    assert terminal_calls == [] and torn_down == [True]
+    assert any(event["outcome"] == "skipped_out_of_scope" and event["target"] == OUT
+               for event in report["events"])
 
 
 def test_unresolvable_identity_is_skipped_not_fatal(tmp_path):
