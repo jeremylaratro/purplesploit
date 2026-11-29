@@ -308,6 +308,28 @@ account count and whether the local Administrator login succeeded.
   (`srv03`); the recovered local Administrator hash authenticated over SMB with
   admin rights.
 
+### LSA-DUMP (class `credential_access`, terminal `secret_recovered`, non-mutating, verified)
+
+Reads LSA secrets from a member host where the current identity has local
+administrator rights. This edge extracts service account cleartext passwords
+and the member computer's NT hash, then checks each through a separate SMB
+login. Only authenticated credentials are usable in a chain. Cached DCC2
+hashes, DPAPI keys, raw service blobs, and machine Kerberos keys remain outside
+this edge's typed credential output; the Orange Cyberdefense subject is
+therefore marked **PARTIAL**.
+
+- **Run:** `--target` selects `target_host`.
+  ```bash
+  python -m purplesploit.validation.cli run LSA-DUMP \
+    --domain <d> --dc-ip <ip> --user <admin_user> --password <p> \
+    --target <member_host>
+  ```
+- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds}` with verified
+  password and NT-hash credentials.
+- **GOAD proof:** `braavos` (`srv03`) yielded a service account password and
+  member computer NT hash. Both authenticated independently over SMB. The
+  receipt records counts only; the NetExec workspace is removed after use.
+
 ### GMSA-READ (class `credential_access`, terminal `secret_recovered`, non-mutating, verified)
 
 Reads a gMSA managed-password NT hash through NetExec LDAP under an identity
@@ -867,6 +889,7 @@ receipt = edge.run(ctx, finding)
 | LAPS | laps | authn_success | – | – | **no** | `target_host` | run/pipeline only |
 | GMSA-READ | credential_access | secret_recovered | – | – | yes | `dc_host` | S0_user_creds → S_looted_creds |
 | SAM-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds + local_admin:host |
+| LSA-DUMP | credential_access | secret_recovered | – | – | yes | `target_host` | S0_user_creds → S_looted_creds |
 | SHADOW-CREDS | shadow_creds | secret_recovered | yes | – | yes | `account` | run/pipeline only |
 | WRITE-DACL | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |
 | WRITE-OWNER | acl | file_write_readback | yes | – | yes | `target` | S0_user_creds → S_acl_control |

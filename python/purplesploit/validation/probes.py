@@ -1476,6 +1476,11 @@ class SAMDumpProbe(PreconditionProbe):
                            evidence={"check_complete": False})
 
 
+class LSADumpProbe(SAMDumpProbe):
+    """The LSA read has the same local-admin prerequisite as the SAM read."""
+    technique = "LSA-DUMP"
+
+
 class BronzeBitProbe(PreconditionProbe):
     """BRONZE-BIT (CVE-2020-17049): the service account (operator default) should hold
     ``msDS-AllowedToDelegateTo``; the no-protocol-transition case is Bronze Bit's
@@ -1588,6 +1593,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     SigningRelayProbe,
     GMSAReadProbe,
     SAMDumpProbe,
+    LSADumpProbe,
 )
 
 # Technique -> probe class.
@@ -1606,6 +1612,7 @@ POSTURE_PROBES = {cls.technique: cls for cls in (
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     ShareLootProbe, BronzeBitProbe, S4U2SelfProbe, SigningRelayProbe,
     SAMDumpProbe,
+    LSADumpProbe,
 )}
 
 

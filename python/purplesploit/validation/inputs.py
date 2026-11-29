@@ -21,6 +21,7 @@ TARGET_PARAM = {
     "NTDS-DUMP": "dc_host", "DPAPI-BACKUP-KEY": "dc_host",
     "GMSA-READ": "dc_host",
     "SAM-DUMP": "target_host",
+    "LSA-DUMP": "target_host",
     "KERBEROAST": "principal", "ASREP": "principal", "SHADOW-CREDS": "account",
     "LAPS": "target_host", "RBCD": "delegate_to",
     "CONSTRAINED-DELEG-PT": "target_host", "OPENSHARES-WRITE": "share",
