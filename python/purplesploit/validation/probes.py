@@ -638,7 +638,7 @@ class _ADCSRequestProbe(PreconditionProbe):
             return ProbeResult(True, f"certipy find reports {self.esc} request surface -> viable",
                                {**evidence, "confirmed": True})
         # No vulnerable templates does not disprove a CA-wide ESC6/ESC7 setting.
-        if self.esc not in ("ESC6", "ESC7") and _RE_NO_VULN.search(text):
+        if self.esc not in ("ESC6", "ESC7", "ESC16") and _RE_NO_VULN.search(text):
             return ProbeResult(False, "no vulnerable certificate templates -> skip",
                                {**evidence, "confirmed": False})
         return ProbeResult(True, f"{self.esc} request prerequisites unconfirmed -> attempting",
@@ -673,6 +673,16 @@ class ADCSESC7Probe(_ADCSRequestProbe):
     vulnerable template does NOT disprove a CA ACL issue."""
     technique = "ADCS-ESC7"
     esc = "ESC7"
+
+
+class ADCSESC9Probe(_ADCSRequestProbe):
+    technique = "ADCS-ESC9"
+    esc = "ESC9"
+
+
+class ADCSESC16Probe(_ADCSRequestProbe):
+    technique = "ADCS-ESC16"
+    esc = "ESC16"
 
 
 class Esc8Probe(PreconditionProbe):
@@ -1388,7 +1398,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     RbcdProbe, OpenSharesProbe, ShadowCredsProbe, ADCSESC1Probe,
     ADCSESC2Probe, ADCSESC3Probe, ADCSESC6Probe,
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
-    ADCSESC4Probe, ADCSESC7Probe,
+    ADCSESC4Probe, ADCSESC7Probe, ADCSESC9Probe, ADCSESC16Probe,
     # N1 -- ADCS relay fronts + the DCSync terminal.
     Esc8Probe, Esc11Probe, CertifriedProbe, DCSyncProbe,
     # PP (25NOV2026) -- the listener trio, completing detect coverage for all 15.
@@ -1490,7 +1500,7 @@ __all__ = [
     "KerberoastProbe", "ASREPProbe", "LapsProbe", "ConstrainedDelegProbe",
     "RbcdProbe", "OpenSharesProbe", "ShadowCredsProbe", "ADCSESC1Probe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
-    "ADCSESC4Probe", "ADCSESC7Probe",
+    "ADCSESC4Probe", "ADCSESC7Probe", "ADCSESC9Probe", "ADCSESC16Probe",
     "Esc8Probe", "Esc11Probe", "CertifriedProbe", "DCSyncProbe",
     "CoercionProbe", "NTLMRelayProbe", "UnconstrainedDelegProbe",
     "WriteDaclProbe", "WriteOwnerProbe", "AddMemberProbe", "TargetedKerberoastProbe",

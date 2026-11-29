@@ -80,7 +80,7 @@ _RE_REQ_ISSUED = re.compile(
     r"Got certificate with UPN)", re.I)
 # req: parse the issued pfx path so `auth` reads the right file.
 _RE_PFX_PATH = re.compile(
-    r"Saved certificate and private key to ['\"]?([^'\"\s]+\.pfx)", re.I)
+    r"(?:Saved|Wrote) certificate and private key to ['\"]?([^'\"\s]+\.pfx)", re.I)
 # req: the certificate serial (preferred) or, as a fallback, the request id.
 _RE_SERIAL = re.compile(
     r"serial\s*(?:number|no\.?)?\s*[:=]\s*['\"]?([0-9A-Fa-f][0-9A-Fa-f:xX]*)", re.I)
@@ -89,7 +89,7 @@ _RE_REQUEST_ID = re.compile(r"request\s*id\s*(?:is)?\s*[:=]?\s*['\"]?(\d+)", re.
 _RE_AUTH_OK = re.compile(r"(Got hash|authenticated|Got TGT)", re.I)
 # auth: the credential cache the ticket was saved to (for the -k nxc step).
 _RE_CCACHE = re.compile(
-    r"Saved credential cache to ['\"]?([^'\"\s]+\.ccache)", re.I)
+    r"(?:Saved|Wrote) credential cache to ['\"]?([^'\"\s]+\.ccache)", re.I)
 # nxc ticket-backed access markers (shared with the delegation executors).
 _RE_NXC_PWNED = re.compile(r"\(Pwn3d!\)", re.I)
 _RE_NXC_AUTH_OK = re.compile(r"\bSMB\b.*\[\+\]", re.I)
