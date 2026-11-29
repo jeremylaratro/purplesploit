@@ -71,14 +71,29 @@ def candidate_findings(cfg, hosts) -> list[NormalizedFinding]:
     return out
 
 
-def _missing_required(ctx, executor, finding) -> list[str]:
-    """Required executor params not auto-filled from globals+finding (a target selector
-    the operator must supply) -- an incomplete candidate is non-executable."""
+def _missing_required(ctx, executor, finding, overrides=None) -> list[str]:
+    """Return incomplete or invalid selectors after applying operator overrides.
+
+    Only parameter names enter a verdict; values may contain secrets.
+    """
     try:
         specs = executor.param_specs(ctx, finding)
     except Exception:
         return ["<param_specs_error>"]
-    return [s.name for s in specs if s.required and (s.recommended in (None, ""))]
+    overrides = overrides or {}
+    if not isinstance(overrides, dict) or set(overrides) - {s.name for s in specs}:
+        return ["<invalid_params>"]
+    missing = []
+    for spec in specs:
+        value = overrides.get(spec.name, spec.recommended)
+        if value is None:
+            value = spec.recommended
+        try:
+            if spec.validate(value):
+                missing.append(spec.name)
+        except Exception:
+            missing.append(spec.name)
+    return missing
 
 
 @dataclass
@@ -216,9 +231,10 @@ def _prereq_gate(technique: str, r: _Recon) -> tuple[Optional[bool], str]:
     return None, ""                                           # no shared prerequisite -> run the probe
 
 
-def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow) -> TechniqueVerdict:
+def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow,
+                  overrides=None) -> TechniqueVerdict:
     ex = get_executor(finding.technique)
-    missing = _missing_required(ctx, ex, finding)
+    missing = _missing_required(ctx, ex, finding, overrides)
     return TechniqueVerdict(
         technique=finding.technique, technique_class=finding.technique_class, host=finding.host,
         viable=viable, unknown=unknown, reason=reason, evidence=evidence,
@@ -229,7 +245,8 @@ def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow) -> Tec
 
 
 def build_verdicts(ctx, hosts, allow_destructive: bool = False,
-                   probe_timeout: int = _PROBE_TIMEOUT_CAP) -> list[TechniqueVerdict]:
+                   probe_timeout: int = _PROBE_TIMEOUT_CAP,
+                   params: Optional[dict[str, dict[str, Any]]] = None) -> list[TechniqueVerdict]:
     """SMART discovery: read the shared prerequisites ONCE, then for each technique either
     SKIP it (its prerequisite is definitively absent -> a fast, explained not-viable) or run
     its per-technique probe. Every technique still appears in the report (review #3); probes
@@ -247,7 +264,8 @@ def build_verdicts(ctx, hosts, allow_destructive: bool = False,
             verdicts[i] = _make_verdict(
                 ctx, finding, viable=False, unknown=False,
                 reason=f"prerequisite absent ({what}) -- skipped before probing",
-                evidence={"prerequisite_absent": what}, allow=allow)
+                evidence={"prerequisite_absent": what}, allow=allow,
+                overrides=(params or {}).get(finding.technique))
         else:
             to_probe.append(i)
     results = probes_mod.run_probes(pctx, [cands[i] for i in to_probe])
@@ -258,7 +276,8 @@ def build_verdicts(ctx, hosts, allow_destructive: bool = False,
             viable=(pr.viable if pr is not None else True),
             unknown=(pr.unknown if pr is not None else True),     # no probe -> unknown (never auto-fire)
             reason=(pr.reason if pr is not None else "no probe registered"),
-            evidence=(pr.evidence if pr is not None else {}), allow=allow)
+            evidence=(pr.evidence if pr is not None else {}), allow=allow,
+            overrides=(params or {}).get(cands[i].technique))
     return [v for v in verdicts if v is not None]
 
 

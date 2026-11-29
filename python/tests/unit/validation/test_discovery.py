@@ -87,6 +87,25 @@ def test_mutating_eligible_only_with_allow_destructive(tmp_path, monkeypatch):
     assert v["WRITE-DACL"].eligible_for_autoexploit is True                # mutating allowed now
 
 
+def test_operator_params_complete_discovery_eligibility(tmp_path, monkeypatch):
+    monkeypatch.setattr(discovery, "recon", lambda ctx: discovery._Recon(
+        has_delegation=None, has_spn=None, is_computer=False, has_ca=True,
+        has_forge_key=False))
+    monkeypatch.setattr(discovery.probes_mod, "run_probes",
+                        _fake_probes({"ADCS-ESC1": ProbeResult(viable=True, reason="ok")},
+                                     ProbeResult(viable=False, reason="n/a")))
+    ctx = _ctx(_cfg(tmp_path, allow_destructive=True), tmp_path)
+    def esc1(params=None):
+        return next(v for v in discovery.build_verdicts(
+            ctx, ["winterfell"], allow_destructive=True, params=params)
+            if v.technique == "ADCS-ESC1")
+    assert "ca" in esc1().missing_params
+    assert esc1({"ADCS-ESC1": {"ca": "north-CA"}}).eligible_for_autoexploit
+    invalid = esc1({"ADCS-ESC1": {"ca": "north-CA", "invalid": "secret"}})
+    assert invalid.missing_params == ["<invalid_params>"]
+    assert "secret" not in str(invalid.to_dict())
+
+
 def test_discover_autoexploit_runs_eligible_skips_mutating(tmp_path, monkeypatch):
     mapping = {"S4U2SELF": ProbeResult(viable=True, reason="computer acct"),
                "WRITE-DACL": ProbeResult(viable=True, reason="has write")}
