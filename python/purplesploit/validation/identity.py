@@ -59,7 +59,8 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
 
 def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
     """Keep scope and execution settings, replacing only the auth identity."""
-    fields = {"password": None, "nt_hash": None, "aes_key": None}
+    fields = {"password": None, "nt_hash": None, "aes_key": None,
+              "use_kerberos_cache": credential["secret_type"] == "ccache"}
     kind = credential["secret_type"]
     field = {"password": "password", "nthash": "nt_hash", "aeskey": "aes_key"}.get(kind)
     if field:

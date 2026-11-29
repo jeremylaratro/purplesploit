@@ -68,6 +68,8 @@ class ValidationConfig:
     password: Optional[str] = None
     nt_hash: Optional[str] = None           # 'LM:NT', ':NT', or bare NT
     aes_key: Optional[str] = None
+    # Set only by --as-cred ccache. Ambient KRB5CCNAME alone never selects auth.
+    use_kerberos_cache: bool = False
     # T4 forging signing key (SECRET): the krbtgt NT/AES key (Golden/Diamond/
     # Sapphire) or a service-account key (Silver), supplied out-of-band by the
     # operator (CLI --forge-key-file / env) for standalone dispatch. NEVER a
@@ -186,7 +188,7 @@ class ValidationConfig:
         return netresolve.netbios(self)
 
     def has_credentials(self) -> bool:
-        return bool(self.password or self.nt_hash or self.aes_key)
+        return bool(self.password or self.nt_hash or self.aes_key or self.use_kerberos_cache)
 
     def auth_method(self) -> str:
         if self.nt_hash:
@@ -195,6 +197,8 @@ class ValidationConfig:
             return "aeskey"
         if self.password:
             return "password"
+        if self.use_kerberos_cache:
+            return "ccache"
         return "none"
 
     def resolve_target_identity(self, host: str) -> dict[str, Any]:

@@ -14,13 +14,15 @@ Security-critical invariants, non-vacuous:
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.findings import map_finding
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import ExecutorContext, AuthorizedLabProvider
-from purplesploit.validation.executors.share_loot import ShareReader, _Entry
+from purplesploit.validation.executors.share_loot import ShareReader, _Entry, _impacket_reader
 from purplesploit.validation import proof
 
 
@@ -130,6 +132,26 @@ def test_bounded_crawl_visits_file_share_before_admin_share(tmp_path):
     assert receipt["terminal_fact"]["coverage"]["shares_omitted"] == 2
     # and the interface itself exposes no write verb
     assert not any(hasattr(ShareReader, m) for m in ("put_file", "write", "delete", "mkdir", "rename"))
+
+
+def test_selected_cache_authenticates_smb_reader_with_kerberos(monkeypatch):
+    calls = []
+    class FakeConnection:
+        def __init__(self, *args, **kwargs):
+            calls.append(("connect", args, kwargs))
+        def kerberosLogin(self, *args, **kwargs):
+            calls.append(("kerberos", args, kwargs))
+        def login(self, *args, **kwargs):
+            calls.append(("password", args, kwargs))
+    package = types.ModuleType("impacket")
+    package.__path__ = []
+    smb = types.ModuleType("impacket.smbconnection")
+    smb.SMBConnection = FakeConnection
+    monkeypatch.setitem(sys.modules, "impacket", package)
+    monkeypatch.setitem(sys.modules, "impacket.smbconnection", smb)
+    _impacket_reader(_cfg(password=None, use_kerberos_cache=True), HOST, 10)
+    assert [call[0] for call in calls] == ["connect", "kerberos"]
+    assert calls[1][2] == {"kdcHost": "10.0.0.11", "useCache": True}
 
 
 def test_secret_bearing_path_never_in_receipt_only_in_store(tmp_path):

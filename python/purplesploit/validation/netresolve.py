@@ -216,6 +216,8 @@ def nxc_auth_flags(cfg) -> list[str]:
         argv += nxc_kerberos_flags(cfg)
     elif getattr(cfg, "password", None) is not None:
         argv += ["-p", cfg.password]                      # NTLM password (no KDC)
+    elif getattr(cfg, "use_kerberos_cache", False):
+        argv += ["--use-kcache", *nxc_kerberos_flags(cfg)]
     return argv
 
 

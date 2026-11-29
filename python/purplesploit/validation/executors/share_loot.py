@@ -150,8 +150,12 @@ def _impacket_reader(cfg, host: str, timeout: int) -> ShareReader:
         parts = cfg.nt_hash.split(":")
         nt = parts[-1]
         lm = parts[0] if len(parts) > 1 and parts[0] else "aad3b435b51404eeaad3b435b51404ee"
-    conn.login(cfg.username or "", "" if nt else (cfg.password or ""),
-               cfg.domain or "", lm, nt)
+    if getattr(cfg, "use_kerberos_cache", False):
+        conn.kerberosLogin(cfg.username or "", "", cfg.domain or "",
+                           kdcHost=cfg.kdc_host or cfg.dc_ip, useCache=True)
+    else:
+        conn.login(cfg.username or "", "" if nt else (cfg.password or ""),
+                   cfg.domain or "", lm, nt)
     return _ImpacketReader(conn)
 
 
