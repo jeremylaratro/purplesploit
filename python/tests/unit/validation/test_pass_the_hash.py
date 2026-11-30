@@ -60,6 +60,9 @@ def test_hash_login_requires_matching_principal_and_keeps_hash_private(tmp_path)
     assert result.complete and result.receipt["terminal_fact"]["local_admin"]
     assert HASH not in json.dumps(result.receipt)
     assert result.capabilities[0].state == states.local_admin_for(HOST)
+    assert isinstance(result.capabilities[0], Credential)
+    assert result.capabilities[0].auth_scope == "local"
+    assert result.capabilities[0].auth_host == HOST
     assert result.capabilities[0].value == HASH
     assert "--local-auth" in ctx.runner.calls[0]
     assert len(ctx.runner.paths) == 1 and not Path(ctx.runner.paths[0]).exists()
@@ -113,6 +116,18 @@ def test_stored_local_hash_reauthenticates_only_on_issuing_host(tmp_path):
         assert not wrong.complete
         assert "local_credential_host_mismatch" in wrong.receipt["errors"]
     assert len(runner.calls) == 1
+
+
+def test_domain_hash_admin_proof_keeps_domain_scope(tmp_path):
+    domain_login = f"SMB {HOST} 445 MEMBER [+] lab.example\\da:{HASH} (Pwn3d!)"
+    ctx = context(tmp_path, Runner(login=domain_login),
+                  username="lab.example\\da", nt_hash=HASH)
+    result = get_executor("PASS-THE-HASH").run_composable(ctx, finding())
+    assert result.complete
+    cap = result.capabilities[0]
+    assert isinstance(cap, Credential) and cap.auth_scope == "domain"
+    assert cap.auth_host == "" and cap.domain == "lab.example"
+    assert "--local-auth" not in ctx.runner.calls[0]
 
 
 def test_local_hash_accepts_observed_netbios_realm_for_fqdn_host(tmp_path):

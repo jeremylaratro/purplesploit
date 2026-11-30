@@ -42,7 +42,7 @@ from typing import Any, Callable, Optional
 
 from .. import states
 from ..executors.base import (
-    ValidationExecutor, ExecutorContext, Capability,
+    ValidationExecutor, ExecutorContext, Capability, Credential,
     CAP_CCACHE, CAP_NT_HASH, CAP_AES_KEY, CAP_PASSWORD, CAP_PRINCIPAL, CAP_NONE,
     CAP_CONTROL, CAP_DPAPI_KEY, CAP_PFX, ControlGrant,
 )
@@ -220,6 +220,11 @@ class ChainEngine:
                 input_caps["principal"] = cap.value
             if cap.principal and "principal" not in input_caps:
                 input_caps["principal"] = cap.principal
+            if (st.startswith("local_admin:") and isinstance(cap, Credential)
+                    and cap.auth_scope == "local" and cap.auth_host == st[len("local_admin:"):]):
+                # This proof is scoped to one member. A downstream dump must
+                # never send its hash to a different host or use domain auth.
+                input_caps["local_auth_host"] = cap.auth_host
         return input_caps, env
 
     def _satisfied_by_escalation(self, edge, store) -> bool:

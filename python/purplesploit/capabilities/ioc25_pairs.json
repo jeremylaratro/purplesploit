@@ -35,6 +35,11 @@
       "source": "UNCONSTRAINED-DELEG",
       "successor": "PASS-THE-HASH",
       "evidence": "https://github.com/jeremylaratro/ad-lab-harness/blob/b1b110170afdee2a301d6fc4e27224ccd74f2aaa/docs/reviews/IOC25-UNCONSTRAINED-PTH-CHAIN-30NOV2026.md"
+    },
+    {
+      "source": "PASS-THE-HASH",
+      "successor": "LSA-DUMP",
+      "evidence": "docs/reviews/IOC25-PTH-LSA-CHAIN-LIVE-30NOV2026.md"
     }
   ],
   "terminal_without_product": ["GPO-ABUSE"]

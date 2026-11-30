@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import proof, states
 from ..recommend import ParamSpec, values
-from .base import (CAP_NT_HASH, Capability, ExecutorContext, StepRecord,
+from .base import (CAP_NT_HASH, Capability, Credential, ExecutorContext, StepRecord,
                    ValidationExecutor, redact_argv)
 
 
@@ -141,6 +141,7 @@ class PassTheHashExecutor(ValidationExecutor):
         artifact["_admin"] = admin
         artifact["_hash"] = argv[-1] if admin else None
         artifact["_principal"] = f"{proven_realm}\\{account}" if admin else None
+        artifact["_local_auth"] = local
         artifact["_host"] = host
         artifact["terminal_fact"] = proof.build_terminal_fact(
             self.terminal_kind, ok=authenticated,
@@ -156,8 +157,10 @@ class PassTheHashExecutor(ValidationExecutor):
     def produced(self, ctx, finding, params, artifact) -> list[Capability]:
         if not artifact.get("_admin"):
             return []
-        return [Capability(state=states.local_admin_for(artifact["_host"]),
+        return [Credential(state=states.local_admin_for(artifact["_host"]),
                            channel=CAP_NT_HASH, value=artifact["_hash"],
                            principal=artifact["_principal"],
                            domain=artifact["_principal"].rsplit("\\", 1)[0],
-                           source_technique=self.technique)]
+                           secret_type="nthash", source_technique=self.technique,
+                           auth_scope="local" if artifact["_local_auth"] else "domain",
+                           auth_host=artifact["_host"] if artifact["_local_auth"] else "")]

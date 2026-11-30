@@ -119,14 +119,15 @@ def test_host_local_discovery_skips_ad_recon_and_wrong_host_probes(tmp_path, mon
 
     def probe(ctx, findings, max_workers=8):
         seen.extend((f.technique, f.host) for f in findings)
-        return [ProbeResult(viable=f.technique == "SAM-DUMP", reason="local admin")
+        return [ProbeResult(viable=f.technique in {"SAM-DUMP", "LSA-DUMP"},
+                            reason="local admin")
                 for f in findings]
 
     monkeypatch.setattr(discovery.probes_mod, "run_probes", probe)
     verdicts = discovery.build_verdicts(ctx, [host, "other.example.test"])
-    assert seen == [("PASS-THE-HASH", host), ("SAM-DUMP", host)]
+    assert seen == [("LSA-DUMP", host), ("PASS-THE-HASH", host), ("SAM-DUMP", host)]
     assert [(v.technique, v.host) for v in verdicts if v.eligible_for_autoexploit] == [
-        ("SAM-DUMP", host)]
+        ("LSA-DUMP", host), ("SAM-DUMP", host)]
     assert all(not v.eligible_for_autoexploit for v in verdicts if v.host != host)
 
 
