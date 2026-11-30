@@ -62,3 +62,52 @@ def test_malformed_or_banner_only_output_is_ignored(monkeypatch):
                             "[+] Response for object: CN=invalid,DC=lab\n"
                             "userAccountControl 4260352\n")))
     assert ldap_candidates.account_candidates(_ctx(), ["192.0.2.10"]) == []
+
+
+def test_laps_candidates_match_scoped_member_without_revealing_password(monkeypatch):
+    transcript = """[+] Response for object: CN=MEMBER1,DC=lab
+sAMAccountName MEMBER1$
+dNSHostName member1.lab.example
+ms-Mcs-AdmPwd private-secret-1
+[+] Response for object: CN=MEMBER2,DC=lab
+sAMAccountName MEMBER2$
+dNSHostName member2.lab.example
+msLAPS-Password private-secret-2
+"""
+    monkeypatch.setattr(ldap_candidates.probes, "_ldap_query", lambda *_args:
+                        RunResult(returncode=0, stdout=transcript))
+    resolve = lambda host: ({"192.0.2.20"} if host == "member1.lab.example"
+                            else {"192.0.2.21"} if host == "member2.lab.example"
+                            else {host})
+    found = ldap_candidates.computer_candidates(
+        _ctx(), ["192.0.2.20", "192.0.2.99"], resolve=resolve)
+    assert found == [{"technique": "LAPS", "host": "192.0.2.20",
+                      "params": {"target_host": "192.0.2.20", "computer_name": "MEMBER1"}}]
+    assert "private-secret" not in repr(found)
+
+
+def test_laps_candidate_read_failure_or_missing_value_is_inconclusive(monkeypatch):
+    monkeypatch.setattr(ldap_candidates.probes, "_ldap_query", lambda *_args:
+                        RunResult(returncode=0, stdout=(
+                            "[+] Response for object: CN=MEMBER1,DC=lab\n"
+                            "sAMAccountName MEMBER1$\n"
+                            "dNSHostName member1.lab.example\n")))
+    assert ldap_candidates.computer_candidates(
+        _ctx(), ["member1.lab.example"], resolve=lambda _: set()) == []
+
+
+def test_laps_probe_uses_observed_computer_name_for_ip_target(monkeypatch):
+    from purplesploit.validation.findings import NormalizedFinding
+    seen = []
+    def query(_ctx, ldap_filter, _attrs):
+        seen.append(ldap_filter)
+        return RunResult(returncode=0, stdout=(
+            "[+] Response for object: CN=MEMBER1,DC=lab\n"
+            "sAMAccountName MEMBER1$\nms-Mcs-AdmPwd private-secret\n"))
+    monkeypatch.setattr(ldap_candidates.probes, "_ldap_query", query)
+    finding = NormalizedFinding(source={}, host="192.0.2.20", technique="LAPS",
+                                entity={"computer_name": "MEMBER1"})
+    verdict = ldap_candidates.probes.LapsProbe().check(_ctx(), finding)
+    assert seen == ["(sAMAccountName=MEMBER1$)"]
+    assert verdict.viable and not verdict.unknown
+    assert "private-secret" not in repr(verdict)

@@ -344,7 +344,7 @@ class ValidationOrchestrator:
                     entity={}, _overrides=candidate["params"]))
         if (proposal_selector and not self.config.local_auth_host
                 and not self.config.service_auth_host):
-            from .ldap_candidates import account_candidates
+            from .ldap_candidates import account_candidates, computer_candidates
             for index, candidate in enumerate(account_candidates(
                     self.context, hosts or [self.config.dc_ip])):
                 tech = candidate["technique"]
@@ -356,6 +356,15 @@ class ValidationOrchestrator:
                     technique_class=get_executor(tech).technique_class,
                     entity={"principal": candidate["params"]["principal"]},
                     _overrides=candidate["params"]))
+            if "LAPS" not in params:
+                for index, candidate in enumerate(computer_candidates(
+                        self.context, hosts or [self.config.dc_ip])):
+                    observed.append(NormalizedFinding(
+                        source={}, finding_id=f"discover-LAPS-{index}",
+                        host=candidate["host"], technique="LAPS",
+                        technique_class=get_executor("LAPS").technique_class,
+                        entity={"computer_name": candidate["params"]["computer_name"]},
+                        _overrides=candidate["params"]))
         cands = discovery.candidate_findings(
             self.config, hosts, **({"params": params} if params else {}))
         if observed:

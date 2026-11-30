@@ -68,6 +68,9 @@ The ASREP proposal has a separate-command live proof, private password
 ingestion, manual rescan, and independent harness score. The observed
 Kerberoast candidate yielded a roast hash but did not crack with the stock
 wordlist, so it remains unproved by that run.
+On a scoped member host, a readable LAPS computer object binds the member
+address and short computer name into one proposal. The separate LAPS probe
+uses that computer name even when the scoped host is an IP address.
 The per-edge approval behavior has a reviewed four-hop live proof, and the
 separate-invocation proposal flow has a live scan-and-run proof. Their evidence
 covers those routes; the complete IOC pair and per-technique matrix is still open.

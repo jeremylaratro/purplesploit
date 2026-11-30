@@ -116,7 +116,7 @@ def test_required_selector_check_reads_proposal_bound_values(tmp_path):
 
 
 def test_reviewed_discover_autobinds_single_observed_esc1(tmp_path, monkeypatch):
-    from purplesploit.validation import adcs_inventory, proposals
+    from purplesploit.validation import adcs_inventory, ldap_candidates, proposals
 
     observed = {"template": "UserTemplate", "ca": "LAB-CA",
                 "ca_host": "ca.lab.example"}
@@ -124,6 +124,8 @@ def test_reviewed_discover_autobinds_single_observed_esc1(tmp_path, monkeypatch)
                         {"status": "complete"})
     monkeypatch.setattr(adcs_inventory, "esc1_candidates",
                         lambda *_args: [{"host": "ca.lab.example", "params": observed}])
+    monkeypatch.setattr(ldap_candidates, "account_candidates", lambda *_args: [])
+    monkeypatch.setattr(ldap_candidates, "computer_candidates", lambda *_args: [])
     seen = {}
     monkeypatch.setattr(discovery, "build_verdicts",
                         lambda _ctx, _hosts, _allow=False, **kw:

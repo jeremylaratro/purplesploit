@@ -218,7 +218,6 @@ def _certipy_find(ctx: ExecutorContext, *, vulnerable: bool = False) -> RunResul
 
 
 # ---- output markers (UNVERIFIED -- see module docstring) ----------------------
-_RE_LAPS_ATTR = re.compile(r"(ms-?Mcs-?AdmPwd|msLAPS-Password)\s*[:=]\s*\S", re.I)
 _RE_LAPS_ABSENT = re.compile(
     r"(attribute not found|not set|no laps|laps not (configured|present)|"
     r"0 results|no results|does not have)", re.I)
@@ -375,7 +374,9 @@ class LapsProbe(PreconditionProbe):
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         host = finding.host or (finding.entity or {}).get("host") or ""
-        short = host.split(".", 1)[0]
+        short = ((finding.entity or {}).get("computer_name")
+                 or (getattr(finding, "_overrides", {}) or {}).get("computer_name")
+                 or host.split(".", 1)[0])
         res = _ldap_query(ctx, f"(sAMAccountName={short}$)",
                           ["sAMAccountName", "ms-Mcs-AdmPwd", "msLAPS-Password",
                            "msLAPS-EncryptedPassword"])
@@ -387,7 +388,9 @@ class LapsProbe(PreconditionProbe):
                         f"{host or '(host)'}; aranum LAPS marker passed through "
                         "-> attempting"),
                 evidence={"laps_readable": None})
-        if _RE_LAPS_ATTR.search(text):
+        if any(value and not _RE_LAPS_ABSENT.search(value)
+               for value in (_extract_attr(text, attr) for attr in
+                             ("ms-Mcs-AdmPwd", "msLAPS-Password"))):
             return ProbeResult(
                 viable=True,
                 reason=f"LAPS attribute present and readable on {host} (re-confirmed)",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from . import probes
+from .adcs_inventory import _addresses
 
 
 _ROW = re.compile(
@@ -60,3 +61,46 @@ def account_candidates(ctx, hosts):
     return [{"technique": technique, "host": ctx.config.dc_ip,
              "params": {"principal": account}}
             for technique, account in sorted(found)]
+
+
+def computer_candidates(ctx, hosts, *, resolve=None):
+    """Bind readable LAPS computer objects to requested member hosts only."""
+    if not ctx.config.has_credentials():
+        return []
+    resolve = resolve or _addresses
+    scope = [host for host in hosts if host]
+    if not scope:
+        return []
+    ldap_filter = ("(&(objectCategory=computer)"
+                   "(|(ms-Mcs-AdmPwd=*)(msLAPS-Password=*)))")
+    try:
+        result = probes._ldap_query(ctx, ldap_filter,
+                                    ["sAMAccountName", "dNSHostName",
+                                     "ms-Mcs-AdmPwd", "msLAPS-Password"])
+    except Exception:
+        return []
+    found = set()
+    for row in _rows(result):
+        account = probes._extract_attr(row, "sAMAccountName")
+        dns = probes._extract_attr(row, "dNSHostName")
+        password = (probes._extract_attr(row, "ms-Mcs-AdmPwd")
+                    or probes._extract_attr(row, "msLAPS-Password"))
+        if (not account or not account.endswith("$")
+                or not _ACCOUNT.fullmatch(account)
+                or not dns or not re.fullmatch(r"[A-Za-z0-9._-]+", dns)
+                or not password or password.strip().casefold() in
+                {"(not set)", "none", "-"}
+                or re.match(r"(?i)^(attribute not found|not set|no laps|does not have)\b",
+                            password.strip())):
+            continue
+        short = account[:-1]
+        dns_key = dns.rstrip(".").casefold()
+        dns_addresses = resolve(dns_key)
+        for host in scope:
+            host_key = host.rstrip(".").casefold()
+            if (host_key == dns_key or host_key == short.casefold()
+                    or (dns_addresses and dns_addresses & resolve(host_key))):
+                found.add((host, short))
+    return [{"technique": "LAPS", "host": host,
+             "params": {"target_host": host, "computer_name": short}}
+            for host, short in sorted(found)]
