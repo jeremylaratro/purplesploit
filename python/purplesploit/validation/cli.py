@@ -22,7 +22,7 @@ from .executors import is_implemented, get_executor, IMPLEMENTED
 from .executors.base import (AuthorizedLabProvider, ExecutorContext, SubprocessRunner,
                              ValidationPlan, SecretReveal)
 from .inputs import finding_from_inputs, InputError
-from .proposals import ProposalError, accept as accept_proposal
+from .proposals import ProposalError, accept as accept_proposal, load as load_proposal
 from .engine import da_in_minutes, default_edges
 from . import states, proof
 from .orchestrator import ValidationOutcome
@@ -508,6 +508,27 @@ def main(argv: Optional[list[str]] = None) -> int:
             parser.error("--proposal binds the target and parameters; omit --target/--param")
         if not args.as_cred:
             parser.error("--proposal requires --as-cred")
+        try:
+            saved = load_proposal(Path(args.output), args.proposal)
+            if saved.get("technique") != args.technique:
+                raise ProposalError("proposal_context_changed")
+            private = saved.get("private_inputs")
+            if private and args.technique == "PASSWORD-SPRAY":
+                if (not isinstance(private, dict)
+                        or set(private) != {"spray_users_file", "spray_password_file"}):
+                    raise ProposalError("proposal_context_changed")
+                for key, value in private.items():
+                    if not isinstance(value, dict) or not isinstance(value.get("path"), str):
+                        raise ProposalError("proposal_context_changed")
+                    value = value["path"]
+                    supplied = getattr(args, key)
+                    if supplied is not None and supplied != value:
+                        raise ProposalError("proposal_context_changed")
+                    setattr(args, key, value)
+        except ProposalError as exc:
+            json.dump({"errors": [str(exc)]}, sys.stdout)
+            sys.stdout.write("\n")
+            return 2
     if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn"}
                                  or (args.command == "run" and args.technique not in
                                      {"CERTIFRIED", "NTLM-RELAY", "RBCD", "GENERIC-ALL"})

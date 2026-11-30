@@ -47,8 +47,11 @@ an initial password or NT hash.
 each determined viable, complete, verified candidate and prints a stable ID plus
 an exact `run TECHNIQUE --proposal ID` command. The run reconstructs the bound
 host under the same stored identity, rechecks recipe/parameters, and repeats the
-read-only probe; changed evidence or context stops execution. The proposal
-contains only public binding fields and an evidence digest. An operator can add
+read-only probe; changed evidence or context stops execution. The private
+proposal holds an evidence digest and public binding fields. For
+`PASSWORD-SPRAY`, it also holds the private input file paths; the printed
+command omits them and the separate run loads them from the proposal.
+An operator can add
 public selectors to the read-only scan, for example
 `--param ASREP.principal=svc_example` or
 `--param ADCS-ESC1.template=UserTemplate`. The probe checks that selected
