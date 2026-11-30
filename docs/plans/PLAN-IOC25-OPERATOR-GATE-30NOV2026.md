@@ -83,6 +83,10 @@ Prioritize the missing validation executor (`PASSWORD-SPRAY`), the four
 currently recipe-unverified members (`LAPS`, `GPO-ABUSE`,
 `UNCONSTRAINED-DELEG`, `NTLM-RELAY`), and the reviewed-route operator gap.
 The other 20 still require the complete IOC proof matrix.
+The existing general spray manager is a starting point, but its successful
+attempt/result serialization can include a password. The validation adapter
+must keep values in the private credential store and use a public receipt
+allowlist, with account lockout controls and a fresh authentication check.
 
 ## Selection rationale and references
 

@@ -54,3 +54,19 @@ def test_operator_can_add_private_starting_credential_without_secret_in_output(
     store = CredentialStore(tmp_path / "cred-store" / "creds.json")
     assert resolve_credential(store, "analyst@example.test")["value"] == "private-value"
     assert os.stat(store.path).st_mode & 0o777 == 0o600
+
+
+def test_operator_hash_entry_rejects_invalid_material_without_echo(
+        tmp_path, capsys, monkeypatch):
+    import builtins
+    import getpass
+
+    actual_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda path, *args, **kwargs:
+                        nullcontext(object()) if path == "/dev/tty" else
+                        actual_open(path, *args, **kwargs))
+    monkeypatch.setattr(getpass, "getpass", lambda *args, **kwargs: "invalid-secret")
+    assert main(["creds", "add", "--output", str(tmp_path), "--domain", "example.test",
+                 "--user", "analyst", "--type", "nthash"]) == 2
+    assert "invalid-secret" not in capsys.readouterr().out
+    assert not (tmp_path / "cred-store" / "creds.json").exists()
