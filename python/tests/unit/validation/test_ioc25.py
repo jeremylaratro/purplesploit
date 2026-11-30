@@ -70,3 +70,9 @@ def test_operator_hash_entry_rejects_invalid_material_without_echo(
                  "--user", "analyst", "--type", "nthash"]) == 2
     assert "invalid-secret" not in capsys.readouterr().out
     assert not (tmp_path / "cred-store" / "creds.json").exists()
+
+
+def test_operator_credential_prompt_rejects_terminal_controls(tmp_path, capsys):
+    assert main(["creds", "add", "--output", str(tmp_path), "--domain", "example.test",
+                 "--user", "bad\x1b[2Jname"]) == 2
+    assert "\x1b" not in capsys.readouterr().out

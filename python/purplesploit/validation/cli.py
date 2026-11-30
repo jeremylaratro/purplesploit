@@ -365,7 +365,8 @@ def _creds(args) -> int:
             from .executors.base import Credential, CAP_PASSWORD, CAP_NT_HASH
             from . import states
             principal, domain = args.user.strip(), args.domain.strip().lower()
-            if not principal or not domain or any(x in principal for x in "\\/@"):
+            if (not principal or not domain or not principal.isprintable()
+                    or len(principal) > 256 or any(x in principal for x in "\\/@")):
                 raise ValueError("credential_identity_invalid")
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", domain):
                 raise ValueError("credential_domain_invalid")
