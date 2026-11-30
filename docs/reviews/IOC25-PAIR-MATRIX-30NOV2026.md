@@ -1,0 +1,33 @@
+# IOC25 ordered handoff matrix — 30 Nov 2026
+
+`python -m purplesploit.validation.handoff_inventory --ioc25 --matrix` emits
+all 625 ordered pairs from the fixed IOC25 inventory. The reviewed data file
+records seven pairs with a live operator handoff and a reviewable evidence
+document. This is a claim about those observed target and identity conditions,
+not a universal rule for any environment. The remaining 618 pairs are
+`unknown`; none is silently promoted from the broader registry's static
+`candidate` signal.
+
+The reviewed pairs are:
+
+| Producer | Consumer | Live route |
+| --- | --- | --- |
+| SHARE-LOOT | GENERIC-ALL | reviewed NFS four-hop path |
+| GENERIC-ALL | ADCS-ESC1 | reviewed NFS four-hop path |
+| ADCS-ESC1 | DCSYNC | reviewed NFS four-hop path |
+| SHARE-LOOT | ADCS-ESC1 | shorter NFS-to-DA route |
+| LAPS | SAM-DUMP | three separate operator commands |
+| SAM-DUMP | PASS-THE-HASH | three separate operator commands |
+| UNCONSTRAINED-DELEG | PASS-THE-HASH | separate CLI commands and independent hash login |
+
+The current GPO-ABUSE executor returns a terminal proof without a reusable
+typed product. Its outgoing rows remain `unknown` with
+`terminal_no_typed_product`; this records an implementation gap without
+declaring that a future retained SYSTEM-access handoff is impossible. Other
+`unknown` rows need a target-aware compatibility decision and, where the
+preconditions permit a handoff, a generic runtime test and live proof.
+
+This matrix is an inventory and backlog for the pairwise gate. It does not
+certify the 25 techniques or authorize a release. The full gate also requires
+the per-technique failure/retention audit, compatible-pair coverage, and
+clean Kali bundle qualification.
