@@ -491,6 +491,19 @@ def test_unconstrained_no_tgt_is_inconclusive(tmp_path):
     assert not any(Path(c[0]).name == "impacket-secretsdump" for c in runner.calls)
 
 
+def test_unconstrained_coercer_usage_is_not_a_successful_trigger(tmp_path):
+    pm = _FakePM(reads=["Got ticket for DC01$"],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd, "dc01$"))
+    runner = _unc_runner()
+    runner.script["coercer"] = RunResult(0, stdout="usage: coercer coerce [-h]\n")
+    receipt = get_executor("UNCONSTRAINED-DELEG").run(
+        _ctx(_unc_cfg(), runner, tmp_path, pm),
+        _unconstrained_finding(), overrides=_unc_overrides())
+    assert receipt["complete"] is False
+    assert "coercion_trigger_failed" in receipt["errors"]
+    assert not any(call[0] == "impacket-secretsdump" for call in runner.calls)
+
+
 def test_unconstrained_stale_cache_from_previous_run_cannot_prove_capture(tmp_path):
     _write_ccache(tmp_path, "dc01$")
     pm = _FakePM(reads=["Got ticket for DC01$"], poll_codes=[1])
@@ -592,7 +605,7 @@ def test_coercion_single_vectors_use_coercer(method, vector, use_hash):
     from purplesploit.validation.executors.base import redact_argv
     secret = "aad3b435:deadbeef" if use_hash else "P@ssw0rd!"
     cfg = _cfg(nt_hash=secret) if use_hash else _cfg(password=secret)
-    flag = "-hashes" if use_hash else "-p"
+    flag = "--hashes" if use_hash else "-p"
     argv = coercion_trigger_argv(method, "dc01", "10.0.0.250", cfg)
     assert argv == [
         "coercer", "coerce", "-u", cfg.username, "-d", cfg.domain, flag, secret,
