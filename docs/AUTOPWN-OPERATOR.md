@@ -31,8 +31,8 @@ manual or automated use, add `--retain-access` to the execution command. The
 report records `access_lifecycle: retain` and marks retained hops with
 `rollback: retained`; it never labels intentional retention as verified
 cleanup. A failed hop or interruption still attempts cleanup. The current
-retention adapters cover ADCS ESC1, ESC2, ESC3, ESC6, ESC13, and ESC15 certificate
-requests, plus ADD-MEMBER group membership. Other mutating techniques are
+retention adapters cover ADCS ESC1, ESC2, ESC3, ESC5, ESC6, ESC10, ESC13,
+ESC14, and ESC15, plus ADD-MEMBER group membership. Other mutating techniques are
 skipped before their first write in retain mode and emit
 `retention_unsupported`.
 
@@ -62,6 +62,8 @@ store and can be inspected by metadata without exposing its value:
 
 ```sh
 purplesploit-validate creds list --output <run-dir>
+purplesploit-validate creds export <store-index> --output <run-dir> \
+  --file <new-private-path.pfx>
 purplesploit-validate autopwn --execute --yes --allow-destructive \
   --domain <domain> --dc-ip <dc-ip> --scope <dc-ip>,<ca-host> \
   --output <run-dir> --as-cred <store-index>
@@ -71,6 +73,11 @@ Use the same output directory or specify the same `--cred-store-dir` on each
 invocation. A retained certificate or ticket has its own expiry and can be
 revoked by the CA; the store preserves bearer bytes, while the issuing command
 also leaves its original files in the run directory with mode `0600`.
+`creds export` creates a new `0600` PFX or cache file and refuses an existing
+path. ESC10 retains a Schannel-proved PFX after restoring the account UPN;
+that PFX is available for manual certificate authentication. It is not
+selected by `--as-cred`, which currently accepts password, hash, AES key,
+and Kerberos cache credentials.
 Selecting a stored Kerberos ticket also authenticates subsequent NetExec
 discovery probes and SMB share searches, so the same ticket can be used for
 `run SHARE-LOOT --as-cred <principal@domain> --target <share-host>`.
