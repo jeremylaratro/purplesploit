@@ -363,8 +363,10 @@ def plan(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S_DA
                         if not endpoints or any(not fence.contains(h) for h in endpoints):
                             event("skipped_out_of_scope", technique=technique, target=host, in_scope=False)
                             continue
+                    recipe_verified = ex.verified_recipe_for(
+                        ex._params(ctx, finding, overrides))
                     classification = ("unknown" if result.unknown else
-                                      "eligible" if result.viable and ex.verified_recipe else "ineligible")
+                                      "eligible" if result.viable and recipe_verified else "ineligible")
                     event("posture_checked", technique=technique, target=host,
                           classification=classification, in_scope=True)
                     if classification == "eligible":

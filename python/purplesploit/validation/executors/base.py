@@ -520,6 +520,10 @@ class ValidationExecutor(ABC):
     # and performs its own host match before constructing an authentication argv.
     accepts_local_auth: bool = False
 
+    def verified_recipe_for(self, params: dict[str, ParamValue]) -> bool:
+        """Whether this resolved recipe variant has independent proof."""
+        return self.verified_recipe
+
     def can_gain_identity(self, ctx: ExecutorContext) -> bool:
         """Whether this execution can leave a reusable authentication identity."""
         return self.recovers_credentials
@@ -626,7 +630,7 @@ class ValidationExecutor(ABC):
             target=self.target_identity(ctx, finding, params),
             mutating=self.mutating, terminal_kind=self.terminal_kind,
             params=params, steps_preview=self.steps_preview(ctx, finding, params),
-            verified_recipe=self.verified_recipe, recipe_ref=self.recipe_ref,
+            verified_recipe=self.verified_recipe_for(params), recipe_ref=self.recipe_ref,
             finding_summary=finding.summary(),
         )
 
@@ -740,7 +744,7 @@ class ValidationExecutor(ABC):
         (e.g. ``teardown_obligation``) are ignored here, so engine-only secret
         paths never reach the receipt (H6)."""
         executor_meta = {"name": type(self).__name__, "technique": self.technique,
-                         "verified_recipe": self.verified_recipe}
+                         "verified_recipe": self.verified_recipe_for(params)}
         candidate = {"finding_id": finding.finding_id, "logical_id": finding.logical_id,
                      "host": finding.host, **{k: v for k, v in finding.entity.items()
                                               if not isinstance(v, (dict, list))}}

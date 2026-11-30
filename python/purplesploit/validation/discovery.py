@@ -164,12 +164,13 @@ class TechniqueVerdict:
         }
 
 
-def _eligible(executor, viable: bool, unknown: bool, missing: list, allow_destructive: bool) -> bool:
+def _eligible(executor, recipe_verified: bool, viable: bool, unknown: bool,
+              missing: list, allow_destructive: bool) -> bool:
     """The auto-exploit gate (plan review): only a determined-viable, complete, verified,
     non-mutating (unless allowed) technique is auto-fired."""
     if not is_implemented(executor.technique):
         return False
-    if not executor.verified_recipe:                     # AutoConfirm parity: verified only
+    if not recipe_verified:                               # AutoConfirm parity: verified only
         return False
     if not viable or unknown:                            # review #2: determined viable only
         return False
@@ -276,13 +277,17 @@ def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow,
                   overrides=None) -> TechniqueVerdict:
     ex = get_executor(finding.technique)
     missing = _missing_required(ctx, ex, finding, overrides)
+    try:
+        recipe_verified = ex.verified_recipe_for(ex._params(ctx, finding, overrides))
+    except (KeyError, TypeError, ValueError):
+        recipe_verified = False
     return TechniqueVerdict(
         technique=finding.technique, technique_class=finding.technique_class, host=finding.host,
         viable=viable, unknown=unknown, reason=reason, evidence=evidence,
-        implemented=is_implemented(finding.technique), verified_recipe=ex.verified_recipe,
+        implemented=is_implemented(finding.technique), verified_recipe=recipe_verified,
         mutating=ex.mutating, destructive=getattr(ex, "destructive", False),
         missing_params=missing,
-        eligible_for_autoexploit=_eligible(ex, viable, unknown, missing, allow))
+        eligible_for_autoexploit=_eligible(ex, recipe_verified, viable, unknown, missing, allow))
 
 
 def build_verdicts(ctx, hosts, allow_destructive: bool = False,

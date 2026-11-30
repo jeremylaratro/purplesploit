@@ -45,7 +45,8 @@ def _patch_scan(monkeypatch, evidence=None):
     )
     monkeypatch.setattr(proposals.discovery, "candidate_findings", lambda *a, **kw: [finding])
     monkeypatch.setattr(proposals.discovery, "_probe_ctx", lambda ctx, *_: ctx)
-    monkeypatch.setattr(proposals, "get_executor", lambda *_: SimpleNamespace(verified_recipe=True))
+    monkeypatch.setattr(proposals, "get_executor", lambda *_: SimpleNamespace(
+        _params=lambda *a: {}, verified_recipe_for=lambda *_: True))
     monkeypatch.setattr(proposals.discovery, "_missing_required", lambda *a: [])
     monkeypatch.setattr(
         proposals,

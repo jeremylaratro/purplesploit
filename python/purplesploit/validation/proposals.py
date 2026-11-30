@@ -153,7 +153,8 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
     if matching is None or matching.host != body["host"]:
         raise ProposalError("proposal_binding_changed")
     edge = get_executor(technique)
-    if not edge.verified_recipe or discovery._missing_required(ctx, edge, matching):
+    if (not edge.verified_recipe_for(edge._params(ctx, matching))
+            or discovery._missing_required(ctx, edge, matching)):
         raise ProposalError("proposal_recipe_unavailable")
     probe = probe_finding(discovery._probe_ctx(ctx, discovery._PROBE_TIMEOUT_CAP), matching)
     if (
