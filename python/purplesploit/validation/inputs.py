@@ -57,6 +57,7 @@ TARGET_PARAM = {
     "CA-KEY-BACKUP": "ca_host",
     "ADCS-ESC14": "ca_host", "ADCS-ESC14-B": "ca_host",
     "ADCS-ESC14-C": "ca_host", "ADCS-ESC14-D": "ca_host",
+    "ADCS-ESC14-C-USER": "ca_host", "ADCS-ESC14-D-USER": "ca_host",
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.
