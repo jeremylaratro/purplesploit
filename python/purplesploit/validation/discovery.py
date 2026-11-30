@@ -115,7 +115,7 @@ def _missing_required(ctx, executor, finding, overrides=None) -> list[str]:
         specs = executor.param_specs(ctx, finding)
     except Exception:
         return ["<param_specs_error>"]
-    overrides = overrides or {}
+    overrides = {**(getattr(finding, "_overrides", {}) or {}), **(overrides or {})}
     if not isinstance(overrides, dict) or set(overrides) - {s.name for s in specs}:
         return ["<invalid_params>"]
     missing = []

@@ -97,6 +97,24 @@ def test_cli_discover_passes_public_target_binding(tmp_path, monkeypatch):
     assert seen["params"] == {"ASREP": {"principal": "reader"}}
 
 
+def test_required_selector_check_reads_proposal_bound_values(tmp_path):
+    from purplesploit.validation.recommend import ParamSpec
+    cfg = _cfg(tmp_path)
+    ctx = _ctx(cfg, tmp_path)
+    finding = next(item for item in discovery.candidate_findings(
+        cfg, ["192.0.2.20"], params={"ADCS-ESC1": {
+            "template": "UserTemplate", "ca": "CA-1"}})
+        if item.technique == "ADCS-ESC1")
+
+    class Edge:
+        def param_specs(self, *_):
+            return [ParamSpec(name, "free", name, None, "", required=True)
+                    for name in ("template", "ca")]
+
+    assert discovery._missing_required(ctx, Edge(), finding) == []
+    assert discovery._missing_required(ctx, Edge(), finding, {"ca": ""}) == ["ca"]
+
+
 def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
     hosts = ["192.168.56.11", "192.168.56.23", "192.168.118.184"]
     params = {
