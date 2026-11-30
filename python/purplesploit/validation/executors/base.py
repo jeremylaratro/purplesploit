@@ -136,6 +136,17 @@ class Credential(Capability):
     auth_service: str = ""
 
 
+@dataclass(frozen=True)
+class ServiceCapability(Capability):
+    """A service-ticket state, bound to one SPN rather than a domain identity.
+
+    The corresponding recovered Credential remains a distinct cred_for state so
+    callers collect a bearer ticket once while composition can consume its effect.
+    """
+    auth_host: str = ""
+    auth_service: str = ""
+
+
 # Flags whose following token is a secret and must be masked in any stored argv.
 # ``-H`` (NetExec/bloodyAD hash) and ``--aesKey`` (NetExec AES key, double-dash
 # camelCase form) are included for the D2 nxc/bloodyAD fallbacks below.
@@ -621,6 +632,14 @@ class ValidationExecutor(ABC):
         """Does this edge accept a threaded signing-key (krbtgt) capability?
         Default False -- only a forging edge that consumes a krbtgt key overrides
         this and validates the key's channel/format/binding. Safe default: reject."""
+        return False
+
+    def accepts_service_credential(self, ctx, finding, credential: Capability) -> bool:
+        """Accept an exact service-ticket host and class for this edge.
+
+        A generic Kerberos cache is not evidence of domain-wide authentication.
+        Consumers must opt in and check their actual transport and target set.
+        """
         return False
 
     def _params(self, ctx, finding, overrides=None):

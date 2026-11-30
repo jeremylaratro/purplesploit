@@ -282,7 +282,10 @@ def test_silver_positive_is_service_scoped(tmp_path):
     tf = res.receipt["terminal_fact"]
     assert tf["kind"] == "authn_success" and tf["ok"] is True
     # effect is admin of THAT host's service, not domain persistence (H8)
-    assert [c.state for c in res.capabilities if not isinstance(c, Credential)] == [states.local_admin_for(HOST)]
+    assert [c.state for c in res.capabilities if not isinstance(c, Credential)] == [
+        states.local_admin_for(HOST)]
+    assert res.capabilities[1].auth_scope == "service"
+    assert (res.capabilities[0].auth_service, res.capabilities[0].auth_host) == ("cifs", HOST)
     assert any(isinstance(c, Credential) and c.secret_type == "ccache" for c in res.capabilities)
     argv = runner.ticketer_argv()
     assert "-spn" in argv and f"cifs/{HOST}" in argv

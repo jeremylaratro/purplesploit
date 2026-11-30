@@ -25,7 +25,7 @@ from .. import netresolve, proof, states
 from ..recommend import ParamSpec, ParamValue, values, recommended_spn
 from ._reveal_common import service_ticket_material
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, redact_argv,
-                   Capability, CAP_CCACHE)
+                   Capability, ServiceCapability, CAP_CCACHE)
 from . import _s4u_common as s4u
 
 
@@ -155,8 +155,16 @@ class S4U2SelfExecutor(ValidationExecutor):
         ccache, host = prod.get("ccache"), prod.get("host")
         if not artifact.get("complete") or not ccache or not host:
             return credentials
-        return [Capability(state=states.local_admin_for(host), channel=CAP_CCACHE,
-                           value=ccache, principal=prod.get("principal"))] + credentials
+        service = next((c for c in credentials if c.channel == CAP_CCACHE
+                        and c.auth_scope == "service"
+                        and c.auth_host.casefold().rstrip(".") == host.casefold().rstrip(".")), None)
+        if service is None:
+            return credentials
+        return [ServiceCapability(state=states.local_admin_for(host),
+                                  channel=service.channel, value=service.value,
+                                  principal=service.principal, domain=service.domain,
+                                  auth_host=service.auth_host,
+                                  auth_service=service.auth_service)] + credentials
 
     def _result(self, steps, errors, ticket, ok, acct, impersonate, self_host,
                 classification, cfg) -> dict:

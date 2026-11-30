@@ -17,10 +17,12 @@ from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors._credential_common import credentials_from_reveals
 from purplesploit.validation.executors._reveal_common import service_ticket_material
 from purplesploit.validation.executors.base import (
-    AuthorizedLabProvider, Credential, ExecutorContext, CAP_CCACHE,
+    AuthorizedLabProvider, Capability, ComposableResult, Credential, ExecutorContext,
+    ValidationExecutor, ServiceCapability, CAP_CCACHE, CAP_PASSWORD,
 )
 from purplesploit.validation.executors.share_loot import _impacket_reader
 from purplesploit.validation.identity import CredentialScopeError, credential_scope, resolve_credential
+from purplesploit.validation.engine.chain_engine import ChainEngine, _StateEntry
 from purplesploit.validation.probes import ProbeResult
 
 from .test_autopwn import ExecRunner, forbid
@@ -203,3 +205,105 @@ def test_explicit_dns_resolves_transport_without_changing_ticket_spn(tmp_path, m
     _impacket_reader(cfg, HOST, 10)
     assert calls[0][0] == (HOST, "192.0.2.27")
     assert calls[1][1]["useCache"] is True
+
+
+def test_chain_engine_consumes_service_ticket_only_for_exact_smb_service(tmp_path):
+    cfg = _cfg(tmp_path, extra_targets=[HOST])
+    ctx = ExecutorContext(cfg, runner=None, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    state = states.local_admin_for(HOST)
+    finding = _finding(HOST)
+    share = get_executor("SHARE-LOOT")
+    assert state in share.chain_pre(ctx, finding)
+    paths = ChainEngine([get_executor("S4U2SELF"), share],
+                        goal=states.S_LOOTED_CREDS).search(
+                            ctx, lambda edge: finding)
+    assert [edge.technique for edge in paths[-1]] == ["S4U2SELF", "SHARE-LOOT"]
+
+    def accepted(service="cifs", host=HOST, protocol="smb", targets=None):
+        cap = Credential(state=state, channel=CAP_CCACHE, value="/private/ticket.ccache",
+                         principal="admin", domain="example.test", secret_type="ccache",
+                         auth_scope="service", auth_host=host, auth_service=service)
+        active = ExecutorContext(_cfg(tmp_path, share_protocol=protocol,
+                                      extra_targets=targets if targets is not None else [HOST]),
+                                 runner=None, authorizer=AuthorizedLabProvider(True),
+                                 output_dir=tmp_path)
+        return ChainEngine._consume(share, frozenset({state}),
+                                    {state: _StateEntry(cap, "S4U2SELF")}, active, finding)
+
+    assert accepted()
+    assert not accepted(host=OTHER)
+    assert not accepted(service="http")
+    assert not accepted(protocol="nfs")
+    assert not accepted(targets=[HOST, OTHER])
+    cap = Credential(state=state, channel=CAP_CCACHE, value="/private/ticket.ccache",
+                     principal="admin", domain="example.test", secret_type="ccache",
+                     auth_scope="service", auth_host=HOST, auth_service="cifs")
+    assert not ChainEngine._consume(get_executor("DCSYNC"), frozenset({state}),
+                                    {state: _StateEntry(cap, "S4U2SELF")}, ctx, finding)
+
+
+def test_chain_engine_scopes_python_client_cache_and_restores_ambient(tmp_path, monkeypatch):
+    ticket = tmp_path / "service.ccache"
+    ticket.write_bytes(MATERIAL)
+    monkeypatch.setenv("KRB5CCNAME", "/ambient/cache")
+    local_state = states.local_admin_for(HOST)
+
+    class Front(ValidationExecutor):
+        technique = "TEST-FRONT"
+        pre = frozenset({states.S0_USER_CREDS})
+        eff = frozenset({local_state})
+
+        def param_specs(self, ctx, finding):
+            return []
+
+        def execute(self, ctx, finding, params):
+            raise AssertionError("synthetic front uses run_composable")
+
+        def run_composable(self, ctx, finding, overrides=None):
+            credential = ServiceCapability(state=local_state, channel=CAP_CCACHE,
+                                           value=str(ticket), principal="admin",
+                                           domain="example.test", auth_host=HOST,
+                                           auth_service="cifs")
+            return ComposableResult(receipt={"mutation": {"applied": False}},
+                                    complete=True, capabilities=[credential],
+                                    teardown_obligation=None, executor=self)
+
+    class Terminal(ValidationExecutor):
+        technique = "TEST-TERMINAL"
+        pre = frozenset({local_state})
+        eff = frozenset({states.S_LOOTED_CREDS})
+        accepts_service_auth = True
+
+        def param_specs(self, ctx, finding):
+            return []
+
+        def execute(self, ctx, finding, params):
+            raise AssertionError("synthetic terminal uses run_composable")
+
+        def accepts_service_credential(self, ctx, finding, credential):
+            return (credential.auth_host == finding.host and
+                    credential.auth_service == "cifs")
+
+        def run_composable(self, ctx, finding, overrides=None):
+            assert ctx.config.username == "admin"
+            assert ctx.config.password is None
+            assert ctx.config.service_auth_host == HOST
+            assert ctx.config.service_auth_class == "cifs"
+            assert ctx.input_caps["ccache"] == str(ticket)
+            assert ctx.env["KRB5CCNAME"] == str(ticket)
+            assert os.environ["KRB5CCNAME"] == str(ticket)
+            return ComposableResult(
+                receipt={"mutation": {"applied": False}}, complete=True,
+                capabilities=[Capability(states.S_LOOTED_CREDS, CAP_PASSWORD,
+                                         "found-secret", "another-user")],
+                teardown_obligation=None, executor=self)
+
+    cfg = _cfg(tmp_path, extra_targets=[HOST])
+    ctx = ExecutorContext(cfg, runner=None, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    report = ChainEngine([Front(), Terminal()], goal=states.S_LOOTED_CREDS).run(
+        ctx, lambda edge: _finding(HOST))
+    assert report.reached and report.path == ["TEST-FRONT", "TEST-TERMINAL"]
+    assert os.environ["KRB5CCNAME"] == "/ambient/cache"
+    assert str(ticket) not in json.dumps(report.to_dict())

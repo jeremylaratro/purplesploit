@@ -37,17 +37,34 @@ reads them as proved/not-proved/inconclusive.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from contextlib import contextmanager
+import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .. import states
+from ..identity import derive_config
 from ..executors.base import (
-    ValidationExecutor, ExecutorContext, Capability, Credential,
+    ValidationExecutor, ExecutorContext, Capability, Credential, ServiceCapability,
     CAP_CCACHE, CAP_NT_HASH, CAP_AES_KEY, CAP_PASSWORD, CAP_PRINCIPAL, CAP_NONE,
     CAP_CONTROL, CAP_DPAPI_KEY, CAP_PFX, ControlGrant,
 )
 
 OPERATOR_SEED = "operator-seed"
+
+
+@contextmanager
+def _scoped_cache(path: str):
+    """Make a selected cache visible to Python clients as well as subprocesses."""
+    previous = os.environ.get("KRB5CCNAME")
+    try:
+        os.environ["KRB5CCNAME"] = path
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("KRB5CCNAME", None)
+        else:
+            os.environ["KRB5CCNAME"] = previous
 
 
 # ---------------------------------------------------------------- state store
@@ -123,7 +140,9 @@ class ChainEngine:
 
     @staticmethod
     def _edge_allowed(e: ValidationExecutor, allow_crack: bool, allow_destructive: bool) -> bool:
-        if not (e.pre and e.eff):
+        dynamic_pre = type(e).chain_pre is not ValidationExecutor.chain_pre
+        dynamic_eff = type(e).chain_eff is not ValidationExecutor.chain_eff
+        if not ((e.pre or dynamic_pre) and (e.eff or dynamic_eff)):
             return False                                     # un-annotated -> never participates
         if getattr(e, "crack_dependent", False) and not allow_crack:
             return False                                     # HARD FILTER (Q4), not a multiplier
@@ -237,6 +256,14 @@ class ChainEngine:
     def _consume(edge, pre, store, ctx, finding):
         for st in sorted(pre & frozenset(store)):
             entry = store[st]
+            cap = entry.capability
+            if (isinstance(cap, ServiceCapability) or
+                    isinstance(cap, Credential) and cap.auth_scope == "service"):
+                if (not edge.accepts_service_auth or cap.channel != CAP_CCACHE
+                        or not cap.value or not cap.auth_host
+                        or not cap.auth_service or not cap.domain
+                        or not edge.accepts_service_credential(ctx, finding, cap)):
+                    continue
             if st.startswith("control:"):
                 if entry.capability is None or not edge.accepts_control(ctx, finding, entry.capability):
                     continue
@@ -341,10 +368,22 @@ class ChainEngine:
                 edge_escalation = self._satisfied_by_escalation(edge, consumed)
 
                 input_caps, env = self._thread_caps(edge, consumed)
+                config = base_ctx.config
+                service_cap = (entry.capability if isinstance(entry.capability, ServiceCapability)
+                               or (isinstance(entry.capability, Credential)
+                                   and entry.capability.auth_scope == "service") else None)
+                if service_cap is not None:
+                    config = derive_config(config, {
+                        "secret_type": "ccache", "value": service_cap.value,
+                        "principal": service_cap.principal or "",
+                        "domain": service_cap.domain,
+                        "auth_scope": "service", "auth_host": service_cap.auth_host,
+                        "auth_service": service_cap.auth_service,
+                    })
                 # FRESH per-edge context (never a shared mutated one): composed=True so
                 # mutating fronts DEFER rollback, and an ISOLATED output dir so one
                 # edge's issued *.pfx can't be mis-globbed as another's (M2).
-                ctx = replace(base_ctx, input_caps=input_caps, env=env, composed=True,
+                ctx = replace(base_ctx, config=config, input_caps=input_caps, env=env, composed=True,
                               output_dir=base_out / edge.technique)
                 current_edge, current_ctx = edge, ctx
 
@@ -357,7 +396,11 @@ class ChainEngine:
                         fail_note = "operator_" + ("skipped" if decision == "skip" else "stopped")
                         break
                 try:
-                    result = edge.run_composable(ctx, finding)
+                    if service_cap is not None:
+                        with _scoped_cache(service_cap.value):
+                            result = edge.run_composable(ctx, finding)
+                    else:
+                        result = edge.run_composable(ctx, finding)
                 except Exception as exc:                         # e.g. required param absent
                     self._private_errors.append(str(exc))
                     artifact = getattr(ctx, "_last_artifact", None) or {}

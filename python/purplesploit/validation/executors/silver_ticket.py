@@ -21,7 +21,8 @@ from pathlib import Path
 from ..recommend import ParamSpec, values
 from .. import proof, states
 from ._reveal_common import service_ticket_material
-from .base import (SecretReveal, ValidationExecutor, ExecutorContext, Capability, CAP_PRINCIPAL)
+from .base import (SecretReveal, ValidationExecutor, ExecutorContext,
+                   ServiceCapability, CAP_CCACHE)
 from .forge_common import (signing_key, key_flag, valid_key, resolve_domain_sid,
                            forge_and_reauth)
 
@@ -134,8 +135,16 @@ class SilverTicketExecutor(ValidationExecutor):
         if not artifact.get("complete"):
             return credentials
         host = params["service_host"].value
-        return [Capability(state=states.local_admin_for(host), channel=CAP_PRINCIPAL,
-                           value=host, principal=host)] + credentials
+        service = next((c for c in credentials if c.auth_scope == "service"
+                        and c.channel == CAP_CCACHE and c.auth_service == "cifs"
+                        and c.auth_host.casefold().rstrip(".") == host.casefold().rstrip(".")), None)
+        if service is None:
+            return credentials
+        return [ServiceCapability(state=states.local_admin_for(host),
+                                  channel=service.channel, value=service.value,
+                                  principal=service.principal, domain=service.domain,
+                                  auth_host=service.auth_host,
+                                  auth_service=service.auth_service)] + credentials
 
     @staticmethod
     def _artifact(steps, gate, terminal_fact, complete, errors):
