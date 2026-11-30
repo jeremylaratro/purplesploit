@@ -228,7 +228,7 @@ def test_reviewed_mode_approves_each_path_before_identity_rescan(
     report, scanned, calls, hops, _ = _run_identity_chain(
         tmp_path, monkeypatch, depth, review_answers=["yes"] * depth)
     assert report["status"] == "goal_reached"
-    assert report["header"]["hop_approval"] == "per_path"
+    assert report["header"]["hop_approval"] == "per_hop"
     assert scanned == ["operator", "pivot_one", "pivot_two", "pivot_three"][:depth]
     assert [event["technique"] for event in report["events"]
             if event["outcome"] == "path_approved"] == [

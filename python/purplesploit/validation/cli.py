@@ -273,8 +273,8 @@ def build_parser() -> argparse.ArgumentParser:
                               "Requires ALL of --yes --allow-destructive and a scope fence, "
                               "PLUS a typed risk acceptance (or --dangerous). Dry-run otherwise.")
     autopwn.add_argument("--review-hops", action="store_true",
-                         help="after each scan, show a public proposed hop/path and "
-                              "require yes/skip/stop before execution; rescan after "
+                         help="after each scan, show a public proposed path and "
+                              "require yes/skip/stop before each technique; rescan after "
                               "each verified identity gain")
     autopwn.add_argument("--proof-only", action="store_true",
                          help="roll back proved writes and keep gained credentials and "
