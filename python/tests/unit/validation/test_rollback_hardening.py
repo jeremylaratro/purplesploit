@@ -71,8 +71,12 @@ class _WriteThenStop(CommandRunner):
 
     def run(self, argv, **kwargs):
         tool = argv[0]
+        if self.gpo_baseline and tool == "bloodyAD" and "get" in argv:
+            return RunResult(0, stdout="versionNumber: 5")
         if self.gpo_baseline and tool == "nxc" and "--get-file" in argv:
-            Path(argv[-1]).write_bytes(b"<ScheduledTasks></ScheduledTasks>")
+            data = (b"[General]\r\nVersion=5\r\n" if argv[-2].endswith("gpt.ini")
+                    else b"<ScheduledTasks></ScheduledTasks>")
+            Path(argv[-1]).write_bytes(data)
         mutating = (
             tool == "impacket-addcomputer"
             or tool in {"impacket-dacledit", "impacket-owneredit"} and "write" in argv
