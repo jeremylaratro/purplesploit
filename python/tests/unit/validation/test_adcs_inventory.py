@@ -28,6 +28,28 @@ Certificate Templates
 """
 
 
+def test_single_observed_esc1_binding_requires_unique_in_scope_issuer():
+    report = {"status": "complete",
+              "certificate_authorities": [{"name": "LAB-CA", "dns_name": "ca.lab.example"}],
+              "certificate_templates": [{"name": "UserTemplate",
+                                         "certificate_authorities": ["LAB-CA"],
+                                         "esc": ["ESC1"]}]}
+    resolve = lambda host: {"192.0.2.20"} if host == "ca.lab.example" else {host}
+    expected = {"template": "UserTemplate", "ca": "LAB-CA",
+                "ca_host": "ca.lab.example"}
+    assert adcs_inventory.single_esc1_binding(report, ["192.0.2.20"],
+                                              resolve=resolve) == expected
+    assert adcs_inventory.single_esc1_binding(report, ["ca.lab.example"],
+                                              resolve=resolve) == expected
+    assert adcs_inventory.single_esc1_binding(report, ["192.0.2.21"],
+                                              resolve=resolve) is None
+    report["certificate_templates"].append({"name": "OtherTemplate",
+                                            "certificate_authorities": ["LAB-CA"],
+                                            "esc": ["ESC1"]})
+    assert adcs_inventory.single_esc1_binding(report, ["192.0.2.20"],
+                                              resolve=resolve) is None
+
+
 class Runner:
     def __init__(self, result):
         self.result = result

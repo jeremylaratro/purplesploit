@@ -328,6 +328,15 @@ class ValidationOrchestrator:
         safety gate). Discovery is read-only; only verified, viable, complete, non-mutating
         (unless ``allow_destructive``) techniques are auto-exploited."""
         from . import discovery
+        params = dict(params or {})
+        if (proposal_selector and "ADCS-ESC1" not in params
+                and not self.config.local_auth_host
+                and not self.config.service_auth_host):
+            from .adcs_inventory import run_inventory, single_esc1_binding
+            inventory = run_inventory(self.context, vulnerable_only=True)
+            bound = single_esc1_binding(inventory, hosts or [self.config.dc_ip])
+            if bound:
+                params["ADCS-ESC1"] = bound
         verdicts = discovery.build_verdicts(
             self.context, hosts, allow_destructive,
             **({"params": params} if params else {}))

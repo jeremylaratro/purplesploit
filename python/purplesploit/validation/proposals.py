@@ -162,6 +162,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
                 "id": proposal_id,
                 "technique": finding.technique,
                 "host": finding.host,
+                "selectors": params.get(finding.technique, {}),
                 "command": command,
             }
         )

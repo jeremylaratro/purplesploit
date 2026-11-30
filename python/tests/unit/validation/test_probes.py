@@ -352,6 +352,25 @@ def test_esc1_viable_template_enrollable(tmp_path):
     assert pr.evidence == {"esc1_template": "VulnTemplate", "esc1_confirmed": True}
 
 
+def test_esc1_bound_template_and_issuer_are_rechecked(tmp_path):
+    out = ("Certipy v5\nCertificate Authorities\n  0\n"
+           "    CA Name : LAB-CA\n    DNS Name : ca.lab.example\n"
+           "Certificate Templates\n  0\n    Template Name : UserTemplate\n"
+           "    Certificate Authorities : LAB-CA\n      ESC1 : vulnerable\n")
+    finding = _esc1_finding()
+    finding._overrides = {"template": "UserTemplate", "ca": "LAB-CA",
+                          "ca_host": "ca.lab.example"}
+    from purplesploit.validation.probes import probe_finding
+    result = probe_finding(_ctx(_cfg(), _Runner(RunResult(0, stdout=out)), tmp_path),
+                           finding)
+    assert result.viable and not result.unknown
+    assert result.evidence["esc1_ca_confirmed"] is True
+    finding._overrides["ca"] = "OTHER-CA"
+    result = probe_finding(_ctx(_cfg(), _Runner(RunResult(0, stdout=out)), tmp_path),
+                           finding)
+    assert not result.viable and not result.unknown
+
+
 def test_esc1_not_viable_no_vulnerable_template(tmp_path):
     out = "Certipy v5.0.0\n[*] Found 0 vulnerable certificate templates\n"
     pr = get_probe("ADCS-ESC1").check(
