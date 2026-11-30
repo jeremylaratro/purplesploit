@@ -400,14 +400,14 @@ the active identity's entitlement; it never places the hash in a public result.
 
 Reads a member host's LAPS-managed local-admin password, then logs in with it.
 
-- **Recipe:** `#66146 LAPS = impacket-GetLAPSPassword -> login (READ proved braavos; login inconclusive: AD attr not synced to local SAM in GOAD)`
-- **Prerequisites:** domain creds with permission to read the host's LAPS attribute. Read-only. `verified_recipe=False` (read proved; the login leg is inconclusive in-lab — documented honestly).
-- **Run:** `--target` → `target_host`. Params: `target_host`, `local_admin` (default `administrator`).
+- **Recipe:** `LAPS = impacket-GetLAPSPassword -computer <short AD name> -> local-admin login`. The AD read works in the owned lab; the recovered password has not passed the member's local-admin login check.
+- **Prerequisites:** domain creds with permission to read the host's LAPS attribute. Read-only. `verified_recipe=False` until a local-admin login is independently confirmed.
+- **Run:** `--target` → `target_host`. Params: `target_host`, `computer_name` (short AD name derived from a hostname; supply it when targeting an IP), `local_admin` (default `administrator`).
   ```bash
   python -m purplesploit.validation.cli run LAPS \
     --domain <d> --dc-ip <ip> --user <u> --password <p> --target <member_host>
   ```
-- **Receipt:** `authn_success` (local-auth login). The LAPS password is scrubbed.
+- **Receipt:** `authn_success` requires NXC's confirmed local-administrator marker. Guest fallback is not proof. The LAPS password is scrubbed.
 
 ### SHADOW-CREDS (class `shadow_creds`, terminal `secret_recovered`, mutating, verified)
 

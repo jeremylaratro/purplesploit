@@ -14,6 +14,7 @@ fabricated proof.
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
 
 from purplesploit.validation.config import ValidationConfig
@@ -273,7 +274,29 @@ def test_laps_maps_and_defaults(tmp_path):
     cfg = _config()
     specs = {s.name: s for s in get_executor("LAPS").param_specs(_ctx(cfg, _FakeRunner({}), tmp_path), f)}
     assert specs["target_host"].recommended == "braavos.essos.local"
+    assert specs["computer_name"].recommended == "braavos"
     assert specs["local_admin"].recommended == "administrator"
+
+
+def test_laps_live_impacket_table_keeps_password_and_expiration_distinct(tmp_path):
+    secret = secrets.token_hex(12)
+    stdout = (
+        "Host      LAPS Username  LAPS Password   LAPS Password Expiration  LAPSv2\n"
+        "--------  -------------  --------------  ------------------------  ------\n"
+        f"BRAAVOS$  N/A            {secret}  2026-12-23 03:04:05       False\n"
+    )
+    assert get_executor("LAPS")._parse_laps_pw(stdout) == secret
+    cfg = _config()
+    runner = _FakeRunner({
+        "impacket-GetLAPSPassword": RunResult(0, stdout=stdout),
+        "nxc:local": RunResult(0, stdout="SMB host 445 HOST [+] HOST\\administrator (Pwn3d!)"),
+    })
+    receipt = get_executor("LAPS").run(_ctx(cfg, runner, tmp_path), _laps_finding())
+    read, login = runner.calls
+    assert read[read.index("-computer") + 1] == "braavos"
+    assert login[login.index("-p") + 1] == secret
+    assert receipt["complete"] is True
+    assert secret not in json.dumps(receipt)
 
 
 def test_laps_proved_shape_when_login_succeeds(tmp_path):
@@ -308,6 +331,20 @@ def test_laps_login_fails_is_not_proved(tmp_path):
     assert receipt["complete"] is False
     assert receipt["terminal_fact"]["ok"] is False           # negated predicate, not absent
     assert "local_login_failed" in receipt["errors"]
+
+
+def test_laps_guest_fallback_is_not_local_admin_proof(tmp_path):
+    secret = secrets.token_hex(12)
+    cfg = _config()
+    runner = _FakeRunner({
+        "impacket-GetLAPSPassword": RunResult(0, stdout=f"LAPS password for host: {secret}"),
+        "nxc:local": RunResult(0, stdout="SMB host 445 HOST [+] HOST\\administrator:*** (Guest)"),
+    })
+    receipt = get_executor("LAPS").run(_ctx(cfg, runner, tmp_path), _laps_finding())
+    assert receipt["complete"] is False
+    assert receipt["terminal_fact"]["ok"] is False
+    assert "local_login_failed" in receipt["errors"]
+    assert secret not in json.dumps(receipt)
 
 
 def test_laps_read_gate_denied_inconclusive(tmp_path):
