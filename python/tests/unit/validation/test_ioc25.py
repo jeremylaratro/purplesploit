@@ -8,6 +8,7 @@ from purplesploit.validation.cli import main
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import REGISTRY
 from purplesploit.validation.identity import resolve_credential
+from purplesploit.validation.orchestrator import ValidationOrchestrator
 
 
 def test_ioc25_is_25_distinct_techniques_with_smb_and_nfs():
@@ -34,6 +35,22 @@ def test_ioc_command_needs_no_target_or_credentials(capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["selected"] == 25
     assert output["gate"] == "open"
+
+
+def test_relay_method_and_callback_are_public_scan_selectors(tmp_path, monkeypatch, capsys):
+    captured = {}
+
+    def discover(self, hosts, **kwargs):
+        captured.update(kwargs)
+        return {"proposals": [], "score": {}, "exploited": []}
+
+    monkeypatch.setattr(ValidationOrchestrator, "discover", discover)
+    assert main(["discover", "--domain", "example.test", "--dc-ip", "192.0.2.10",
+                 "--output", str(tmp_path), "--param", "ESC8.method=petitpotam",
+                 "--param", "ESC8.listener_host=192.0.2.20"]) == 0
+    capsys.readouterr()
+    assert captured["params"]["ESC8"] == {
+        "method": "petitpotam", "listener_host": "192.0.2.20"}
 
 
 def test_operator_can_add_private_starting_credential_without_secret_in_output(
