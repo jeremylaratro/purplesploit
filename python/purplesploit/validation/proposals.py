@@ -31,6 +31,22 @@ def _public_context(cfg) -> dict:
     }
 
 
+def _share_options(cfg, technique: str) -> dict:
+    """Bind the complete operator-selected SHARE-LOOT crawl contract."""
+    if technique != "SHARE-LOOT":
+        return {}
+    return {
+        "access_mode": cfg.share_access_mode,
+        "max_shares": cfg.share_max_shares,
+        "max_depth": cfg.share_max_depth,
+        "max_entries": cfg.share_max_entries,
+        "max_files": cfg.share_max_files,
+        "crawl_deadline": cfg.share_crawl_deadline_s,
+        "loot_enabled": cfg.loot_enabled,
+        "loot_store_dir": cfg.loot_store_dir,
+    }
+
+
 def _private_inputs(cfg, technique: str) -> dict:
     if technique != "PASSWORD-SPRAY":
         return {}
@@ -119,7 +135,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
         # proposal may carry operator-owned spray file paths; its printed
         # command never exposes those paths.
         body = {
-            "schema": "purplesploit.proposal.v3",
+            "schema": "purplesploit.proposal.v4",
             "domain": ctx.config.domain,
             "dc_ip": ctx.config.dc_ip,
             "principal": ctx.config.username,
@@ -128,6 +144,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             "host": finding.host,
             "params": bound,
             "share_protocol": ctx.config.share_protocol,
+            "share_options": _share_options(ctx.config, finding.technique),
             "retain_access": ctx.config.retain_access,
             "public_context": _public_context(ctx.config),
             "private_inputs": _private_inputs(ctx.config, finding.technique),
@@ -178,6 +195,19 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             argv.extend(["--cred-store-dir", str(ctx.config.cred_store_dir)])
         if ctx.config.retain_access:
             argv.append("--retain-access")
+        if finding.technique == "SHARE-LOOT":
+            options = body["share_options"]
+            for key, flag in (("access_mode", "--share-access-mode"),
+                              ("max_shares", "--share-max-shares"),
+                              ("max_depth", "--share-max-depth"),
+                              ("max_entries", "--share-max-entries"),
+                              ("max_files", "--share-max-files"),
+                              ("crawl_deadline", "--share-crawl-deadline")):
+                argv.extend([flag, str(options[key])])
+            if not options["loot_enabled"]:
+                argv.append("--no-loot")
+            if options["loot_store_dir"]:
+                argv.extend(["--loot-store-dir", str(options["loot_store_dir"])])
         if requires_cleanup:
             argv.extend(["--cleanup-as-cred", cleanup_selector])
         if ctx.config.kdc_host:
@@ -232,12 +262,13 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
                         technique == "NTLM-RELAY" and
                         isinstance(params, dict) and params.get("mode") == "ldap_rbcd")
     if (
-        body.get("schema") != "purplesploit.proposal.v3"
+        body.get("schema") != "purplesploit.proposal.v4"
         or body.get("domain") != ctx.config.domain
         or body.get("dc_ip") != ctx.config.dc_ip
         or body.get("principal") != ctx.config.username
         or body.get("selector") != selector
         or body.get("share_protocol") != ctx.config.share_protocol
+        or body.get("share_options") != _share_options(ctx.config, technique)
         or body.get("retain_access") is not ctx.config.retain_access
         or body.get("public_context") != _public_context(ctx.config)
         or body.get("private_inputs") != _private_inputs(ctx.config, technique)
