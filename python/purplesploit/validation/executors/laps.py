@@ -10,13 +10,14 @@ The password itself is a recovered secret: it lives only in-process, is masked
 in every stored argv, and never reaches the receipt; the terminal fact carries a
 non-secret token over public identifiers only.
 
-Two honesty points carried from #66146:
+Two proof boundaries:
 
-* ``verified_recipe = False`` -- the ms-Mcs-AdmPwd *read* is proven, but the
-  *local-admin login* still fails on the current authorized fixture. The
-  executor reads Impacket's multi-column table by column boundaries and
-  queries the short AD computer name. A generic ``[+]`` SMB line can represent
-  Guest fallback, so only ``(Pwn3d!)`` confirms the terminal proof.
+* ``verified_recipe = True`` -- an owned-lab disposable local administrator
+  fixture proved the ordinary CLI read, local-admin login, stored-credential
+  reuse, and external scorer verdict. The stock lab's LAPS password did not
+  authenticate locally, so the proof is explicitly fixture-scoped. A generic
+  ``[+]`` SMB line can represent Guest fallback; only ``(Pwn3d!)`` confirms
+  the terminal proof.
 * The read is a **gated** op: ms-Mcs-AdmPwd read was denied once by the
   classifier (#66119). A denied gate yields an incomplete receipt the harness
   reads as ``inconclusive`` -- the executor surfaces the denial, never works
@@ -58,9 +59,9 @@ class LAPSExecutor(ValidationExecutor):
     technique_class = "laps"
     terminal_kind = "authn_success"
     mutating = False
-    verified_recipe = False      # read proved; local-admin login not proved in lab
-    recipe_ref = ("LAPS = impacket-GetLAPSPassword -> local login "
-                  "(read proven; local login has not been confirmed)")
+    verified_recipe = True
+    recipe_ref = ("LAPS = impacket-GetLAPSPassword -computer <short name> -> "
+                  "local-admin login (owned-lab disposable fixture proved)")
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:

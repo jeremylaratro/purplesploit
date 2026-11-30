@@ -50,9 +50,9 @@ host under the same stored identity, rechecks recipe/parameters, and repeats the
 read-only probe; changed evidence or context stops execution. The proposal
 contains only public binding fields and an evidence digest. Unverified and
 unknown candidates remain in discovery but receive no executable proposal.
-**Open:** the new per-edge approval behavior and separate-invocation proposal
-flow both need live operator proof. Both reviewed step-by-step and gated automatic
-hopping must pass the IOC evidence matrix.
+The per-edge approval behavior has a reviewed four-hop live proof, and the
+separate-invocation proposal flow has a live scan-and-run proof. Their evidence
+covers those routes; the complete IOC pair and per-technique matrix is still open.
 
 One current reviewed CLI invocation (replace all values with the engagement's):
 
@@ -113,10 +113,11 @@ alone does not close it.
 | IOC-6 package and release | Versioned Kali extras inventory, hash-pinned offline wheelhouse, venv tarball, clean-box qualification, release tag | All non-Kali tools present; exact artifact proves both operator modes; release only after completion gates |
 
 The `PASSWORD-SPRAY` executor is registered with a bounded, private-input
-workflow and an owned-lab CLI plus independent login proof. Prioritize the four
-currently recipe-unverified members (`LAPS`, `GPO-ABUSE`,
-`UNCONSTRAINED-DELEG`, `NTLM-RELAY`), and the reviewed-route operator gap.
-The other 20 still require the complete IOC proof matrix.
+workflow and an owned-lab CLI plus independent login proof. `LAPS` has a
+controlled live fixture proof, including a private credential-store handoff;
+the untouched lab value remains a failed local login. Prioritize the three
+remaining recipe-unverified members (`GPO-ABUSE`, `UNCONSTRAINED-DELEG`,
+`NTLM-RELAY`). The 25 still require the complete IOC proof matrix.
 The existing general spray manager's successful attempt/result serialization can
 include a password. The validation executor uses a public receipt allowlist,
 private inputs, an attempt ledger, lockout stop, and fresh authentication check.
