@@ -183,3 +183,19 @@ def test_copyable_command_preserves_external_credential_store(tmp_path, monkeypa
     offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
                               hosts=["192.0.2.20"])[0]
     assert "--cred-store-dir " + str(ctx.config.cred_store_dir) in offered["command"]
+
+
+def test_retention_choice_is_bound_in_proposal(tmp_path, monkeypatch):
+    _patch_scan(monkeypatch)
+    ctx = _ctx(tmp_path)
+    ctx.config.retain_access = True
+    offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
+                              hosts=["192.0.2.20"])[0]
+    assert "--retain-access" in offered["command"]
+    assert proposals.accept(ctx, proposal_id=offered["id"],
+                            selector="analyst@example.test",
+                            technique="SHARE-LOOT").host == "192.0.2.20"
+    ctx.config.retain_access = False
+    with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+        proposals.accept(ctx, proposal_id=offered["id"],
+                         selector="analyst@example.test", technique="SHARE-LOOT")

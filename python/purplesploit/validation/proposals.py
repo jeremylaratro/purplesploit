@@ -58,6 +58,9 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             and not verdict.missing_params
         ):
             continue
+        if (ctx.config.retain_access and getattr(verdict, "mutating", False)
+                and not get_executor(finding.technique).retention_supported):
+            continue
         # Do not persist probe evidence or arbitrary operator parameters. The
         # digest binds acceptance to the public evidence shown in discovery.
         body = {
@@ -70,6 +73,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             "host": finding.host,
             "params": params.get(finding.technique, {}),
             "share_protocol": ctx.config.share_protocol,
+            "retain_access": ctx.config.retain_access,
             "evidence_sha256": _digest(verdict.evidence),
         }
         proposal_id = _digest(body)[:20]
@@ -111,6 +115,8 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             argv.extend(["--cred-store-file", str(ctx.config.cred_store_file)])
         elif ctx.config.cred_store_dir:
             argv.extend(["--cred-store-dir", str(ctx.config.cred_store_dir)])
+        if ctx.config.retain_access:
+            argv.append("--retain-access")
         command = shlex.join(argv)
         out.append(
             {
@@ -158,6 +164,7 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
         or body.get("principal") != ctx.config.username
         or body.get("selector") != selector
         or body.get("share_protocol") != ctx.config.share_protocol
+        or body.get("retain_access") is not ctx.config.retain_access
         or body.get("technique") != technique
         or not isinstance(body.get("host"), str)
         or not isinstance(body.get("params"), dict)
