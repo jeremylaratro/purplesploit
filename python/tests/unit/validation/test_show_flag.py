@@ -644,7 +644,11 @@ def test_rollout_reveal_delivery_and_invariant(case, show, composed, proof_excep
             assert status == (0 if receipt.get("complete") else 1), receipt
             for _, _, secret in runner.secrets:
                 assert secret not in captured.out + captured.err
-        assert delivered == ([SecretReveal(technique, *row) for row in runner.secrets] if show else []), receipt
+        expected = [SecretReveal(technique, *row,
+                                 **({"auth_scope": "local", "auth_host": _DC}
+                                    if technique == "NTLM-RELAY" else {}))
+                    for row in runner.secrets] if show else []
+        assert delivered == expected, receipt
         assert ("executor_exception" in receipt["errors"]) is proof_exception, receipt
         _assert_clean(receipt, runner.secrets, output / "verification-receipt.json")
         tokens.append((receipt.get("terminal_fact") or {}).get("proof_token"))
@@ -723,7 +727,10 @@ def test_listener_secret_survives_stop_exception(technique, tmp_path, monkeypatc
     assert cli.main(args) == 1
     receipt = json.loads(capsys.readouterr().out)
     rows = runner.secrets if technique == "NTLM-RELAY" else runner.secrets[:1]
-    assert delivered == [SecretReveal(technique, *row) for row in rows]
+    assert delivered == [SecretReveal(technique, *row,
+                                      **({"auth_scope": "local", "auth_host": _DC}
+                                         if technique == "NTLM-RELAY" else {}))
+                         for row in rows]
     _assert_clean(receipt, runner.secrets, tmp_path / "verification-receipt.json")
 
 

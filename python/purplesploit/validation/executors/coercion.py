@@ -48,6 +48,7 @@ from typing import Any, Optional
 
 from ..recommend import ParamSpec, ParamValue, values
 from .. import proof
+from .. import netresolve
 from .base import (ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv)
 from .process_manager import poll_for_capture
@@ -209,6 +210,12 @@ class CoercionExecutor(ValidationExecutor):
                                     argv_display=redact_argv(argv),
                                     returncode=res.returncode if res else None, note=note))
 
+        if not listener_host:
+            listener_host = netresolve.routed_listener_ip(cfg.dc_ip)
+        if not listener_host:
+            errors.append("listener_address_unavailable")
+            return self._artifact(steps, gate, mutation, None, False, errors)
+
         # Gate the active coercion op (non-mutating, but it drives traffic).
         verdict = ctx.authorizer.authorize(
             "coerce", {"victim_dc": victim_dc, "listener_host": listener_host or "<local>"})
@@ -234,7 +241,7 @@ class CoercionExecutor(ValidationExecutor):
 
         try:
             # 2) fire the coercion trigger (synchronous). UNVERIFIED invocation.
-            trig_argv = coercion_trigger_argv(method, victim_dc, listener_host or ctx.config.dc_ip, cfg)
+            trig_argv = coercion_trigger_argv(method, victim_dc, listener_host, cfg)
             res = ctx.runner.run(trig_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
             fired = not (res.timed_out or res.error)
             record("coerce_trigger", trig_argv, res, fired,

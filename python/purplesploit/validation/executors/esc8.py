@@ -47,7 +47,6 @@ from __future__ import annotations
 import ipaddress
 import re
 import shutil
-import socket
 from pathlib import Path
 from typing import Any, Optional
 
@@ -55,6 +54,7 @@ from ..recommend import ParamSpec, ParamValue, values
 from ..predicates import file_present_nonempty
 from .. import proof
 from .. import states
+from ..netresolve import routed_listener_ip as _routed_listener_ip
 from ._reveal_common import key_material, pkinit_hashes
 from ._rollback_common import key_material_obligation, key_material_paths
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
@@ -90,17 +90,6 @@ _SMB_ONLY_LISTENER = (
     "--no-rpc-server", "--no-winrm-server", "--no-mssql-server",
     "--no-rdp-server",
 )
-
-
-def _routed_listener_ip(dc_ip: str) -> str:
-    """Find the local interface the DC can reach, without sending a packet."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect((dc_ip, 445))
-            address = sock.getsockname()[0]
-    except OSError:
-        return ""
-    return address if address not in {"0.0.0.0", "127.0.0.1"} else ""
 
 
 def _issued_pfx(out_dir: Path) -> Optional[str]:

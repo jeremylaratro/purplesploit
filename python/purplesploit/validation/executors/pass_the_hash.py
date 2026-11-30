@@ -15,6 +15,7 @@ _HASH = re.compile(r"(?i)^(?:[0-9a-f]{32}:|:)?[0-9a-f]{32}$")
 _SUCCESS = re.compile(
     r"(?im)^\s*SMB\s+\S+\s+445\s+\S+\s+\[\+\]\s+"
     r"(?P<realm>[\w.-]+)\\(?P<account>[\w.$-]+):")
+_SERVER_NAME = re.compile(r"\(name:([\w.-]+)\)", re.I)
 
 
 class PassTheHashExecutor(ValidationExecutor):
@@ -43,6 +44,15 @@ class PassTheHashExecutor(ValidationExecutor):
         if auth is not None:
             identity["principal"] = f"{auth[1]}\\{auth[2]}"
         return identity
+
+    def _receipt_from(self, ctx, finding, params, artifact) -> dict:
+        receipt = super()._receipt_from(ctx, finding, params, artifact)
+        # The selected local credential may name a host by FQDN.  Once nxc
+        # proves the server's NetBIOS realm, report the principal it actually
+        # authenticated, rather than the selector's unverified realm spelling.
+        if artifact.get("complete") and artifact.get("_principal"):
+            receipt["target"]["principal"] = artifact["_principal"]
+        return receipt
 
     def chain_eff(self, ctx, finding) -> frozenset:
         host = self._params(ctx, finding)["target_host"].value
@@ -111,10 +121,16 @@ class PassTheHashExecutor(ValidationExecutor):
             result = ctx.runner.run(argv, env={**(ctx.env or {}), "NXC_PATH": nxc_path},
                                     timeout=ctx.config.tool_timeout_s)
         output = (result.stdout or "") + "\n" + (result.stderr or "")
-        authenticated = (result.returncode == 0 and not result.error and not result.timed_out
-                         and any(m["realm"].casefold() == realm.casefold()
-                                 and m["account"].casefold() == account.casefold()
-                                 for m in _SUCCESS.finditer(output)))
+        banner = _SERVER_NAME.search(output)
+        local = "--local-auth" in argv
+        matches = [m for m in _SUCCESS.finditer(output)
+                   if m["account"].casefold() == account.casefold()
+                   and (m["realm"].casefold() == realm.casefold()
+                        or (local and banner is not None
+                            and m["realm"].casefold() == banner.group(1).casefold()))]
+        authenticated = bool(result.returncode == 0 and not result.error
+                             and not result.timed_out and matches)
+        proven_realm = matches[0]["realm"] if authenticated else realm
         admin = authenticated and "(Pwn3d!)" in output
         artifact["steps"].append(StepRecord(
             name="nt_hash_smb_login", ok=authenticated,
@@ -124,13 +140,13 @@ class PassTheHashExecutor(ValidationExecutor):
         artifact["complete"] = authenticated
         artifact["_admin"] = admin
         artifact["_hash"] = argv[-1] if admin else None
-        artifact["_principal"] = f"{realm}\\{account}" if admin else None
+        artifact["_principal"] = f"{proven_realm}\\{account}" if admin else None
         artifact["_host"] = host
         artifact["terminal_fact"] = proof.build_terminal_fact(
             self.terminal_kind, ok=authenticated,
-            impersonated=f"{realm}\\{account}",
+            impersonated=f"{proven_realm}\\{account}",
             predicate=f"authenticated to SMB on {host} using an NT hash",
-            proof_token=proof.proof_token(self.technique, realm, account, host,
+            proof_token=proof.proof_token(self.technique, proven_realm, account, host,
                                           "authn_success" if authenticated else "authn_failed"),
             extra={"local_admin": admin})
         if not authenticated:

@@ -113,3 +113,24 @@ def test_stored_local_hash_reauthenticates_only_on_issuing_host(tmp_path):
         assert not wrong.complete
         assert "local_credential_host_mismatch" in wrong.receipt["errors"]
     assert len(runner.calls) == 1
+
+
+def test_local_hash_accepts_observed_netbios_realm_for_fqdn_host(tmp_path):
+    banner = f"SMB {HOST} 445 MEMBER [*] Windows (name:MEMBER) (domain:lab.example)\n"
+    runner = Runner(login=banner + LOGIN)
+    ctx = context(tmp_path, runner, username="member.lab.example\\Administrator",
+                  nt_hash=HASH, local_auth_host=HOST,
+                  local_auth_realm="member.lab.example")
+    result = get_executor("PASS-THE-HASH").run_composable(ctx, finding())
+    assert result.complete and result.receipt["terminal_fact"]["local_admin"]
+    assert result.receipt["terminal_fact"]["impersonated"] == "MEMBER\\Administrator"
+    assert result.receipt["target"]["principal"] == "MEMBER\\Administrator"
+    assert result.capabilities[0].principal == "MEMBER\\Administrator"
+    assert "--local-auth" in runner.calls[0]
+
+    wrong_banner = Runner(login=banner.replace("name:MEMBER", "name:OTHER") + LOGIN)
+    failed = get_executor("PASS-THE-HASH").run_composable(
+        context(tmp_path, wrong_banner,
+                username="member.lab.example\\Administrator", nt_hash=HASH,
+                local_auth_host=HOST, local_auth_realm="member.lab.example"), finding())
+    assert not failed.complete and not failed.capabilities
