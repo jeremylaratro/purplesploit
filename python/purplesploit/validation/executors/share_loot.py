@@ -387,7 +387,8 @@ class ShareLootExecutor(ValidationExecutor):
             predicate=(f"read-only {protocol.upper()} share discovery + crawl over "
                        f"{len(hosts)} host(s); {coverage['files']} files / "
                        f"{coverage['dirs']} dirs inventoried "
-                       f"({'complete' if complete else 'partial'})"),
+                       f"(coverage {'complete' if coverage['complete'] else 'partial'}; "
+                       f"observed access {'yes' if any_listed else 'no'})"),
             proof_token=proof.proof_token("SHARE-LOOT", cfg.domain, ",".join(sorted(hosts)),
                                           "listed" if any_listed else "none"),
             extra={"coverage": coverage, "per_share": per_share,
