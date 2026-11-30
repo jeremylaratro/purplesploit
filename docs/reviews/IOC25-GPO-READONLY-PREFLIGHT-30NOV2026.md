@@ -6,8 +6,9 @@ to an OU containing one member computer. All three have matching LDAP
 `versionNumber` and SYSVOL `gpt.ini` `Version` values. None has an existing
 `ScheduledTasks.xml` baseline.
 
-The current executor would leave a new empty scheduled-task file after its
-rollback when the baseline is absent. It also updates only the LDAP version
+The prior executor would leave a new empty scheduled-task file after its
+rollback when the baseline is absent. This change blocks such a run before
+mutation. The recipe still updates only the LDAP version
 and omits the GPO's scheduled-task client-side extension assignment. A live
 write would therefore produce an ambiguous client-execution result and a
 residual file. The recipe remains unverified. The next implementation must

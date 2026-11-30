@@ -1,7 +1,8 @@
 # IOC25 GPO-ABUSE recipe correction before live proof
 
 Status: open. A read-only [lab preflight](../reviews/IOC25-GPO-READONLY-PREFLIGHT-30NOV2026.md)
-found no scheduled-task baseline on the three existing policies. The current executor writes an immediate scheduled task but
+found no scheduled-task baseline on the three existing policies. The executor
+can write an immediate scheduled task when a baseline exists, but
 bumps only the LDAP `versionNumber`. It does not update `gpt.ini`, which the
 Group Policy protocol requires to advance with the GPO container version.
 Its `ImmediateTaskV2` class ID also differs from Microsoft's published
@@ -9,6 +10,9 @@ example, and it does not maintain the GPO's `gPCMachineExtensionNames`
 client-side extension list. The executor must remain `verified_recipe=False` until a linked
 client executes the harmless marker and every changed artifact is read back
 after cleanup.
+
+The first code slice now rejects an absent task baseline before any write. A
+deletion-capable adapter is still needed to exercise this lab's GPOs.
 
 ## Executable pieces
 

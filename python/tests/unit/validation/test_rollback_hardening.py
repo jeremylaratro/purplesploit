@@ -62,6 +62,7 @@ class _WriteThenStop(CommandRunner):
     def __init__(self, failure):
         self.failure = failure
         self.written = False
+        self.gpo_baseline = False
 
     def write(self):
         assert self.ctx._pending_teardown is not None, "obligation missing at write time"
@@ -70,6 +71,8 @@ class _WriteThenStop(CommandRunner):
 
     def run(self, argv, **kwargs):
         tool = argv[0]
+        if self.gpo_baseline and tool == "nxc" and "--get-file" in argv:
+            Path(argv[-1]).write_bytes(b"<ScheduledTasks></ScheduledTasks>")
         mutating = (
             tool == "impacket-addcomputer"
             or tool in {"impacket-dacledit", "impacket-owneredit"} and "write" in argv
@@ -108,6 +111,7 @@ class _WriteOnStart(ProcessManager):
 def test_every_write_preregisters_and_recovers(tmp_path, monkeypatch, technique, overrides,
                                               composed, failure):
     runner = _WriteThenStop(failure)
+    runner.gpo_baseline = technique == "GPO-ABUSE"
     ctx = _ctx(tmp_path, runner, composed=composed)
     ctx.proc_manager = _WriteOnStart(runner)
     ex = get_executor(technique)

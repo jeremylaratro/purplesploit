@@ -40,7 +40,9 @@ class _FakeRunner(CommandRunner):
     path, exactly like a real SMB share would behave."""
 
     def __init__(self):
-        self.store: dict[str, bytes] = {}
+        self.store: dict[str, bytes] = {
+            _unc(_cfg()): b"<ScheduledTasks><!-- existing baseline --></ScheduledTasks>"
+        }
         self.calls: list[list[str]] = []
         self.dacledit_ok: Optional[bool] = True     # True/False/None (unreadable)
         self.exercise_succeeds = False
@@ -305,18 +307,17 @@ def test_gpoabuse_exercise_times_out_never_fabricates_ok(tmp_path):
 
 
 # ======================================================================= rollback
-def test_gpoabuse_rollback_with_no_baseline_restores_empty_skeleton(tmp_path):
+def test_gpoabuse_no_baseline_stops_before_write(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
-    runner = _FakeRunner()  # store starts empty -- no pre-existing baseline
+    runner = _FakeRunner()
+    runner.store.clear()
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
-    assert receipt["mutation"]["rollback"]["performed"] is True
-    assert receipt["mutation"]["rollback"]["verified"] is True
-    assert "rollback_unverified" not in receipt["errors"]
-    assert "advisory:gpo_version_number_not_reverted_monotonic_versioning" in receipt["errors"]
-    restored = runner.store[_unc(cfg)]
-    assert restored.startswith(b"<ScheduledTasks")
-    assert b"ImmediateTaskV2" not in restored  # the malicious task is gone
+    assert receipt["complete"] is False
+    assert "gpo_task_baseline_absent" in receipt["errors"]
+    assert receipt["mutation"]["applied"] is False
+    assert not any("--put-file" in call for call in runner.calls)
+    assert _unc(cfg) not in runner.store
 
 
 def test_gpoabuse_rollback_unverified_when_restore_doesnt_stick(tmp_path):
@@ -348,8 +349,8 @@ def test_gpoabuse_task_write_not_confirmed_still_rolls_back(tmp_path):
     assert receipt["complete"] is False
     assert "gpo_abuse_task_write_not_confirmed" in receipt["errors"]
     assert receipt["mutation"]["applied"] is True
-    assert receipt["mutation"]["dirty"] is True
-    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["mutation"]["dirty"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
     assert receipt["mutation"]["rollback"]["performed"] is True
 
 
