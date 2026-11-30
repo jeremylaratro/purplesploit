@@ -415,8 +415,31 @@ def _write_ccache(tmp_path, sam="dc01$"):
     return p
 
 
+def _unc_cfg(**kw):
+    return _cfg(nt_hash="b" * 32, **kw)
+
+
+def _unc_overrides():
+    return {"unconstrained_host": "capture.north.sevenkingdoms.local"}
+
+
+_KLIST_DC_TGT = (
+    "Ticket cache: FILE:/private/ccache\n"
+    "Default principal: dc01$@NORTH.SEVENKINGDOMS.LOCAL\n\n"
+    "Valid starting     Expires            Service principal\n"
+    "11/30/26 10:00:00  12/01/26 10:00:00  "
+    "krbtgt/NORTH.SEVENKINGDOMS.LOCAL@NORTH.SEVENKINGDOMS.LOCAL\n"
+)
+
+
+def _unc_runner(secretsdump=None, klist=_KLIST_DC_TGT):
+    return _KeyRunner({"klist": RunResult(0, stdout=klist),
+                       "secretsdump": secretsdump or RunResult(0, stdout=_DCSYNC_OK)})
+
+
 _DCSYNC_OK = ("[*] Dumping Domain Credentials (domain\\uid:rid:lmhash:nthash)\n"
-              "krbtgt:502:aad3b435b51404eeaad3b435b51404ee:KRBTGTsecretnthash0000000000000:::\n")
+              "krbtgt:502:aad3b435b51404eeaad3b435b51404ee:"
+              "0123456789abcdef0123456789abcdef:::\n")
 
 
 def test_unconstrained_maps_and_defaults(tmp_path):
@@ -427,16 +450,18 @@ def test_unconstrained_maps_and_defaults(tmp_path):
         _ctx(cfg, _KeyRunner(), tmp_path, _FakePM()), f)}
     assert specs["victim_dc"].recommended == f.host
     assert specs["unconstrained_host"].recommended == ""     # operator-supplied
+    assert specs["unconstrained_host"].required is True
     assert specs["method"].recommended == "auto"
 
 
 def test_unconstrained_proved_shaped_receipt(tmp_path):
-    cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
-    _write_ccache(tmp_path, "dc01$")              # krbrelayx captured the DC TGT
-    pm = _FakePM(reads=["[*] Got ticket for DC01$"])
-    runner = _KeyRunner({"secretsdump": RunResult(0, stdout=_DCSYNC_OK)})
+    cfg = _unc_cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
+    pm = _FakePM(reads=["[*] Got ticket for DC01$"],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd, "dc01$"))
+    runner = _unc_runner()
     receipt = get_executor("UNCONSTRAINED-DELEG").run(
-        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding())
+        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding(),
+        overrides=_unc_overrides())
     assert receipt["technique"] == "UNCONSTRAINED-DELEG" and receipt["class"] == "delegation"
     assert receipt["target"].get("host_id") == "dc01"
     assert receipt["complete"] is True
@@ -447,55 +472,110 @@ def test_unconstrained_proved_shaped_receipt(tmp_path):
     # secretsdump ran with -k -no-pass (ticket-backed DCSync).
     sd = next(c for c in runner.calls if Path(c[0]).name == "impacket-secretsdump")
     assert "-k" in sd and "-no-pass" in sd
+    listener, = pm.started
+    assert "-hashes" in listener and "--target" not in listener
+    assert not list(tmp_path.glob("unconstrained-*"))  # bearer cache removed
 
 
 def test_unconstrained_no_tgt_is_inconclusive(tmp_path):
-    cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}},
+    cfg = _unc_cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}},
                tool_timeout_s=0)
     pm = _FakePM(reads=[""], poll_codes=[None])  # no ccache ever captured
-    runner = _KeyRunner({"secretsdump": RunResult(0, stdout=_DCSYNC_OK)})
+    runner = _unc_runner()
     receipt = get_executor("UNCONSTRAINED-DELEG").run(
-        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding())
+        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding(),
+        overrides=_unc_overrides())
     assert receipt["complete"] is False and receipt["terminal_fact"] is None
     assert "unconstrained_no_tgt" in receipt["errors"]
     # DCSync must not run without a captured ticket.
     assert not any(Path(c[0]).name == "impacket-secretsdump" for c in runner.calls)
 
 
-def test_unconstrained_dcsync_fails_is_not_proved(tmp_path):
-    cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
+def test_unconstrained_stale_cache_from_previous_run_cannot_prove_capture(tmp_path):
     _write_ccache(tmp_path, "dc01$")
-    pm = _FakePM(reads=["[*] Got ticket for DC01$"])
-    runner = _KeyRunner({"secretsdump": RunResult(1, stdout="[-] DCSync failed: access denied")})
+    pm = _FakePM(reads=["Got ticket for DC01$"], poll_codes=[1])
+    runner = _unc_runner()
     receipt = get_executor("UNCONSTRAINED-DELEG").run(
-        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding())
+        _ctx(_unc_cfg(tool_timeout_s=0), runner, tmp_path, pm),
+        _unconstrained_finding(), overrides=_unc_overrides())
+    assert receipt["complete"] is False
+    assert "unconstrained_no_tgt" in receipt["errors"]
+    assert not any(call[0] == "impacket-secretsdump" for call in runner.calls)
+
+
+@pytest.mark.parametrize("klist", [
+    _KLIST_DC_TGT.replace("dc01$@", "other$@"),
+    _KLIST_DC_TGT.replace("krbtgt/NORTH.SEVENKINGDOMS.LOCAL", "cifs/fileserver"),
+])
+def test_unconstrained_wrong_cache_identity_or_service_is_rejected(tmp_path, klist):
+    pm = _FakePM(reads=["Got ticket for DC01$"], poll_codes=[1],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd))
+    runner = _unc_runner(klist=klist)
+    receipt = get_executor("UNCONSTRAINED-DELEG").run(
+        _ctx(_unc_cfg(tool_timeout_s=0), runner, tmp_path, pm),
+        _unconstrained_finding(), overrides=_unc_overrides())
+    assert receipt["complete"] is False
+    assert "unconstrained_no_tgt" in receipt["errors"]
+
+
+def test_unconstrained_banner_without_complete_krbtgt_record_is_not_proof(tmp_path):
+    pm = _FakePM(reads=["Got ticket for DC01$"],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd))
+    runner = _unc_runner(RunResult(0, stdout="Dumping Domain Credentials\nkrbtgt:502:"))
+    receipt = get_executor("UNCONSTRAINED-DELEG").run(
+        _ctx(_unc_cfg(), runner, tmp_path, pm),
+        _unconstrained_finding(), overrides=_unc_overrides())
+    assert receipt["complete"] is False
+    assert "dcsync_failed" in receipt["errors"]
+
+
+def test_unconstrained_requires_controlled_service_key_before_listener(tmp_path):
+    pm = _FakePM()
+    receipt = get_executor("UNCONSTRAINED-DELEG").run(
+        _ctx(_cfg(), _KeyRunner(), tmp_path, pm),
+        _unconstrained_finding(), overrides=_unc_overrides())
+    assert receipt["complete"] is False
+    assert "unconstrained_service_binding_required" in receipt["errors"]
+    assert pm.started == []
+
+
+def test_unconstrained_dcsync_fails_is_not_proved(tmp_path):
+    cfg = _unc_cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
+    pm = _FakePM(reads=["[*] Got ticket for DC01$"],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd, "dc01$"))
+    runner = _unc_runner(RunResult(1, stdout="[-] DCSync failed: access denied"))
+    receipt = get_executor("UNCONSTRAINED-DELEG").run(
+        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding(),
+        overrides=_unc_overrides())
     assert receipt["complete"] is False and receipt["terminal_fact"] is None
     assert "dcsync_failed" in receipt["errors"]
     assert any(s["name"] == "dcsync" and s["ok"] is False for s in receipt["steps"])
 
 
 def test_unconstrained_gate_denied_inconclusive(tmp_path):
-    cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
-    _write_ccache(tmp_path, "dc01$")
+    cfg = _unc_cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
     pm = _FakePM(reads=["[*] Got ticket for DC01$"])
     receipt = get_executor("UNCONSTRAINED-DELEG").run(
-        _ctx(cfg, _KeyRunner(), tmp_path, pm, _Deny("coerce")), _unconstrained_finding())
+        _ctx(cfg, _KeyRunner(), tmp_path, pm, _Deny("coerce")), _unconstrained_finding(),
+        overrides=_unc_overrides())
     assert receipt["gate"]["classifier"] == "denied"
     assert receipt["complete"] is False and receipt["terminal_fact"] is None
     assert pm.started == []
 
 
 def test_unconstrained_no_secret_in_receipt(tmp_path):
-    cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}},
+    cfg = _unc_cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}},
                password="Unc0nstr@ined!")
-    _write_ccache(tmp_path, "dc01$")
-    pm = _FakePM(reads=["[*] Got ticket for DC01$"])
-    runner = _KeyRunner({"secretsdump": RunResult(0, stdout=_DCSYNC_OK)})
+    pm = _FakePM(reads=["[*] Got ticket for DC01$"],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd, "dc01$"))
+    runner = _unc_runner()
     receipt = get_executor("UNCONSTRAINED-DELEG").run(
-        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding())
+        _ctx(cfg, runner, tmp_path, pm), _unconstrained_finding(),
+        overrides=_unc_overrides())
     blob = json.dumps(receipt)
     assert "Unc0nstr@ined!" not in blob            # operator password never stored
-    assert "KRBTGTsecretnthash0000000000000" not in blob   # DCSync krbtgt hash never read in
+    assert cfg.nt_hash not in blob                   # service key never stored
+    assert "0123456789abcdef0123456789abcdef" not in blob   # DCSync hash never stored
     assert ".ccache" not in blob                   # captured-ticket path never stored
 
 
@@ -576,12 +656,18 @@ def test_framework_listener_uses_routed_local_address(
 
     monkeypatch.setattr(netresolve, "routed_listener_ip", lambda _dc: "10.0.0.250")
     runner = _relay_runner()
+    unc = technique == "UNCONSTRAINED-DELEG"
+    cfg = _unc_cfg(tool_timeout_s=0) if unc else _cfg(tool_timeout_s=0)
+    pm = _FakePM(poll_codes=[1])
     get_executor(technique).run(
-        _ctx(_cfg(tool_timeout_s=0), runner, tmp_path, _FakePM(poll_codes=[1])),
-        finding(),
+        _ctx(cfg, runner, tmp_path, pm), finding(),
+        overrides=_unc_overrides() if unc else None,
     )
     trigger = next(call for call in runner.calls if Path(call[0]).name == "coercer")
-    assert trigger[trigger.index("-l") + 1] == "10.0.0.250"
+    assert trigger[trigger.index("-l") + 1] == (
+        "capture.north.sevenkingdoms.local" if unc else "10.0.0.250")
+    if unc:
+        assert pm.started[0][pm.started[0].index("-ip") + 1] == "10.0.0.250"
 
 
 @pytest.mark.parametrize("technique,finding", [
@@ -596,8 +682,10 @@ def test_framework_listener_without_local_route_stops_before_tools(
 
     monkeypatch.setattr(netresolve, "routed_listener_ip", lambda _dc: "")
     runner, pm = _relay_runner(), _FakePM()
+    unc = technique == "UNCONSTRAINED-DELEG"
     receipt = get_executor(technique).run(
-        _ctx(_cfg(), runner, tmp_path, pm), finding()
+        _ctx(_unc_cfg() if unc else _cfg(), runner, tmp_path, pm), finding(),
+        overrides=_unc_overrides() if unc else None,
     )
     assert receipt["complete"] is False
     assert "listener_address_unavailable" in receipt["errors"]

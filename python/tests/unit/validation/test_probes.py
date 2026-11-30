@@ -591,20 +591,16 @@ def test_orchestrator_run_report_has_skipped_list_with_reason(tmp_path):
     assert planned["KERBEROAST"]["probe"]["viable"] is True
 
 
-def test_orchestrator_unconstrained_now_probed_and_proceeds(tmp_path):
-    # PP: UNCONSTRAINED-DELEG now HAS a probe. With an unscripted router the probe
-    # read errors -> unknown (viable=True) -> the finding still proceeds (never a
-    # false skip), and plans[0].probe is populated (coverage reached the orchestrator).
+def test_orchestrator_unconstrained_requires_controlled_service_binding(tmp_path):
+    # The finding alone cannot supply a controlled SPN and service key. The
+    # orchestrator must not offer an executable plan without that operator input.
     raw = {"finding_id": "AR-u1", "host": "srv01.north.sevenkingdoms.local",
            "category": "delegation", "severity": "high",
            "line": "UNCONSTRAINED DELEGATION on srv01"}
     cfg = _cfg(output_dir=tmp_path, auto_confirm=True)
     orch = ValidationOrchestrator(cfg, runner=_ProbeRouter({}), confirmer=AutoConfirm())
     plans = orch.plan([map_finding(raw)])
-    assert len(plans) == 1
-    assert plans[0].finding.technique == "UNCONSTRAINED-DELEG"
-    assert plans[0].probe is not None and plans[0].probe.unknown is True
-    assert plans[0].skipped_by_probe is False
+    assert plans == []
 
 
 def test_skipped_by_probe_refuses_to_skip_unknown():
