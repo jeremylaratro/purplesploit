@@ -27,6 +27,11 @@
       "evidence": "docs/reviews/IOC25-RBCD-MANUAL-LIVE-30NOV2026.md"
     },
     {
+      "source": "NTLM-RELAY",
+      "successor": "PASS-THE-HASH",
+      "evidence": "docs/reviews/IOC25-NTLM-RELAY-MANUAL-PROPOSAL-LIVE-30NOV2026.md"
+    },
+    {
       "source": "GENERIC-ALL",
       "successor": "GENERIC-ALL",
       "evidence": "docs/reviews/IOC25-BLOODHOUND-MANUAL-CHAIN-LIVE-30NOV2026.md"

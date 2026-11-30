@@ -44,8 +44,8 @@ def test_ioc25_review_accounts_for_every_pair_without_promoting_candidates():
     assert len(report["pairs"]) == 25 ** 2
     assert {(row["source"], row["successor"]) for row in report["pairs"]} == {
         (source, successor) for source in names for successor in names}
-    assert report["summary"] == {"ordered_pairs": 625, "compatible": 18,
-                                 "incompatible": 0, "unknown": 607}
+    assert report["summary"] == {"ordered_pairs": 625, "compatible": 19,
+                                 "incompatible": 25, "unknown": 581}
     pairs = {(row["source"], row["successor"]): row for row in report["pairs"]}
     assert pairs["UNCONSTRAINED-DELEG", "PASS-THE-HASH"]["status"] == "compatible"
     assert pairs["PASS-THE-HASH", "LSA-DUMP"]["status"] == "compatible"
@@ -56,8 +56,9 @@ def test_ioc25_review_accounts_for_every_pair_without_promoting_candidates():
     assert pairs["SHADOW-CREDS", "GENERIC-ALL"]["status"] == "compatible"
     assert pairs["ADCS-ESC1", "PASS-THE-HASH"]["status"] == "compatible"
     assert pairs["ADCS-ESC4", "DCSYNC"]["status"] == "compatible"
+    assert pairs["NTLM-RELAY", "PASS-THE-HASH"]["status"] == "compatible"
     assert pairs["GPO-ABUSE", "DCSYNC"] == {
-        "source": "GPO-ABUSE", "successor": "DCSYNC", "status": "unknown",
+        "source": "GPO-ABUSE", "successor": "DCSYNC", "status": "incompatible",
         "basis": "terminal_no_typed_product"}
     assert pairs["LAPS", "DCSYNC"]["status"] == "unknown"
     project = Path(__file__).resolve().parents[4]
