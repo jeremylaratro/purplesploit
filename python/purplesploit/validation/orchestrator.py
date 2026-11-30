@@ -320,7 +320,8 @@ class ValidationOrchestrator:
         }
 
     # -- capability discovery (probe-all + opt-in auto-exploit) -----------
-    def discover(self, hosts, exploit: bool = False, allow_destructive: bool = False) -> dict:
+    def discover(self, hosts, exploit: bool = False, allow_destructive: bool = False,
+                 proposal_selector: Optional[str] = None) -> dict:
         """Probe EVERY technique from the operator's creds + scope and report viability;
         with ``exploit=True`` also auto-fire the ELIGIBLE set (see :mod:`discovery` for the
         safety gate). Discovery is read-only; only verified, viable, complete, non-mutating
@@ -342,10 +343,13 @@ class ValidationOrchestrator:
                     technique=finding.technique, finding_id=finding.finding_id,
                     receipt_path=path, receipt=receipt, overrides={}))
         score = self.score(outcomes) if outcomes else {"scored": False, "reason": "no auto-exploit"}
+        from .proposals import offer
+        proposals = offer(self.context, verdicts, selector=proposal_selector, hosts=hosts) if proposal_selector else []
         return {
             "config": self.config.redacted(),
             "mode": "discover",
             "discovery": [v.to_dict() for v in verdicts],
+            "proposals": proposals,
             "summary": discovery.summarize(verdicts),
             "exploited": [{"technique": o.technique, "receipt": str(o.receipt_path),
                            "complete": o.receipt.get("complete"),
