@@ -395,7 +395,10 @@ class GenericAllExecutor(ValidationExecutor):
         gate["classifier"] = "approved"
         gate["op"] = "generic_all_reset_password"
 
-        new_pw = secrets.token_urlsafe(18)                 # secret, never stored
+        # bloodyAD treats a leading '-' on this positional value as an option.
+        new_pw = secrets.token_urlsafe(18)
+        if new_pw.startswith("-"):
+            new_pw = "P" + new_pw
         mutation["applied"] = True
         errors.append(f"advisory:irreversible:original_password_not_recoverable:"
                       f"{target}@{cfg.domain}")

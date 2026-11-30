@@ -102,6 +102,12 @@ Direct WriteDacl edges over same-domain user or group objects now bind
 `WRITE-DACL` proposals. A disposable ACL fixture passed fresh scan, direct
 probe, separate execution, positive DACL readback, verified rollback, and
 independent fixture cleanup.
+Direct ForceChangePassword user edges also bind manual proposals while staying
+excluded from the automatic rollback-required loop. A disposable account and
+temporary ResetPassword ACE passed fresh scan, separate destructive-gated run,
+private password ingestion, and a separate rescan as the gained identity.
+The account and fixture ACE were removed; the original password is inherently
+not recoverable, so this remains an irreversible operator choice.
 The LSA-DUMP → GMSA-READ producer/consumer pair also passed distinct manual
 scan, proposal, run, and rescan invocations, including a final rescan as the
 recovered gMSA identity; both receipts scored proved.
