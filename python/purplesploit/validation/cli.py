@@ -599,6 +599,11 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
+    if config.service_auth_host and args.command in {
+            "pipeline", "chain", "adcs-ca-info", "adcs-pki-inventory", "adcs-inventory"}:
+        json.dump({"errors": ["service_ticket_unsupported_for_command"]}, sys.stdout)
+        sys.stdout.write("\n")
+        return 2
     if args.command == "adcs-ca-info":
         from .adcs_ca_info import run_ca_info
         ctx = ExecutorContext(

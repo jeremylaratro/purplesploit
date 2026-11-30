@@ -1600,6 +1600,11 @@ class ShareLootProbe(PreconditionProbe):
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         cfg = ctx.config
+        if cfg.service_auth_host and (cfg.share_protocol != "smb" or
+                                      (cfg.service_auth_class or "").casefold() != "cifs" or
+                                      (finding.host or "").casefold().rstrip(".") !=
+                                      cfg.service_auth_host.casefold().rstrip(".")):
+            return ProbeResult(viable=False, reason="service ticket is bound to another SMB host")
         if cfg.share_protocol == "nfs":
             return ProbeResult(
                 viable=True,

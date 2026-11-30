@@ -332,6 +332,27 @@ def build_verdicts(ctx, hosts, allow_destructive: bool = False,
             evidence=(by_index[i].evidence if i in by_index and by_index[i] else {}),
             allow=allow, overrides=(params or {}).get(finding.technique))
             for i, finding in enumerate(cands)]
+    service_host = ctx.config.service_auth_host
+    if service_host:
+        # A CIFS service ticket cannot authenticate LDAP/graph recon or a
+        # different host. Only explicit same-host SMB consumers are probed.
+        allowed = [i for i, finding in enumerate(cands)
+                   if get_executor(finding.technique).accepts_service_auth
+                   and ctx.config.share_protocol == "smb"
+                   and (ctx.config.service_auth_class or "").casefold() == "cifs"
+                   and (finding.host or "").casefold().rstrip(".") ==
+                   service_host.casefold().rstrip(".")]
+        probed = probes_mod.run_probes(pctx, [cands[i] for i in allowed])
+        by_index = dict(zip(allowed, probed))
+        return [_make_verdict(
+            ctx, finding,
+            viable=(by_index[i].viable if i in by_index and by_index[i] else False),
+            unknown=(by_index[i].unknown if i in by_index and by_index[i] else False),
+            reason=(by_index[i].reason if i in by_index and by_index[i]
+                    else "service ticket unsupported for this target"),
+            evidence=(by_index[i].evidence if i in by_index and by_index[i] else {}),
+            allow=allow, overrides=(params or {}).get(finding.technique))
+            for i, finding in enumerate(cands)]
     r = recon(pctx)                                          # shared, once
     verdicts: list[Optional[TechniqueVerdict]] = [None] * len(cands)
     to_probe: list[int] = []

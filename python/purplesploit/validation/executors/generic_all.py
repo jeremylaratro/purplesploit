@@ -696,7 +696,8 @@ class GenericAllExecutor(ValidationExecutor):
                              env={"KRB5CCNAME": None}, cwd=str(out_dir))
         ticket = self._parse_ticket(res.stdout or "", out_dir)
         ctx._pending_reveal_artifact["_reveal"].extend(
-            key_material(self.technique, "ccache", impersonate, ticket))
+            key_material(self.technique, "ccache", impersonate, ticket,
+                         auth_scope="service", auth_host=target, auth_service="cifs"))
         getst_ok = ticket is not None
         record("getST", getst_argv, res, getst_ok,
                 note="ticket saved" if getst_ok else "no ticket")
@@ -722,12 +723,22 @@ class GenericAllExecutor(ValidationExecutor):
         else:
             errors.append("getST_no_ticket")
 
+        ticket_cleanup_ok = True
+        if ticket:
+            try:
+                Path(ticket).unlink(missing_ok=True)
+                ticket_cleanup_ok = not Path(ticket).exists()
+            except OSError:
+                ticket_cleanup_ok = False
+            if not ticket_cleanup_ok:
+                errors.append("ticket_artifact_not_removed")
+
         # 5) rollback (always, since we mutated) + verify --------------------
         self._rollback_rbcd(ctx, cfg, vsam, new, op_target, op_extra, mutation,
                            steps, errors, record)
 
         complete = bool(terminal_fact and terminal_fact["ok"]
-                        and mutation["rollback"]["verified"])
+                        and mutation["rollback"]["verified"] and ticket_cleanup_ok)
         return self._artifact(steps, gate, mutation, terminal_fact, complete, errors)
 
     def _rollback_rbcd(self, ctx, cfg, vsam, new, op_target, op_extra, mutation,

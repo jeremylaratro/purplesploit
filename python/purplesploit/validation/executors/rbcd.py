@@ -30,7 +30,7 @@ from typing import Any, Optional
 from ..recommend import (ParamSpec, ParamValue, values, delegation_computer,
                          recommended_spn, validate_sam_name, sam_name_warning)
 from .. import proof
-from ._reveal_common import key_material
+from ._reveal_common import service_ticket_material
 from ._cleanup_auth import impacket_cleanup_auth
 from ._ticket_smb import ticket_smb_access
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
@@ -260,7 +260,8 @@ class RBCDExecutor(ValidationExecutor):
         res = ctx.runner.run(getst_argv, timeout=ctx.config.tool_timeout_s,
                              env={"KRB5CCNAME": None}, cwd=str(out_dir))
         ticket = self._parse_ticket(res.stdout or "", out_dir)
-        artifact["_reveal"].extend(key_material(self.technique, "ccache", impersonate, ticket))
+        artifact["_reveal"].extend(service_ticket_material(
+            self.technique, impersonate, ticket, spn))
         getst_ok = ticket is not None
         record("getST", getst_argv, res, getst_ok,
                 note="ticket saved" if getst_ok else "no ticket")
@@ -286,12 +287,25 @@ class RBCDExecutor(ValidationExecutor):
         else:
             errors.append("getST_no_ticket")
 
+        # The reveal holds a private byte snapshot for the credential store.
+        # Remove getST's original bearer file even when the operator retains it.
+        ticket_cleanup_ok = True
+        if ticket:
+            try:
+                Path(ticket).unlink(missing_ok=True)
+                ticket_cleanup_ok = not Path(ticket).exists()
+            except OSError:
+                ticket_cleanup_ok = False
+            if not ticket_cleanup_ok:
+                errors.append("ticket_artifact_not_removed")
+
         # 5) rollback (always, since we mutated) + verify --------------------
         self._rollback(ctx, vsam, new, op_target, op_extra, mutation, steps, errors, record)
 
         # A ticket and attempted rollback are insufficient without proven
         # target access and verified restoration of both AD mutations.
-        complete = bool(nxc_ok and mutation["rollback"]["verified"])
+        complete = bool(nxc_ok and mutation["rollback"]["verified"]
+                        and ticket_cleanup_ok)
         return finish_artifact(steps, gate, mutation, terminal_fact, complete, errors)
 
     def teardown(self, ctx, obligation) -> dict:

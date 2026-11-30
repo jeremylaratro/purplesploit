@@ -340,6 +340,24 @@ def test_genericall_rbcd_proved(tmp_path):
     assert tf["kind"] == "rbcd_access" and tf["ok"] is True and tf["impersonated"] == "Administrator"
 
 
+def test_genericall_rbcd_captures_scoped_ticket_and_removes_original(tmp_path):
+    class TicketRunner(_FakeRunner):
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            if self._key(argv) == "getst":
+                (Path(cwd) / "arya.stark.ccache").write_bytes(b"private-ticket")
+            return super().run(argv, env=env, timeout=timeout, cwd=cwd)
+
+    ctx = _ctx(_cfg(), TicketRunner(_rbcd_script()), tmp_path)
+    receipt = get_executor("GENERIC-ALL").run(
+        ctx, _finding(), overrides={"pivot": "rbcd", "new_computer": "testpc"})
+    assert receipt["complete"] is True
+    assert not (tmp_path / "arya.stark.ccache").exists()
+    reveal, = ctx._last_artifact["_reveal"]
+    assert (reveal.auth_scope, reveal.auth_host, reveal.auth_service) == (
+        "service", "arya.stark", "cifs")
+    assert "private-ticket" not in str(receipt)
+
+
 def test_genericall_rbcd_binds_dns_host_to_machine_sam_for_acl_read(tmp_path):
     host = "ca.north.sevenkingdoms.local"
     runner = _FakeRunner(_rbcd_script())

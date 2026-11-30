@@ -500,6 +500,7 @@ class _Identity:
     auth_kind: str = "initial"
     auth_scope: str = "domain"
     auth_host: str = ""
+    auth_service: str = ""
     resume: bool = False
     attempted: frozenset = frozenset()
 
@@ -507,7 +508,7 @@ class _Identity:
     def key(self):
         return (self.principal.casefold(), (self.domain or "").casefold(),
                 self.auth_kind, self.auth_scope,
-                self.auth_host.casefold().rstrip("."))
+                self.auth_host.casefold().rstrip("."), self.auth_service.casefold())
 
 
 def _execute_warning(fence, goal):
@@ -639,8 +640,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     bh_graph = None
 
     def in_fence_hosts(active_cfg):
-        if active_cfg.local_auth_host:
-            host = active_cfg.local_auth_host
+        if active_cfg.local_auth_host or active_cfg.service_auth_host:
+            host = active_cfg.local_auth_host or active_cfg.service_auth_host
             return [host] if fence.contains(host) else []
         return sorted({h for h in (fence.hosts | fence.enumerated_hosts |
                        set(active_cfg.extra_targets)) if fence.contains(h)})
@@ -698,6 +699,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                 current["principal"] = start_principal
             if base_cfg.local_auth_host and enum_domains:
                 raise PlanStopped("local_scope_enumeration_unsupported")
+            if base_cfg.service_auth_host and enum_domains:
+                raise PlanStopped("service_scope_enumeration_unsupported")
             # Resolve --scope-enumerate against the (fenced) DC, then persist the
             # header so the exact scope + accept-mode are recorded before any hop.
             boot_ctx = make_ctx(base_cfg)
@@ -719,8 +722,11 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             visited = set()
             frontier = [_Identity(None, start_principal, base_cfg.domain,
                                   machine=start_principal.endswith("$"),
-                                  auth_scope="local" if base_cfg.local_auth_host else "domain",
-                                  auth_host=base_cfg.local_auth_host or "")]
+                                  auth_scope=("local" if base_cfg.local_auth_host else
+                                              "service" if base_cfg.service_auth_host else "domain"),
+                                  auth_host=(base_cfg.local_auth_host or
+                                             base_cfg.service_auth_host or ""),
+                                  auth_service=base_cfg.service_auth_class or "")]
             while frontier:
                 admission.check()                      # kill/budget BETWEEN hops
                 identity = _pop_frontier(frontier)
@@ -747,7 +753,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                         event("identity_resumed" if identity.resume else
                               "identity_entered", in_scope=True)
                         if (bloodhound_rescan and goal == states.S_DA
-                                and not active_cfg.local_auth_host):
+                                and not active_cfg.local_auth_host
+                                and not active_cfg.service_auth_host):
                             try:
                                 admission.check()
                                 remaining = min(active_cfg.tool_timeout_s,
@@ -766,7 +773,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             except Exception:
                                 event("path_data_unavailable")
                         if (auto_discover and bh_graph is not None and goal == states.S_DA
-                                and not active_cfg.local_auth_host):
+                                and not active_cfg.local_auth_host
+                                and not active_cfg.service_auth_host):
                             direct = project_da_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission)
                             if direct:
@@ -785,7 +793,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 continue
                         verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
                         if (auto_discover and bh_graph is not None and goal == states.S_DA
-                                and not active_cfg.local_auth_host):
+                                and not active_cfg.local_auth_host
+                                and not active_cfg.service_auth_host):
                             projected = project_esc1_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission)
                             projected.extend(project_esc2_verdicts(
@@ -800,14 +809,16 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 event("path_candidates_projected")
                                 verdicts.extend(projected)
                         if (bh_graph is not None and goal == states.S_DA
-                                and not active_cfg.local_auth_host):
+                                and not active_cfg.local_auth_host
+                                and not active_cfg.service_auth_host):
                             projected = project_acl_verdicts(ctx, bh_graph, active_cfg,
                                                               params, admission)
                             if projected:
                                 event("path_candidates_projected")
                                 verdicts.extend(projected)
                         if (bh_graph is not None and goal == states.S_DA
-                                and not active_cfg.local_auth_host):
+                                and not active_cfg.local_auth_host
+                                and not active_cfg.service_auth_host):
                             ranked = BloodHoundRanker(bh_graph, active_cfg.domain).rank(
                                 verdicts, params)
                             if ranked != verdicts:
@@ -951,7 +962,8 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
         elif "\\" in account and account.split("\\", 1)[0].casefold() == (domain or "").casefold():
             account = account.split("\\", 1)[1]
         key = (account.casefold(), (domain or "").casefold(), cap.secret_type,
-               cap.auth_scope, cap.auth_host.casefold().rstrip("."))
+               cap.auth_scope, cap.auth_host.casefold().rstrip("."),
+               cap.auth_service.casefold())
         if key not in visited and key not in queued:
             # The same principal can have a password and a newly issued ticket.
             # Select the exact stored entry so the ticket can establish a new
@@ -962,14 +974,16 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
                                     and entry["domain"] == cap.domain
                                     and entry["secret_type"] == cap.secret_type
                                     and entry.get("auth_scope", "domain") == cap.auth_scope
-                                    and entry.get("auth_host", "") == cap.auth_host))
+                                    and entry.get("auth_host", "") == cap.auth_host
+                                    and entry.get("auth_service", "") == cap.auth_service))
             except (StopIteration, OSError, ValueError, KeyError):
                 continue
             frontier.append(_Identity(selector, account, domain,
                                       machine=bool(cap.is_machine),
                                       auth_kind=cap.secret_type,
                                       auth_scope=cap.auth_scope,
-                                      auth_host=cap.auth_host))
+                                      auth_host=cap.auth_host,
+                                      auth_service=cap.auth_service))
             queued.add(key)
 
 
