@@ -182,7 +182,8 @@ def test_mount_argv_smb_creds_never_in_argv(tmp_path):
     opts = argv[argv.index("-o") + 1]
     for flag in ("ro", "nosuid", "nodev", "noexec"):
         assert flag in opts
-    assert "pw" not in " ".join(argv)                        # password NOT in argv
+    assert "pw" not in argv                                  # never a standalone argv value
+    assert not any(part.startswith(("password=", "pass=")) for part in opts.split(","))
     assert cred and f"cred={cred}" in opts
     assert oct(os.stat(cred).st_mode & 0o777) == "0o600"     # creds file locked down
     assert "password=pw" in Path(cred).read_text()

@@ -1,0 +1,78 @@
+{
+  "schema": "purplesploit.kali-extras.v1",
+  "python_commands": [
+    "purplesploit",
+    "purplesploit-validate",
+    "bloodyAD",
+    "impacket-GetLAPSPassword",
+    "impacket-GetNPUsers",
+    "impacket-GetUserSPNs",
+    "impacket-addcomputer",
+    "impacket-dacledit",
+    "impacket-dpapi",
+    "impacket-getST",
+    "impacket-lookupsid",
+    "impacket-ntlmrelayx",
+    "impacket-owneredit",
+    "impacket-rbcd",
+    "impacket-secretsdump",
+    "impacket-ticketer"
+  ],
+  "python_distributions": [
+    "purplesploit",
+    "bloodyAD",
+    "pyNfsClient",
+    "impacket"
+  ],
+  "python_aliases": {
+    "impacket-GetLAPSPassword": "GetLAPSPassword.py",
+    "impacket-GetNPUsers": "GetNPUsers.py",
+    "impacket-GetUserSPNs": "GetUserSPNs.py",
+    "impacket-addcomputer": "addcomputer.py",
+    "impacket-dacledit": "dacledit.py",
+    "impacket-dpapi": "dpapi.py",
+    "impacket-getST": "getST.py",
+    "impacket-lookupsid": "lookupsid.py",
+    "impacket-ntlmrelayx": "ntlmrelayx.py",
+    "impacket-owneredit": "owneredit.py",
+    "impacket-rbcd": "rbcd.py",
+    "impacket-secretsdump": "secretsdump.py",
+    "impacket-ticketer": "ticketer.py"
+  },
+  "source_commands": {
+    "aranum": {
+      "entry": "aranum.py",
+      "include": [
+        "aranum.py",
+        "aranumtoolkit/network",
+        "aranumtoolkit/interop",
+        "aranumtoolkit/schemas",
+        "aranumtoolkit/tests/smoke.sh",
+        "standalones",
+        "wiki",
+        "deps-check.sh",
+        "CHANGELOG.md",
+        "LICENSE",
+        "VERSION"
+      ]
+    }
+  },
+  "binary_commands": [
+    "kerbrute",
+    "ligolo-proxy",
+    "ligolo-agent"
+  ],
+  "kali_system_commands": [
+    "nxc",
+    "certipy-ad",
+    "coercer",
+    "impacket-secretsdump",
+    "impacket-ntlmrelayx",
+    "bloodhound-python",
+    "hashcat",
+    "nmap",
+    "rpcinfo",
+    "showmount",
+    "smbclient"
+  ]
+}
