@@ -378,7 +378,8 @@ def test_registry_covers_all_implemented_techniques():
         "GENERIC-ALL", "GPO-ABUSE",                              # T3: ACL edges (all 7)
         "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
         "CA-KEY-BACKUP",                                        # CA signing-key producer
-        "ADCS-ESC14", "ADCS-ESC14-B", "ADCS-ESC14-C", "ADCS-ESC14-D",  # explicit mapping
+        "ADCS-ESC14", "ADCS-ESC14-B", "ADCS-ESC14-C", "ADCS-ESC14-D",
+        "ADCS-ESC14-C-USER", "ADCS-ESC14-D-USER",  # explicit mapping
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
         "SHARE-LOOT", "GMSA-READ", "SAM-DUMP", "LSA-DUMP",     # credential reads
         "PASS-THE-HASH", "PASSWORD-SPRAY",                      # SMB login and bounded spray

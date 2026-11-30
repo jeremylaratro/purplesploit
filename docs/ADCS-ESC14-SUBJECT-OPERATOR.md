@@ -33,5 +33,6 @@ after a retained run. This module does not change template or KDC policy.
 
 These mappings are weak and can be rejected by an enforcing DC. See
 [Microsoft's certificate mapping guidance](https://support.microsoft.com/en-us/servicing/os/windows-server/2022/05/kb5014754-certificate-based-authentication-changes-on-windows-domain-controllers).
-The computer DNS route is covered here; a writable user `cn`/`name` route is
-still open.
+For a user account that can rename its own CN, use the separate
+[ESC14 user route](ADCS-ESC14-USER-SUBJECT-OPERATOR.md). Its preflight and
+rollback bind the exact user GUID, parent DN, CN and name.

@@ -79,6 +79,9 @@ from .ca_key_backup import CAKeyBackupExecutor
 from .adcs_esc14 import ADCSESC14Executor
 from .adcs_esc14_email import ADCSESC14EmailExecutor
 from .adcs_esc14_subject import ADCSESC14IssuerSubjectExecutor, ADCSESC14SubjectOnlyExecutor
+from .adcs_esc14_user_subject import (
+    ADCSESC14UserIssuerSubjectExecutor, ADCSESC14UserSubjectOnlyExecutor,
+)
 from .stubs import STUB_EXECUTORS
 
 # Full executors win over any stub key of the same technique.
@@ -124,6 +127,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     CAKeyBackupExecutor,
     ADCSESC14Executor, ADCSESC14EmailExecutor,
     ADCSESC14IssuerSubjectExecutor, ADCSESC14SubjectOnlyExecutor,
+    ADCSESC14UserIssuerSubjectExecutor, ADCSESC14UserSubjectOnlyExecutor,
 )
 
 # Technique -> executor class.
@@ -179,4 +183,5 @@ __all__ = [
     "ADCSESC14Executor",
     "ADCSESC14EmailExecutor",
     "ADCSESC14IssuerSubjectExecutor", "ADCSESC14SubjectOnlyExecutor",
+    "ADCSESC14UserIssuerSubjectExecutor", "ADCSESC14UserSubjectOnlyExecutor",
 ]
