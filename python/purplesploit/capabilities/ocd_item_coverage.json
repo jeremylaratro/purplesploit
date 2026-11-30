@@ -15,6 +15,7 @@
     {"id": "dom_admin/0/1", "scope": "PARTIAL", "executors": ["NTDS-DUMP"]},
     {"id": "adcs/0/2", "scope": "IMPLEMENTED", "modules": ["validation/adcs_inventory"]},
     {"id": "adcs/0/4", "scope": "IMPLEMENTED", "modules": ["validation/adcs_pki_inventory"]},
+    {"id": "adcs/0/6", "scope": "IMPLEMENTED", "modules": ["validation/adcs_ca_info"]},
     {"id": "adcs/1/0", "scope": "IMPLEMENTED", "executors": ["ESC8"]},
     {"id": "adcs/1/1", "scope": "IMPLEMENTED", "executors": ["ESC8"]},
     {"id": "adcs/1/5", "scope": "IMPLEMENTED", "executors": ["ESC8"]},

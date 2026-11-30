@@ -7,6 +7,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -50,7 +51,9 @@ def _wheel(tmp_path, name, commands=()):
         capture_output=True,
         text=True,
     )
-    return next(wheels.glob(name.replace("-", "_").lower() + "-*.whl"))
+    normalize = lambda value: re.sub(r"[-_.]+", "-", value).lower()
+    return next(path for path in wheels.glob("*.whl")
+                if normalize(path.name.split("-", 1)[0]) == normalize(name))
 
 
 def test_bundle_contains_relocatable_venv_and_all_declared_extras(tmp_path):
