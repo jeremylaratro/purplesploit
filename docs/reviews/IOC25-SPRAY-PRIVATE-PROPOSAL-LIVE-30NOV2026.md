@@ -14,6 +14,30 @@ used its candidate, and repeating it would add no certification evidence.
 The scan alone establishes proposal creation and path privacy, not a new
 successful credential gain.
 
+## Accepted proposal and identity handoff
+
+A later isolated operator session completed the missing boundary. It seeded one
+starting credential in a private store, ran `discover --as-cred 0 --proposals`
+with the same bounded private inputs, accepted the printed proposal in a
+separate `purplesploit validate run PASSWORD-SPRAY --proposal ID` command, and
+ran `discover` under the newly stored password credential. The public proposal
+omitted the input paths, the run returned `complete=true` with a successful
+fresh SMB authentication fact, and the store contained exactly one matching,
+usable gained password. The follow-up scan returned 64 rows and two proposals.
+The isolated session removed its private store and proposals afterward.
+
+A separate NXC SMB login with the same privately held candidate succeeded.
+The independent harness now anchors this bounded fixture in its GOAD truth
+facet and scores the public `PASSWORD-SPRAY` receipt `proved` (1/1). This
+closes the separate-command operator path for this bounded case; the full IOC25
+certification gate remains open.
+
+Evidence root:
+`/srv/share/dev/vulnerability_research/vuln-research/plan003-goad-workup-24NOV2026/validation/ioc25-spray-manual-20261130/`
+(`status.json`, `external-login-check.json`,
+`session/receipts/PASSWORD-SPRAY.json`, `score-reviewed.json`). Harness
+truth/review: `ad-lab-harness` main `bac15af` (PR #43).
+
 Evidence root:
 `/srv/share/dev/vulnerability_research/vuln-research/plan003-goad-workup-24NOV2026/validation/ioc25-spray-proposal-20261130/`.
 The public scan output SHA-256 is
