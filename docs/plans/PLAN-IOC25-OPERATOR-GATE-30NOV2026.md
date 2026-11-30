@@ -35,13 +35,15 @@ No measured prevalence ranking is claimed.
 
 The existing `autopwn --execute` implements a gated automatic loop and has live
 three and four hop proofs. `autopwn --execute --review-hops` offers an
-operator-approved decision at every proposed single hop or composed path,
-including stop/skip, before execution; a gained identity starts a new scan.
+operator-approved decision before every technique, including each edge of a
+composed path. It previews the whole path before the first prompt; a skip or
+stop after an earlier edge triggers that edge's verified teardown. A gained
+identity starts a new scan.
 Existing `discover`, `run`, and `--as-cred` also support separate manual
 commands. `creds add` prompts privately for an initial password or NT hash.
-**Open:** the reviewed path needs live operator proof and a stable proposal ID
-with an exact copyable execution command if the operator wants scan and run
-as separate invocations. Both reviewed step-by-step and gated automatic
+**Open:** the new per-edge approval behavior needs live operator proof and a
+stable proposal ID with an exact copyable execution command if the operator
+wants scan and run as separate invocations. Both reviewed step-by-step and gated automatic
 hopping must pass the IOC evidence matrix.
 
 One current reviewed CLI invocation (replace all values with the engagement's):
@@ -55,7 +57,7 @@ purplesploit validate autopwn --domain example.test --dc-ip dc.example.test \
 ```
 
 The second command first requires the global risk phrase, then a `yes`,
-`skip`, or `stop` for each proposed path. `--proof-only` uses temporary
+`skip`, or `stop` for each technique in a proposed path. `--proof-only` uses temporary
 credentials and verified cleanup; `--retain-access` keeps supported access
 and private artifacts. Both remain subject to their existing safety gates.
 

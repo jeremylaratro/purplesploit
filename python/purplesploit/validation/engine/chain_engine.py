@@ -344,7 +344,13 @@ class ChainEngine:
                 current_edge, current_ctx = edge, ctx
 
                 if self.before_edge is not None:
-                    self.before_edge(edge, ctx, finding)
+                    decision = self.before_edge(edge, ctx, finding)
+                    if decision in ("skip", "stop"):
+                        # A reviewed path may be declined after earlier edges ran.
+                        # Finish through the ordinary verified teardown below and
+                        # return its partial receipts to the operator.
+                        fail_note = "operator_" + ("skipped" if decision == "skip" else "stopped")
+                        break
                 try:
                     result = edge.run_composable(ctx, finding)
                 except Exception as exc:                         # e.g. required param absent

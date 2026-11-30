@@ -1448,6 +1448,67 @@ def test_reviewed_mode_proposes_entire_composed_path_before_any_edge(
     assert "private-ticket" not in proposal
 
 
+@pytest.mark.parametrize("last_answer,expected_status", [
+    ("skip", "empty_frontier"), ("stop", "operator_stopped"),
+])
+def test_reviewed_composed_path_asks_each_edge_and_cleans_partial_path(
+        tmp_path, monkeypatch, last_answer, expected_status):
+    from .test_chain_engine import _FakeEdge
+
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=Capability(states.DC_TGT, "ccache", "private-ticket"),
+                      mutated=True)
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA})
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    prompts = []
+    answers = iter(["yes", last_answer])
+
+    def decide(message):
+        prompts.append(message)
+        return next(answers)
+
+    report = run_exec(
+        tmp_path, lambda ctx, hosts: [Verdict(name, HOST) for name in by_name],
+        max_hops=2, review_hops=True, prompt_fn=decide)
+    assert report["status"] == expected_status
+    assert len(prompts) == 2
+    assert [step["technique"] for step in report["executed_path"]] == ["FRONT"]
+    assert report["executed_path"][0]["rollback"] == "verified"
+    assert [event["technique"] for event in report["events"]
+            if event["outcome"] == "path_declined"] == ["TERMINAL"]
+    assert not any(event["technique"] == "TERMINAL" and
+                   event["outcome"] == "executed_hop" for event in report["events"])
+
+
+def test_reviewed_composed_path_requires_two_yes_decisions(tmp_path, monkeypatch):
+    from .test_chain_engine import _FakeEdge
+
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=Capability(states.DC_TGT, "ccache", "private-ticket"))
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA})
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    prompts = []
+    shown = []
+
+    def decide(message):
+        prompts.append(message)
+        assert shown and shown[-1].startswith("proposed_path ")
+        return "yes"
+
+    report = run_exec(
+        tmp_path, lambda ctx, hosts: [Verdict(name, HOST) for name in by_name],
+        max_hops=2, review_hops=True, prompt_fn=decide, warn_fn=shown.append)
+    assert report["status"] == "goal_reached"
+    assert report["header"]["hop_approval"] == "per_hop"
+    assert len(prompts) == 2
+    assert [step["technique"] for step in report["executed_path"]] == [
+        "FRONT", "TERMINAL"]
+    assert [event["technique"] for event in report["events"]
+            if event["outcome"] == "path_approved"] == ["FRONT", "TERMINAL"]
+
+
 @pytest.mark.parametrize("new_identity_has_goal", [True, False])
 def test_composed_credential_pivots_before_old_identity_fallback(
         tmp_path, monkeypatch, new_identity_has_goal):

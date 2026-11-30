@@ -572,7 +572,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                   "warning": warning, "accept_mode": accept_mode,
                   "access_lifecycle": "retain" if cfg.retain_access else "cleanup",
                   "credential_lifecycle": "ephemeral" if cfg.proof_only else "persistent",
-                  "hop_approval": "per_path" if review_hops else "automatic"}
+                  "hop_approval": "per_hop" if review_hops else "automatic"}
         cfg.output_dir.mkdir(parents=True, exist_ok=True)
         audit = cfg.output_dir / ("autopwn-" + uuid.uuid4().hex + ".jsonl")
         audit_stream = audit.open('x', encoding='utf-8')
@@ -591,30 +591,31 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
         if audit_stream is not None:
             write(record)
 
-    def approve(steps):
-        """One public proposal for a single hop or an entire composed path."""
+    def approve(steps, *, display=True, prompt=True):
+        """Show a public path and decide one hop at a time."""
         if not review_hops:
-            return True
+            return "yes"
         public = [{"technique": step["technique"], "target": host_name(step["target"]),
                    "principal": current["principal"], "mutating": step["mutating"],
                    "predicted_effects": sorted(step["effects"])}
                   for step in steps]
-        warn_fn("proposed_path " + json.dumps(public, sort_keys=True))
+        if display:
+            warn_fn("proposed_path " + json.dumps(public, sort_keys=True))
+        if not prompt:
+            return "yes"
         try:
-            answer = str(prompt_fn("Execute this proposed path? [yes/skip/stop]: ")).strip().casefold()
+            answer = str(prompt_fn("Execute this proposed hop? [yes/skip/stop]: ")).strip().casefold()
         except (EOFError, KeyboardInterrupt):
-            raise _LoopHalt("operator_stopped") from None
+            answer = "stop"
         if answer == "yes":
             for step in public:
                 event("path_approved", technique=step["technique"],
                       target=step["target"], in_scope=True)
-            return True
+            return "yes"
         for step in public:
             event("path_declined", technique=step["technique"],
                   target=step["target"], in_scope=True)
-        if answer == "stop":
-            raise _LoopHalt("operator_stopped")
-        return False
+        return "stop" if answer == "stop" else "skip"
 
     ctx_holder = [None]
     underlying = runner if runner is not None else SubprocessRunner()
@@ -638,7 +639,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             admission.check(expansion=True)
             # Risk acceptance BEFORE any mutating hop (and before any read).
             warn_fn("\n*** autopwn EXECUTE -- DESTRUCTIVE, " +
-                    ("REVIEW EACH PATH ***" if review_hops else "AUTONOMOUS ***"))
+                    ("REVIEW EACH HOP ***" if review_hops else "AUTONOMOUS ***"))
             warn_fn(warning)
             if dangerous:
                 accept_mode = "dangerous"
@@ -996,6 +997,7 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
 
     executed = []
     attempted = set(identity.attempted if identity is not None else ())
+    declined = set()
 
     def before_edge(edge, edge_ctx, finding):
         overrides = finding._overrides
@@ -1008,6 +1010,14 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
                 event("skipped_out_of_scope", technique=edge.technique,
                       target=host_name(dest), in_scope=False)
             raise PlanStopped("out_of_scope")
+        if approve is not None:
+            decision = approve([{"technique": edge.technique,
+                                 "target": finding.host,
+                                 "mutating": bool(edge.mutating),
+                                 "effects": edge.eff}], display=False)
+            if decision != "yes":
+                declined.add(verdict_keys[edge])
+                return decision
         admission.expand()
         ctx_holder[0] = edge_ctx
         executed.append((edge, finding))
@@ -1023,11 +1033,13 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
                   if 1 < len(candidate) <= admission.max_hops - admission.expansions]
     for candidate in candidates:
         admission.check()
-        if approve is not None and not approve([
+        if any(verdict_keys[edge] in declined for edge in candidate):
+            continue
+        if approve is not None:
+            approve([
                 {"technique": edge.technique, "target": bindings[edge].host,
                  "mutating": bool(edge.mutating), "effects": edge.eff}
-                for edge in candidate]):
-            continue
+                for edge in candidate], prompt=False)
         executed.clear()
         collected = []
         chain_ctx = replace(ctx, output_dir=ctx.output_dir / ("autopwn-chain-" + uuid.uuid4().hex))
@@ -1064,7 +1076,12 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
         if not report.clean:
             event("rollback_dirty_halt", rollback="dirty", in_scope=True)
             raise _LoopHalt("rollback_halt")
+        if report.note == "operator_stopped":
+            raise _LoopHalt("operator_stopped")
         attempted.update(verdict_keys[edge] for edge, _ in executed)
+        attempted.update(declined)
+        if identity is not None:
+            identity.attempted = frozenset(attempted)
         before = len(frontier)
         completed_sources = {edge.technique for (edge, _), receipt in
                              zip(executed, report.receipts) if receipt.get("complete")}
@@ -1072,6 +1089,13 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
             [cap for cap in collected
              if getattr(cap, "source_technique", None) in completed_sources],
             active_cfg, store, frontier, visited)
+        if report.note == "operator_skipped":
+            if len(frontier) > before:
+                if identity is not None:
+                    frontier.append(replace(identity, resume=True,
+                                            attempted=frozenset(attempted)))
+                return "pivoted"
+            continue
         if report.reached:
             edge, finding = executed[-1]
             event("goal_reached", technique=edge.technique, target=finding.host, in_scope=True)
@@ -1136,12 +1160,15 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
                 event("skipped_out_of_scope", technique=technique,
                       target=host_name(dest), in_scope=False)
             continue
-        if approve is not None and not approve([{"technique": technique,
-                                                "target": host,
-                                                "mutating": bool(executor.mutating),
-                                                "effects": executor.eff}]):
-            attempted.add(key)
-            continue
+        if approve is not None:
+            decision = approve([{"technique": technique, "target": host,
+                                 "mutating": bool(executor.mutating),
+                                 "effects": executor.eff}])
+            if decision == "stop":
+                raise _LoopHalt("operator_stopped")
+            if decision == "skip":
+                attempted.add(key)
+                continue
         admission.expand()                             # budget: count the hop
         attempted.add(key)
         event("executed_hop", technique=technique, target=host, in_scope=True)
