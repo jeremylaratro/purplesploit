@@ -60,7 +60,8 @@
   "binary_commands": [
     "kerbrute",
     "ligolo-proxy",
-    "ligolo-agent"
+    "ligolo-agent",
+    "httpx"
   ],
   "kali_system_commands": [
     "nxc",
@@ -71,8 +72,24 @@
     "bloodhound-python",
     "hashcat",
     "nmap",
+    "dig",
+    "dirsearch",
+    "enum4linux",
+    "feroxbuster",
+    "ffuf",
+    "gobuster",
+    "gospider",
+    "mount",
+    "mount.cifs",
+    "mount.nfs",
     "rpcinfo",
+    "rpcclient",
+    "rustscan",
+    "searchsploit",
     "showmount",
-    "smbclient"
+    "smbclient",
+    "tmux",
+    "whatweb",
+    "umount"
   ]
 }
