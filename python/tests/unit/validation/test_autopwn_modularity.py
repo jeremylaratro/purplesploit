@@ -727,3 +727,49 @@ def test_retained_self_membership_rescans_same_identity_once_for_next_hop(tmp_pa
     assert report["goal_reached"] is True
     assert sum(e["outcome"] == "retained_identity_rescan" for e in report["events"]) == 1
     assert not any("remove" in call for call in runner.calls)
+
+
+def test_retained_esc5_control_rescans_current_trustee_for_next_hop(tmp_path):
+    """A proved PKI ACL grant can refresh discovery via the operator CLI loop."""
+    dn = ("CN=AIA,CN=Public Key Services,CN=Services,"
+          "CN=Configuration,DC=lab,DC=example")
+    scanned = []
+    grant = {"present": False}
+
+    def discover(ctx, hosts):
+        scanned.append((ctx.config.username, ctx.config.use_kerberos_cache))
+        return ([Verdict("ADCS-ESC5", DC)] if len(scanned) == 1
+                else [Verdict("ADCS-ESC5", DC), Verdict("DCSYNC", DC)])
+
+    def hook(argv):
+        tool = Path(argv[0]).name
+        if tool == "bloodyAD" and "get" in argv:
+            rows = [f"distinguishedName: {dn}",
+                    "nTSecurityDescriptor.ACL.0.Trustee: operator",
+                    "nTSecurityDescriptor.ACL.0.Right: WRITE_DACL"]
+            if grant["present"]:
+                rows += ["nTSecurityDescriptor.ACL.1.Trustee: operator",
+                         "nTSecurityDescriptor.ACL.1.Right: GENERIC_ALL"]
+            return RunResult(0, stdout="\n".join(rows))
+        if tool == "bloodyAD" and "add" in argv:
+            grant["present"] = True
+            return RunResult(0, stdout="GenericAll granted")
+        if tool == "impacket-secretsdump":
+            return RunResult(0, stdout="krbtgt:502:aad3b435b51404eeaad3b435b51404ee:"
+                             "0123456789abcdef0123456789abcdef:::")
+        return RunResult(0, stdout="")
+
+    runner = ExecRunner(hook)
+    cfg = exec_cfg(tmp_path, retain_access=True)
+    report = autopwn.execute(
+        cfg, scope=[DC], runner=runner, discover=discover,
+        dangerous=True, warn_fn=lambda message: None, max_hops=2,
+        params={"ADCS-ESC5": {"pki_object_dn": dn, "trustee": "operator"}},
+    )
+    assert scanned == [("operator", False), ("operator", False)]
+    assert [step["technique"] for step in report["executed_path"]] == [
+        "ADCS-ESC5", "DCSYNC"]
+    assert report["executed_path"][0]["rollback"] == "retained"
+    assert report["goal_reached"] is True
+    assert grant["present"]
+    assert not any("remove" in call for call in runner.calls)

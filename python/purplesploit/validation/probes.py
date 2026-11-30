@@ -677,24 +677,29 @@ class ADCSESC4Probe(_ADCSRequestProbe):
 
 
 class ADCSESC5Probe(PreconditionProbe):
-    """Read the NTAuthCertificates DACL; no PKI object is changed."""
+    """Read the selected PKI object's DACL; no PKI object is changed."""
     technique = "ADCS-ESC5"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         from .executors.adcs_esc5 import ADCSESC5Executor, _has_right
+        from .recommend import ParamValidationError
         ex = ADCSESC5Executor()
         if not ex._auth(ctx.config):
             return ProbeResult(viable=False, reason="operator credentials unavailable",
                                evidence={"has_creds": False})
-        target = ex.param_specs(ctx, finding)[0].recommended
+        try:
+            target = ex._params(ctx, finding)["pki_object_dn"].value
+        except ParamValidationError:
+            return ProbeResult(viable=False, reason="invalid PKI object selector",
+                               evidence={"pki_object_selector_valid": False})
         read_ok, acl = ex._read(ctx, target, [], "pki_dacl_probe")
         if not read_ok:
             return ProbeResult(viable=True, unknown=True,
                                reason="PKI object DACL unreadable", evidence={"dacl_read": False})
         control = _has_right(acl, ctx.config.username or "", ("WRITE_DACL", "GENERIC_ALL"))
         return ProbeResult(viable=control,
-                           reason=("operator controls NTAuthCertificates DACL" if control
-                                   else "operator lacks NTAuthCertificates DACL control"),
+                           reason=("operator controls selected PKI object DACL" if control
+                                   else "operator lacks selected PKI object DACL control"),
                            evidence={"dacl_read": True, "write_dacl": control})
 
 
