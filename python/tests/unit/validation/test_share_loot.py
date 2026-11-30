@@ -116,6 +116,8 @@ def test_positive_crawl_produces_share_inventory(tmp_path):
     assert cov["files"] == 3 and cov["dirs"] == 2            # readme, secret, logon.bat; policies, scripts
     # NETLOGON returns no tree entries -> listed (empty), SYSVOL listed
     assert cov["shares_total"] == 2 and cov["shares_denied"] == 0
+    assert cov["complete"] is True
+    assert "coverage complete; observed access yes" in tf["predicate"]
 
 
 def test_read_only_invariant_only_read_methods_called(tmp_path):
@@ -245,6 +247,7 @@ def test_child_subtree_denial_makes_share_partial_not_complete(tmp_path):
     assert tf["ok"] is True                                   # observed access at the root
     assert any(p["share"] == "SYSVOL" and p["outcome"] == "partial" for p in tf["per_share"])
     assert tf["coverage"]["complete"] is False and r["complete"] is True   # observed access despite partial coverage
+    assert "coverage partial; observed access yes" in tf["predicate"]
     assert "partial:subtree_denied" in r["errors"]
 
 
@@ -292,6 +295,7 @@ def test_denied_share_makes_coverage_incomplete(tmp_path):
     cov = r["terminal_fact"]["coverage"]
     assert cov["shares_denied"] == 1 and cov["complete"] is False
     assert r["terminal_fact"]["ok"] is True                  # SYSVOL still listed (observed access)
+    assert "coverage partial; observed access yes" in r["terminal_fact"]["predicate"]
 
 
 def test_unreachable_host_is_not_a_fabricated_success(tmp_path):
