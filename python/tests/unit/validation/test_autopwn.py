@@ -1303,7 +1303,7 @@ def test_genericall_account_selector_is_not_a_network_host_but_rbcd_target_is():
     assert HOST in rbcd
 
 
-def test_bloodhound_unsupported_acl_and_other_domain_do_not_auto_execute(tmp_path):
+def test_bloodhound_write_dacl_without_probe_proof_does_not_auto_execute(tmp_path):
     from zipfile import ZipFile
 
     archive = tmp_path / "unsupported.zip"
@@ -1320,8 +1320,10 @@ def test_bloodhound_unsupported_acl_and_other_domain_do_not_auto_execute(tmp_pat
     report = run_exec(tmp_path, lambda ctx, hosts: [], runner,
                       bloodhound_source=archive)
     assert report["executed_path"] == []
-    assert not any(e["outcome"] == "path_candidates_projected" for e in report["events"])
-    assert not runner.calls
+    assert any(e["outcome"] == "path_candidates_projected" for e in report["events"])
+    assert runner.calls
+    assert all(call[:3] == ["impacket-dacledit", "-action", "read"]
+               for call in runner.calls)
 
 
 def test_bloodhound_rescan_uses_each_scoped_identity_and_removes_archives(tmp_path):
