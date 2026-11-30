@@ -255,6 +255,7 @@ def test_genericall_spn_kerberoast_rollback_unverified_on_read_error(tmp_path):
         _ctx(cfg, runner, tmp_path), _finding(),
         overrides={"pivot": "spn_kerberoast", "new_computer": "testpc"})
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
     assert "rollback_unverified" in receipt["errors"]
 
 
@@ -339,6 +340,67 @@ def test_genericall_rbcd_proved(tmp_path):
     assert tf["kind"] == "rbcd_access" and tf["ok"] is True and tf["impersonated"] == "Administrator"
 
 
+def test_genericall_rbcd_binds_dns_host_to_machine_sam_for_acl_read(tmp_path):
+    host = "ca.north.sevenkingdoms.local"
+    runner = _FakeRunner(_rbcd_script())
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(_cfg(), runner, tmp_path), _finding(host),
+        overrides={"pivot": "rbcd", "new_computer": "testpc"})
+    read = next(call for call in runner.calls if call[0] == "impacket-dacledit")
+    assert read[read.index("-target") + 1] == "ca$"
+    assert receipt["complete"] is True
+
+
+def test_genericall_probe_reads_machine_sam_for_dns_host(tmp_path):
+    host = "ca.north.sevenkingdoms.local"
+    runner = _FakeRunner(_base_script())
+    verdict = get_probe("GENERIC-ALL").check(_ctx(_cfg(), runner, tmp_path),
+                                              _finding(host))
+    read = next(call for call in runner.calls if call[0] == "impacket-dacledit")
+    assert read[read.index("-target") + 1] == "ca$"
+    assert verdict.viable and not verdict.unknown
+
+
+def test_genericall_rbcd_current_impacket_empty_read_and_delete_wording(tmp_path):
+    script = _rbcd_script()
+    script["rbcd:read"] = RunResult(0, stdout=(
+        "[*] Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty\n"))
+    script["addcomputer:del"] = RunResult(0, stdout="[*] Successfully deleted testpc$.\n")
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(_cfg(), _FakeRunner(script), tmp_path), _finding(),
+        overrides={"pivot": "rbcd", "new_computer": "testpc"})
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["complete"] is True
+
+
+def test_genericall_rbcd_uses_separate_cleanup_identity_only_for_rollback(tmp_path):
+    cfg = _cfg(cleanup_username="reviewer", cleanup_domain="north.sevenkingdoms.local",
+               cleanup_password="private-cleanup-secret")
+    runner = _FakeRunner(_rbcd_script())
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(cfg, runner, tmp_path), _finding(),
+        overrides={"pivot": "rbcd", "new_computer": "testpc"})
+    add = next(call for call in runner.calls if call[0] == "impacket-addcomputer"
+               and "-delete" not in call)
+    delete = next(call for call in runner.calls if call[0] == "impacket-addcomputer"
+                  and "-delete" in call)
+    assert add[-1].startswith("north.sevenkingdoms.local/jon.snow:")
+    assert delete[-1] == "north.sevenkingdoms.local/reviewer:private-cleanup-secret"
+    assert receipt["complete"] is True
+    assert "private-cleanup-secret" not in str(receipt)
+
+
+def test_genericall_rbcd_ticket_without_target_access_is_incomplete(tmp_path):
+    script = _rbcd_script()
+    script["nxc:access"] = RunResult(0, stdout="SMB 10.0.0.11 445 [-] access denied")
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(_cfg(), _FakeRunner(script), tmp_path), _finding(),
+        overrides={"pivot": "rbcd", "new_computer": "testpc"})
+    assert receipt["terminal_fact"]["ok"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["complete"] is False
+
+
 def test_genericall_rbcd_rollback_flush_fail(tmp_path):
     cfg = _cfg()
     script = _rbcd_script()
@@ -348,6 +410,7 @@ def test_genericall_rbcd_rollback_flush_fail(tmp_path):
         _ctx(cfg, runner, tmp_path), _finding(),
         overrides={"pivot": "rbcd", "new_computer": "testpc"})
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
     assert "rollback_unverified" in receipt["errors"]
 
 
@@ -360,6 +423,7 @@ def test_genericall_rbcd_rollback_read_vacuous(tmp_path):
         _ctx(cfg, runner, tmp_path), _finding(),
         overrides={"pivot": "rbcd", "new_computer": "testpc"})
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
 
 
 def test_genericall_rbcd_rollback_delete_fail(tmp_path):
@@ -371,6 +435,17 @@ def test_genericall_rbcd_rollback_delete_fail(tmp_path):
         _ctx(cfg, runner, tmp_path), _finding(),
         overrides={"pivot": "rbcd", "new_computer": "testpc"})
     assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
+
+
+def test_genericall_rbcd_nonzero_delete_with_success_text_is_unverified(tmp_path):
+    script = _rbcd_script()
+    script["addcomputer:del"] = RunResult(1, stdout="Successfully deleted testpc$.")
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(_cfg(), _FakeRunner(script), tmp_path), _finding(),
+        overrides={"pivot": "rbcd", "new_computer": "testpc"})
+    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
 
 
 def test_genericall_rbcd_addcomputer_failure_still_rolls_back(tmp_path):

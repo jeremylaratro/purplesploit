@@ -122,8 +122,11 @@ def test_golden_realm_resolution_failure_surfaces_persisted_diagnostic(tmp_path)
 
 def test_all_kerberos_sites_wire_discovery_flags():
     base = Path(netresolve.__file__).parent / "executors"
-    for fn in ("constrained_deleg.py", "generic_all.py", "rbcd.py", "adcs_esc1.py", "forge_common.py"):
+    for fn in ("constrained_deleg.py", "adcs_esc1.py", "forge_common.py",
+               "_ticket_smb.py"):
         assert "nxc_kerberos_flags" in (base / fn).read_text(), f"{fn} lost its discovery wiring"
+    for fn in ("generic_all.py", "rbcd.py"):
+        assert "ticket_smb_access" in (base / fn).read_text(), f"{fn} lost ticket SMB proof"
 
 
 def test_all_seven_auth_helpers_delegate_to_canonical():
