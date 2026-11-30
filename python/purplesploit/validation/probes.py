@@ -1458,6 +1458,28 @@ class ADCSESC14BProbe(PreconditionProbe):
         )
 
 
+class ADCSESC14CProbe(PreconditionProbe):
+    technique = "ADCS-ESC14-C"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        cfg = ctx.config
+        caps = ctx.input_caps or {}
+        principal = caps.get("principal") or cfg.username or ""
+        has_computer_auth = bool(principal.rsplit("\\", 1)[-1].split("@", 1)[0].endswith("$")
+                                 and (caps.get("password") or caps.get("nt_hash")
+                                      or cfg.password or cfg.nt_hash))
+        has_ca_host = bool(finding.host or (finding.entity or {}).get("ca_host"))
+        return ProbeResult(
+            viable=has_computer_auth and has_ca_host, unknown=True,
+            reason="requires an existing issuer/subject mapping, writable computer DNS, and compatible template/KDC",
+            evidence={"has_computer_auth": has_computer_auth, "has_ca_host": has_ca_host},
+        )
+
+
+class ADCSESC14DProbe(ADCSESC14CProbe):
+    technique = "ADCS-ESC14-D"
+
+
 class CAKeyBackupProbe(PreconditionProbe):
     technique = "CA-KEY-BACKUP"
 
@@ -1751,7 +1773,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     # T4 (26NOV2026) -- Kerberos ticket forging (key-availability probes).
     GoldenTicketProbe, CAKeyBackupProbe, GoldenCertProbe, SilverTicketProbe, DiamondTicketProbe, SapphireTicketProbe,
-    ADCSESC14Probe, ADCSESC14BProbe,
+    ADCSESC14Probe, ADCSESC14BProbe, ADCSESC14CProbe, ADCSESC14DProbe,
     # SHARELOOT S1 (27NOV2026) -- read-only SMB share discovery + crawl.
     ShareLootProbe,
     # T6 (27NOV2026) -- delegation extras (config-only applicability checks).
@@ -1865,5 +1887,5 @@ __all__ = [
     "WriteDaclProbe", "WriteOwnerProbe", "AddMemberProbe", "TargetedKerberoastProbe",
     "ForceChangePasswordProbe", "GenericAllProbe", "GpoAbuseProbe",
     "GoldenTicketProbe", "SilverTicketProbe", "DiamondTicketProbe", "SapphireTicketProbe",
-    "ADCSESC14BProbe",
+    "ADCSESC14BProbe", "ADCSESC14CProbe", "ADCSESC14DProbe",
 ]

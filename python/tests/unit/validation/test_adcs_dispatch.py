@@ -15,6 +15,7 @@ from purplesploit.validation.inputs import finding_from_inputs
     "ADCS-ESC10",
     "ADCS-ESC10-ACCOUNT-REWRITE", "ADCS-ESC13",
     "ADCS-ESC15", "ADCS-ESC15-CLIENT-AUTH", "ADCS-ESC16", "ADCS-ESC14-B",
+    "ADCS-ESC14-C", "ADCS-ESC14-D",
 ])
 def test_adcs_standalone_binding_reaches_plan(tmp_path, technique):
     cfg = ValidationConfig(domain="example.test", dc_ip="192.0.2.10",
@@ -25,9 +26,10 @@ def test_adcs_standalone_binding_reaches_plan(tmp_path, technique):
     params = {} if technique == "ADCS-ESC5" else {"ca": "EXAMPLE-CA"}
     if technique in {"ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4",
                      "ADCS-ESC9", "ADCS-ESC9-ACCOUNT-REWRITE",
-                     "ADCS-ESC13", "ADCS-ESC15-CLIENT-AUTH", "ADCS-ESC14-B"}:
+                     "ADCS-ESC13", "ADCS-ESC15-CLIENT-AUTH", "ADCS-ESC14-B",
+                     "ADCS-ESC14-C", "ADCS-ESC14-D"}:
         params["template"] = "EngagementTemplate"
-    if technique == "ADCS-ESC14-B":
+    if technique in {"ADCS-ESC14-B", "ADCS-ESC14-C", "ADCS-ESC14-D"}:
         params["target_account"] = "mapped-user"
     if technique in {"ADCS-ESC9", "ADCS-ESC16"}:
         params["target_sid"] = "S-1-5-21-100-200-300-500"

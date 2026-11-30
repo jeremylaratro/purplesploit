@@ -55,6 +55,7 @@ TARGET_PARAM = {
     "HOST-FILE-SEARCH": "target_host",
     "CA-KEY-BACKUP": "ca_host",
     "ADCS-ESC14": "ca_host", "ADCS-ESC14-B": "ca_host",
+    "ADCS-ESC14-C": "ca_host", "ADCS-ESC14-D": "ca_host",
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.

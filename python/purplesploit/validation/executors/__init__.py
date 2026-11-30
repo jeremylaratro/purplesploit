@@ -77,6 +77,7 @@ from .onhost_search import OnHostSearchExecutor
 from .ca_key_backup import CAKeyBackupExecutor
 from .adcs_esc14 import ADCSESC14Executor
 from .adcs_esc14_email import ADCSESC14EmailExecutor
+from .adcs_esc14_subject import ADCSESC14IssuerSubjectExecutor, ADCSESC14SubjectOnlyExecutor
 from .stubs import STUB_EXECUTORS
 
 # Full executors win over any stub key of the same technique.
@@ -120,6 +121,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     OnHostSearchExecutor,
     CAKeyBackupExecutor,
     ADCSESC14Executor, ADCSESC14EmailExecutor,
+    ADCSESC14IssuerSubjectExecutor, ADCSESC14SubjectOnlyExecutor,
 )
 
 # Technique -> executor class.
@@ -174,4 +176,5 @@ __all__ = [
     "CAKeyBackupExecutor",
     "ADCSESC14Executor",
     "ADCSESC14EmailExecutor",
+    "ADCSESC14IssuerSubjectExecutor", "ADCSESC14SubjectOnlyExecutor",
 ]

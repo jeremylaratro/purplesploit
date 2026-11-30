@@ -46,6 +46,8 @@ purplesploit validate run DCSYNC \
 
 Scenario B, which uses a pre-existing RFC822 mapping and a temporary victim
 mail change, has its own [operator command](ADCS-ESC14-B-OPERATOR.md).
+The computer subject mapping paths (C/D) have a separate
+[operator command](ADCS-ESC14-SUBJECT-OPERATOR.md).
 
 For a gated automatic scan → execute → rescan loop, give the same selectors to
 `autopwn` and fence every destination. The engine can consume the ESC14 ticket
@@ -71,8 +73,9 @@ engine does not consider the other fenced hosts as issuing CAs.
 
 The first command is the established live operator path. The automatic ESC14
 handoff has a regression test with the real executors and an injected command
-runner. The executor covers ESC14 Scenario A with empty or populated mapping
-baselines; other ESC14 scenarios remain open. The command destroys temporary
+runner. This executor covers Scenario A with empty or populated mapping
+baselines. Separate modules cover B and the computer DNS routes of C/D; the
+user rename routes of C/D remain open. The command destroys temporary
 PFX and ticket files after collecting the private ticket for the credential
 store, including in retention mode after securely copying both into the store.
 A concurrent change between the final baseline check and the directory
