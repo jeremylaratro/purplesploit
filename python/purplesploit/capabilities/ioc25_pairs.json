@@ -22,6 +22,11 @@
       "evidence": "docs/reviews/IOC25-BLOODHOUND-MANUAL-CHAIN-LIVE-30NOV2026.md"
     },
     {
+      "source": "SHADOW-CREDS",
+      "successor": "GENERIC-ALL",
+      "evidence": "docs/reviews/IOC25-SHADOW-GENERICALL-MANUAL-LIVE-30NOV2026.md"
+    },
+    {
       "source": "ADCS-ESC1",
       "successor": "DCSYNC",
       "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"

@@ -83,6 +83,10 @@ live proposal run recovered a password, authenticated as the target, verified
 SPN removal, and supported a separate scan as the gained identity. Its new
 target is absent from the existing harness truth facet, and the clean Kali
 nonroot tool install remains a packaging gap.
+The graph also offers Shadow Credentials on an observed GenericAll user edge
+after an independent DACL and PKINIT probe. An isolated live operator session
+proved `SHADOW-CREDS → GENERIC-ALL` through separate scan/run/rescan commands;
+both receipts scored proved and the final gained identity authenticated.
 The DCSYNC and NTDS-DUMP read-only probes now recognize NetExec's multi-line
 `memberOf` result rows. A live administrator scan offered each as a separate
 proposal, and separate runs of both scored proved in the independent harness.
