@@ -188,6 +188,14 @@ def test_public_target_binding_and_share_transport_survive_separate_commands(tmp
 
     ctx = _ctx(tmp_path)
     ctx.config.share_protocol = "nfs"
+    ctx.config.share_access_mode = "mount"
+    ctx.config.share_max_shares = 2
+    ctx.config.share_max_depth = 0
+    ctx.config.share_max_entries = 12
+    ctx.config.share_max_files = 3
+    ctx.config.share_crawl_deadline_s = 20
+    ctx.config.loot_enabled = False
+    ctx.config.loot_store_dir = str(tmp_path / "private-loot")
 
     def candidates(_cfg, hosts, *, params=None):
         return [NormalizedFinding(
@@ -208,6 +216,11 @@ def test_public_target_binding_and_share_transport_survive_separate_commands(tmp
     offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
                               hosts=["192.0.2.20"], params=bound)[0]
     assert "--share-protocol nfs" in offered["command"]
+    for option in ("--share-access-mode mount", "--share-max-shares 2",
+                   "--share-max-depth 0", "--share-max-entries 12",
+                   "--share-max-files 3", "--share-crawl-deadline 20",
+                   "--no-loot", "--loot-store-dir " + str(tmp_path / "private-loot")):
+        assert option in offered["command"]
     finding = proposals.accept(ctx, proposal_id=offered["id"],
                                selector="analyst@example.test", technique="SHARE-LOOT")
     assert finding._overrides == bound["SHARE-LOOT"]
@@ -216,6 +229,17 @@ def test_public_target_binding_and_share_transport_survive_separate_commands(tmp
     with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
         proposals.accept(ctx, proposal_id=offered["id"],
                          selector="analyst@example.test", technique="SHARE-LOOT")
+    ctx.config.share_protocol = "nfs"
+    for key, changed in (("share_access_mode", "crawl"), ("share_max_shares", 3),
+                         ("share_max_depth", 1), ("share_max_entries", 13),
+                         ("share_max_files", 4), ("share_crawl_deadline_s", 21),
+                         ("loot_enabled", True), ("loot_store_dir", None)):
+        original = getattr(ctx.config, key)
+        setattr(ctx.config, key, changed)
+        with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+            proposals.accept(ctx, proposal_id=offered["id"],
+                             selector="analyst@example.test", technique="SHARE-LOOT")
+        setattr(ctx.config, key, original)
 
 
 def test_proposal_refuses_secret_or_unclassified_parameter(tmp_path, monkeypatch):
