@@ -59,6 +59,9 @@ The second command first requires the global risk phrase, then a `yes`,
 credentials and verified cleanup; `--retain-access` keeps supported access
 and private artifacts. Both remain subject to their existing safety gates.
 
+The reviewed four-hop CLI path has [live proof](../reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md)
+with an independent 3/3 score. The complete IOC gate remains open.
+
 ## What counts as proved
 
 For **each** of the 25 unique executor IDs:
