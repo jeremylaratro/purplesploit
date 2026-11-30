@@ -57,6 +57,46 @@ def test_candidate_findings_one_per_technique(tmp_path):
     assert all(c.entity == {} for c in cands)                   # no self-as-target seeding (review #4)
 
 
+def test_bound_selectors_remain_private_on_synthetic_findings(tmp_path):
+    cands = discovery.candidate_findings(_cfg(tmp_path), ["192.0.2.20"], params={
+        "ASREP": {"principal": "reader"},
+        "TARGETED-KERBEROAST": {"victim": "svc_reader"},
+        "ADCS-ESC1": {"template": "UserTemplate", "ca": "CA-1"},
+    })
+    by_tech = {c.technique: c for c in cands}
+    assert all(by_tech[tech].entity == {} for tech in (
+        "ASREP", "TARGETED-KERBEROAST", "ADCS-ESC1"))
+    assert by_tech["ASREP"]._overrides == {"principal": "reader"}
+
+    from purplesploit.validation import probes
+    from types import SimpleNamespace
+    old = probes.get_probe
+    try:
+        probes.get_probe = lambda *_: SimpleNamespace(check=lambda _ctx, finding: ProbeResult(
+            True, "bound", {"principal": finding.entity.get("principal")}))
+        result = probes.probe_finding(_ctx(_cfg(tmp_path), tmp_path),
+                                     by_tech["TARGETED-KERBEROAST"])
+        assert result.evidence["principal"] == "svc_reader"
+    finally:
+        probes.get_probe = old
+
+
+def test_cli_discover_passes_public_target_binding(tmp_path, monkeypatch):
+    from purplesploit.validation import cli
+
+    seen = {}
+    def capture(self, hosts, **kwargs):
+        seen.update(kwargs)
+        return {"discovery": [], "proposals": [], "exploited": [], "score": {}}
+
+    monkeypatch.setattr(ValidationOrchestrator, "discover", capture)
+    assert cli.main([
+        "discover", "--domain", "example.test", "--dc-ip", "192.0.2.10",
+        "--output", str(tmp_path), "--param", "ASREP.principal=reader",
+    ]) == 0
+    assert seen["params"] == {"ASREP": {"principal": "reader"}}
+
+
 def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
     hosts = ["192.168.56.11", "192.168.56.23", "192.168.118.184"]
     params = {

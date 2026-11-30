@@ -132,3 +132,45 @@ def test_proposal_rejects_tampering_and_symlink(tmp_path, monkeypatch):
     path.symlink_to(tmp_path / "elsewhere")
     with pytest.raises(proposals.ProposalError, match="proposal_unavailable"):
         proposals.load(tmp_path, offer["id"])
+
+
+def test_public_target_binding_and_share_transport_survive_separate_commands(tmp_path, monkeypatch):
+    from purplesploit.validation.findings import NormalizedFinding
+
+    ctx = _ctx(tmp_path)
+    ctx.config.share_protocol = "nfs"
+
+    def candidates(_cfg, hosts, *, params=None):
+        return [NormalizedFinding(
+            source={}, finding_id="scan-SHARE-LOOT", host=hosts[0],
+            technique="SHARE-LOOT", technique_class="share", entity={},
+            _overrides=(params or {}).get("SHARE-LOOT", {}),
+        )]
+
+    monkeypatch.setattr(proposals.discovery, "candidate_findings", candidates)
+    monkeypatch.setattr(proposals.discovery, "_probe_ctx", lambda context, *_: context)
+    monkeypatch.setattr(proposals, "get_executor", lambda *_: SimpleNamespace(
+        _params=lambda *_: {}, verified_recipe_for=lambda *_: True))
+    monkeypatch.setattr(proposals.discovery, "_missing_required", lambda *_: [])
+    monkeypatch.setattr(proposals, "probe_finding", lambda *_: SimpleNamespace(
+        viable=True, unknown=False, evidence={"acl": "readable"}))
+
+    bound = {"SHARE-LOOT": {"hosts": "192.0.2.20"}}
+    offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
+                              hosts=["192.0.2.20"], params=bound)[0]
+    assert "--share-protocol nfs" in offered["command"]
+    finding = proposals.accept(ctx, proposal_id=offered["id"],
+                               selector="analyst@example.test", technique="SHARE-LOOT")
+    assert finding._overrides == bound["SHARE-LOOT"]
+
+    ctx.config.share_protocol = "smb"
+    with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+        proposals.accept(ctx, proposal_id=offered["id"],
+                         selector="analyst@example.test", technique="SHARE-LOOT")
+
+
+def test_proposal_refuses_secret_or_unclassified_parameter(tmp_path, monkeypatch):
+    _patch_scan(monkeypatch)
+    with pytest.raises(proposals.ProposalError, match="proposal_requires_public_selectors"):
+        proposals.offer(_ctx(tmp_path), [_verdict()], selector="analyst@example.test",
+                        hosts=["192.0.2.20"], params={"SHARE-LOOT": {"password": "secret"}})

@@ -321,14 +321,18 @@ class ValidationOrchestrator:
 
     # -- capability discovery (probe-all + opt-in auto-exploit) -----------
     def discover(self, hosts, exploit: bool = False, allow_destructive: bool = False,
-                 proposal_selector: Optional[str] = None) -> dict:
+                 proposal_selector: Optional[str] = None,
+                 params: Optional[dict[str, dict[str, str]]] = None) -> dict:
         """Probe EVERY technique from the operator's creds + scope and report viability;
         with ``exploit=True`` also auto-fire the ELIGIBLE set (see :mod:`discovery` for the
         safety gate). Discovery is read-only; only verified, viable, complete, non-mutating
         (unless ``allow_destructive``) techniques are auto-exploited."""
         from . import discovery
-        verdicts = discovery.build_verdicts(self.context, hosts, allow_destructive)
-        cands = discovery.candidate_findings(self.config, hosts)   # deterministic -> aligned with verdicts
+        verdicts = discovery.build_verdicts(
+            self.context, hosts, allow_destructive,
+            **({"params": params} if params else {}))
+        cands = discovery.candidate_findings(
+            self.config, hosts, **({"params": params} if params else {}))
         outcomes: list[ValidationOutcome] = []
         if exploit:
             self.receipts_dir.mkdir(parents=True, exist_ok=True)
@@ -344,7 +348,9 @@ class ValidationOrchestrator:
                     receipt_path=path, receipt=receipt, overrides={}))
         score = self.score(outcomes) if outcomes else {"scored": False, "reason": "no auto-exploit"}
         from .proposals import offer
-        proposals = offer(self.context, verdicts, selector=proposal_selector, hosts=hosts) if proposal_selector else []
+        proposals = (offer(self.context, verdicts, selector=proposal_selector,
+                           hosts=hosts, **({"params": params} if params else {}))
+                     if proposal_selector else [])
         return {
             "config": self.config.redacted(),
             "mode": "discover",

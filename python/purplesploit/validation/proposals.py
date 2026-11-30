@@ -13,6 +13,7 @@ from pathlib import Path
 from . import discovery
 from .executors import get_executor
 from .probes import probe_finding
+from .inputs import PUBLIC_ENTITY
 
 _ID = re.compile(r"^[0-9a-f]{20}$")
 
@@ -35,11 +36,16 @@ def _path(output_dir: Path, proposal_id: str) -> Path:
     return output_dir / "proposals" / f"{proposal_id}.json"
 
 
-def offer(ctx, verdicts, *, selector: str, hosts: list[str]) -> list[dict]:
+def offer(ctx, verdicts, *, selector: str, hosts: list[str],
+          params: dict[str, dict[str, str]] | None = None) -> list[dict]:
     """Offer only determined, complete, verified candidates from the scan."""
     if not selector:
         raise ProposalError("proposal_requires_stored_identity")
-    findings = discovery.candidate_findings(ctx.config, hosts)
+    params = params or {}
+    if any(key not in PUBLIC_ENTITY or not isinstance(value, str)
+           for bound in params.values() for key, value in bound.items()):
+        raise ProposalError("proposal_requires_public_selectors")
+    findings = discovery.candidate_findings(ctx.config, hosts, params=params)
     if len(findings) != len(verdicts):
         raise ProposalError("proposal_scan_mismatch")
     out = []
@@ -55,13 +61,15 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str]) -> list[dict]:
         # Do not persist probe evidence or arbitrary operator parameters. The
         # digest binds acceptance to the public evidence shown in discovery.
         body = {
-            "schema": "purplesploit.proposal.v1",
+            "schema": "purplesploit.proposal.v2",
             "domain": ctx.config.domain,
             "dc_ip": ctx.config.dc_ip,
             "principal": ctx.config.username,
             "selector": selector,
             "technique": finding.technique,
             "host": finding.host,
+            "params": params.get(finding.technique, {}),
+            "share_protocol": ctx.config.share_protocol,
             "evidence_sha256": _digest(verdict.evidence),
         }
         proposal_id = _digest(body)[:20]
@@ -97,6 +105,8 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str]) -> list[dict]:
                 selector,
                 "--proposal",
                 proposal_id,
+                "--share-protocol",
+                ctx.config.share_protocol,
             ]
         )
         out.append(
@@ -139,16 +149,21 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
     """Recreate the scan binding and fail closed on identity/evidence drift."""
     body = load(ctx.config.output_dir, proposal_id)
     if (
-        body.get("schema") != "purplesploit.proposal.v1"
+        body.get("schema") != "purplesploit.proposal.v2"
         or body.get("domain") != ctx.config.domain
         or body.get("dc_ip") != ctx.config.dc_ip
         or body.get("principal") != ctx.config.username
         or body.get("selector") != selector
+        or body.get("share_protocol") != ctx.config.share_protocol
         or body.get("technique") != technique
         or not isinstance(body.get("host"), str)
+        or not isinstance(body.get("params"), dict)
+        or any(key not in PUBLIC_ENTITY or not isinstance(value, str)
+               for key, value in body["params"].items())
     ):
         raise ProposalError("proposal_context_changed")
-    finding = discovery.candidate_findings(ctx.config, [body["host"]])
+    finding = discovery.candidate_findings(
+        ctx.config, [body["host"]], params={technique: body["params"]})
     matching = next((item for item in finding if item.technique == technique), None)
     if matching is None or matching.host != body["host"]:
         raise ProposalError("proposal_binding_changed")

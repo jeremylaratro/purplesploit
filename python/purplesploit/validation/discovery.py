@@ -66,15 +66,17 @@ def candidate_findings(cfg, hosts, *, params=None,
     once at its actual host, after matching it to the supplied scope hosts.
     """
     host_list = [h for h in (hosts or []) if h] or ([cfg.dc_ip] if cfg.dc_ip else [""])
+    def make_finding(tech, host, bound):
+        ex = get_executor(tech)
+        return NormalizedFinding(
+            source={}, finding_id=f"discover-{tech}", host=host,
+            technique=tech, technique_class=ex.technique_class, entity={},
+            _overrides=bound)
     out: list[NormalizedFinding] = []
     if not route_by_params:
         for host in host_list:
             for tech in sorted(IMPLEMENTED):
-                ex = get_executor(tech)
-                out.append(NormalizedFinding(
-                    source={}, finding_id=f"discover-{tech}", host=host,
-                    technique=tech, technique_class=ex.technique_class, entity={},
-                    _overrides=(params or {}).get(tech) or {}))
+                out.append(make_finding(tech, host, (params or {}).get(tech) or {}))
         return out
     for tech in sorted(IMPLEMENTED):
         selected = host_list
@@ -100,11 +102,7 @@ def candidate_findings(cfg, hosts, *, params=None,
                 selected = [host for host in host_list
                             if host.rstrip('.').casefold() in requested]
         for host in selected:
-            ex = get_executor(tech)
-            out.append(NormalizedFinding(
-                source={}, finding_id=f"discover-{tech}", host=host,
-                technique=tech, technique_class=ex.technique_class, entity={},
-                _overrides=bound))
+            out.append(make_finding(tech, host, bound))
     return out
 
 
