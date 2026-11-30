@@ -81,6 +81,7 @@ from .. import states
 from .base import (ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv, Capability, CAP_NONE)
 from .acl_common import dacledit_read_argv, confirm_ace, _RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE
+from .gpo_protocol import GpoProtocolError, parse_gpt_version
 
 
 # bloodyAD versionNumber set-confirmation marker (same literal/style as
@@ -120,6 +121,11 @@ def _sysvol_tasks_unc(domain: str, gpo_guid: str) -> str:
     guid = (gpo_guid or "").strip("{}")
     return (f"SYSVOL\\{domain}\\Policies\\{{{guid}}}\\Machine\\Preferences\\"
             "ScheduledTasks\\ScheduledTasks.xml")
+
+
+def _sysvol_gpt_unc(domain: str, gpo_guid: str) -> str:
+    guid = (gpo_guid or "").strip("{}")
+    return f"SYSVOL\\{domain}\\Policies\\{{{guid}}}\\gpt.ini"
 
 
 def _nxc_auth_flags(cfg) -> list[str]:
@@ -299,9 +305,36 @@ class GpoAbuseExecutor(ValidationExecutor):
         gate["classifier"] = "approved"
         gate["op"] = "gpo_abuse_immediate_task"
 
+        # LDAP and SYSVOL must describe the same policy version before any
+        # task or policy write. An unreadable or inconsistent baseline cannot
+        # be safely advanced and later verified.
+        version_argv = _bloodyad_auth_argv(cfg, dc) + [
+            "get", "object", gpo_dn, "--attr", "versionNumber"]
+        res = ctx.runner.run(version_argv, timeout=cfg.tool_timeout_s)
+        match = (_RE_GPO_VERSION_VALUE.search((res.stdout or "") + (res.stderr or ""))
+                 if res.returncode == 0 and not _tool_errored(res) else None)
+        ldap_version = int(match.group(1)) if match else None
+        record("baseline_ldap_version", version_argv, res, ldap_version is not None)
+        gpt_path = out_dir / "baseline_gpt.ini"
+        gpt_path.unlink(missing_ok=True)
+        gpt_argv = ["nxc", "smb", dc, *_nxc_auth_flags(cfg), "--get-file",
+                    _sysvol_gpt_unc(cfg.domain, gpo_guid), str(gpt_path)]
+        res = ctx.runner.run(gpt_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
+        try:
+            gpt_version = (parse_gpt_version(gpt_path.read_bytes())
+                           if res.returncode == 0 and not _tool_errored(res) else None)
+        except (OSError, GpoProtocolError):
+            gpt_version = None
+        record("baseline_gpt_version", gpt_argv, res, gpt_version is not None)
+        if (ldap_version is None or not 0 <= ldap_version <= 0xFFFFFFFF
+                or gpt_version is None or ldap_version != gpt_version):
+            errors.append("gpo_version_baseline_invalid")
+            return self._artifact(steps, gate, mutation, None, False, errors)
+
         # 3) BASELINE snapshot -- read BEFORE any mutation; absent stops until
         #    a deletion-capable rollback adapter is available. --------------
         baseline_path = out_dir / "baseline_tasks.xml"
+        baseline_path.unlink(missing_ok=True)
         base_get_argv = ["nxc", "smb", dc, *_nxc_auth_flags(cfg),
                         "--get-file", unc, str(baseline_path)]
         res = ctx.runner.run(base_get_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))

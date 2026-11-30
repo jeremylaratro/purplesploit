@@ -11,8 +11,12 @@ client-side extension list. The executor must remain `verified_recipe=False` unt
 client executes the harmless marker and every changed artifact is read back
 after cleanup.
 
-The first code slice now rejects an absent task baseline before any write. A
-deletion-capable adapter is still needed to exercise this lab's GPOs.
+The first code slice rejects an absent task baseline before any write. The
+next slice reads LDAP `versionNumber` and SYSVOL `gpt.ini`, requires exact
+agreement, and rejects unreadable, mismatched, or stale local baseline data
+before a write. Pure transforms for the machine version and documented
+Scheduled Tasks extension pair are covered by focused tests. A
+deletion-capable adapter and the linked-client proof are still required.
 
 ## Executable pieces
 

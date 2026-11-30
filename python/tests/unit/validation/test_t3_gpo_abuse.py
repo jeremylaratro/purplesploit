@@ -31,7 +31,7 @@ from purplesploit.validation import states
 from purplesploit.validation import proof
 from purplesploit.validation.probes import get_probe
 from purplesploit.validation.recommend import ParamValidationError
-from purplesploit.validation.executors.gpo_abuse import _task_xml
+from purplesploit.validation.executors.gpo_abuse import _task_xml, _sysvol_gpt_unc
 
 
 class _FakeRunner(CommandRunner):
@@ -41,7 +41,8 @@ class _FakeRunner(CommandRunner):
 
     def __init__(self):
         self.store: dict[str, bytes] = {
-            _unc(_cfg()): b"<ScheduledTasks><!-- existing baseline --></ScheduledTasks>"
+            _unc(_cfg()): b"<ScheduledTasks><!-- existing baseline --></ScheduledTasks>",
+            _sysvol_gpt_unc(_cfg().domain, _GPO_GUID): b"[General]\r\nVersion=5\r\n",
         }
         self.calls: list[list[str]] = []
         self.dacledit_ok: Optional[bool] = True     # True/False/None (unreadable)
@@ -49,6 +50,7 @@ class _FakeRunner(CommandRunner):
         self.version_number = 5
         self.version_get_fails = False
         self.version_set_fails = False
+        self.gpt_get_fails_after_write = False
         self.get_errors: set[str] = set()
         self.put_errors: set[str] = set()
         # remote path -> N: the (N+1)-th and later PUTs to that path are
@@ -107,6 +109,8 @@ class _FakeRunner(CommandRunner):
         data = self.store.get(remote)
         if data is not None:
             Path(local).write_bytes(data)
+            if self.gpt_get_fails_after_write and remote.endswith("gpt.ini"):
+                return RunResult(1, stderr="transfer reported failure")
             return RunResult(0, stdout=f"[*] Copying {remote} to {local}")
         return RunResult(0, stdout=f"[-] {remote}: file not found")
 
@@ -310,7 +314,7 @@ def test_gpoabuse_exercise_times_out_never_fabricates_ok(tmp_path):
 def test_gpoabuse_no_baseline_stops_before_write(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
     runner = _FakeRunner()
-    runner.store.clear()
+    runner.store.pop(_unc(cfg))
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
     assert receipt["complete"] is False
@@ -318,6 +322,24 @@ def test_gpoabuse_no_baseline_stops_before_write(tmp_path):
     assert receipt["mutation"]["applied"] is False
     assert not any("--put-file" in call for call in runner.calls)
     assert _unc(cfg) not in runner.store
+
+
+def test_gpoabuse_does_not_reuse_stale_local_baselines(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.store.pop(_unc(cfg))
+    (tmp_path / "baseline_tasks.xml").write_bytes(b"stale task")
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert "gpo_task_baseline_absent" in receipt["errors"]
+    assert not any("--put-file" in call for call in runner.calls)
+
+    runner.store.pop(_sysvol_gpt_unc(cfg.domain, _GPO_GUID))
+    (tmp_path / "baseline_gpt.ini").write_bytes(b"[General]\nVersion=5\n")
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert "gpo_version_baseline_invalid" in receipt["errors"]
+    assert not any("--put-file" in call for call in runner.calls)
 
 
 def test_gpoabuse_rollback_unverified_when_restore_doesnt_stick(tmp_path):
@@ -373,8 +395,32 @@ def test_gpoabuse_version_unreadable_bump_still_attempted(tmp_path):
     runner.version_get_fails = True
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
-    assert "advisory:gpo_baseline_version_unreadable_bump_best_effort" in receipt["errors"]
-    assert receipt["complete"] is True
+    assert "gpo_version_baseline_invalid" in receipt["errors"]
+    assert receipt["complete"] is False
+    assert not any("--put-file" in call for call in runner.calls)
+
+
+@pytest.mark.parametrize("gpt", [b"[General]\r\nVersion=4\r\n", b"broken"])
+def test_gpoabuse_version_mismatch_or_malformed_gpt_stops_before_write(tmp_path, gpt):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.store[_sysvol_gpt_unc(cfg.domain, _GPO_GUID)] = gpt
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert receipt["complete"] is False
+    assert "gpo_version_baseline_invalid" in receipt["errors"]
+    assert receipt["mutation"]["applied"] is False
+    assert not any("--put-file" in call for call in runner.calls)
+
+
+def test_gpoabuse_rejects_failed_gpt_fetch_even_with_local_bytes(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.gpt_get_fails_after_write = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert "gpo_version_baseline_invalid" in receipt["errors"]
+    assert not any("--put-file" in call for call in runner.calls)
 
 
 # ======================================================================= composition (C)
