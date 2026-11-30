@@ -396,18 +396,19 @@ the active identity's entitlement; it never places the hash in a public result.
   authenticated over LDAP. This read-only proof started with an already entitled
   machine identity.
 
-### LAPS (class `laps`, terminal `authn_success`, non-mutating, **unverified login**)
+### LAPS (class `laps`, terminal `authn_success`, non-mutating, verified fixture)
 
 Reads a member host's LAPS-managed local-admin password, then logs in with it.
 
-- **Recipe:** `LAPS = impacket-GetLAPSPassword -computer <short AD name> -> local-admin login`. The AD read works in the owned lab; the recovered password has not passed the member's local-admin login check.
-- **Prerequisites:** domain creds with permission to read the host's LAPS attribute. Read-only. `verified_recipe=False` until a local-admin login is independently confirmed.
+- **Recipe:** `LAPS = impacket-GetLAPSPassword -computer <short AD name> -> local-admin login`. The ordinary CLI completed this path on a disposable owned-lab fixture, and the independent scorer marked it `proved`.
+- **Prerequisites:** domain creds with permission to read the host's LAPS attribute, and a LAPS password that matches a local administrator account. Read-only technique. `verified_recipe=True` for the controlled fixture; the untouched lab password was not a working local login.
 - **Run:** `--target` → `target_host`. Params: `target_host`, `computer_name` (short AD name derived from a hostname; supply it when targeting an IP), `local_admin` (default `administrator`).
   ```bash
   python -m purplesploit.validation.cli run LAPS \
     --domain <d> --dc-ip <ip> --user <u> --password <p> --target <member_host>
   ```
 - **Receipt:** `authn_success` requires NXC's confirmed local-administrator marker. Guest fallback is not proof. The LAPS password is scrubbed.
+- **Handoff:** the recovered password was placed in the private credential store and authenticated again in a separate local SMB login. The fixture restored the original AD attribute and removed its disposable local account and administrator membership.
 
 ### SHADOW-CREDS (class `shadow_creds`, terminal `secret_recovered`, mutating, verified)
 

@@ -1,5 +1,9 @@
 # LAPS live parser and Guest-fallback check — 30 Nov 2026
 
+Historical negative run. A later disposable fixture proved the full CLI and
+stored-credential handoff; see
+[IOC25-LAPS-POSITIVE-FIXTURE-30NOV2026.md](IOC25-LAPS-POSITIVE-FIXTURE-30NOV2026.md).
+
 The owned ESSOS lab returned Impacket 0.13.1's fixed-width LAPS table. The
 header has multiword `LAPS Username`, `LAPS Password`, and `LAPS Password
 Expiration` columns. The previous whitespace-token parser selected a token
