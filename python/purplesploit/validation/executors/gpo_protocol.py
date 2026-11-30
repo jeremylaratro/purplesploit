@@ -68,12 +68,23 @@ def rewrite_gpt_version(data: bytes, old: int, new: int) -> bytes:
 
 
 def add_task_extension(existing: str | None) -> str:
-    """Append the documented Scheduled Tasks CSE/tool pair once.
+    """Insert the Scheduled Tasks CSE/tool pair in protocol sort order.
 
-    Unknown extension syntax is rejected because replacing it could disable
-    an unrelated Group Policy preference.
+    The client stops parsing at the first out-of-sequence CSE GUID. Unknown or
+    already unsorted input is rejected, rather than replacing unrelated policy.
     """
     value = existing or ""
-    if _GROUP.sub("", value).strip():
+    groups = [m.group(0) for m in _GROUP.finditer(value)]
+    if "".join(groups) != value:
         raise GpoProtocolError("unsupported GPO extension syntax")
-    return value if TASK_EXTENSION.casefold() in value.casefold() else value + TASK_EXTENSION
+    keys = [group[1:39].casefold() for group in groups]
+    if keys != sorted(keys) or len(keys) != len(set(keys)):
+        raise GpoProtocolError("GPO extension list is unsorted or duplicated")
+    task_key = TASK_CSE.casefold()
+    if task_key in keys:
+        if groups[keys.index(task_key)].casefold() == TASK_EXTENSION.casefold():
+            return value
+        raise GpoProtocolError("conflicting Scheduled Tasks extension")
+    groups.append(TASK_EXTENSION)
+    groups.sort(key=lambda group: group[1:39].casefold())
+    return "".join(groups)

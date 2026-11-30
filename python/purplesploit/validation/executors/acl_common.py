@@ -137,9 +137,15 @@ def _impacket_auth(cfg) -> tuple[str, list[str]]:
 
 
 # ---------------------------------------------------------------- dacledit argv
+def _dacledit_target_flag(target: str) -> str:
+    """Impacket distinguishes a distinguished name from a logon name."""
+    upper = target.upper()
+    return "-target-dn" if upper.startswith(("CN=", "OU=", "DC=")) and ",DC=" in upper else "-target"
+
+
 def dacledit_read_argv(cfg, target: str, dc: str) -> list[str]:
     identity, extra = _impacket_auth(cfg)
-    return ["impacket-dacledit", "-action", "read", "-target", target, "-dc-ip", dc,
+    return ["impacket-dacledit", "-action", "read", _dacledit_target_flag(target), target, "-dc-ip", dc,
             *extra, identity]
 
 
@@ -147,7 +153,7 @@ def dacledit_write_argv(cfg, target: str, dc: str, trustee: str,
                         rights: str = "FullControl") -> list[str]:
     identity, extra = _impacket_auth(cfg)
     return ["impacket-dacledit", "-action", "write", "-ace-type", "allowed",
-            "-rights", rights, "-principal", trustee, "-target", target,
+            "-rights", rights, "-principal", trustee, _dacledit_target_flag(target), target,
             "-dc-ip", dc, *extra, identity]
 
 
@@ -155,7 +161,7 @@ def dacledit_remove_argv(cfg, target: str, dc: str, trustee: str,
                          rights: str = "FullControl") -> list[str]:
     identity, extra = _impacket_auth(cfg)
     return ["impacket-dacledit", "-action", "remove", "-ace-type", "allowed",
-            "-rights", rights, "-principal", trustee, "-target", target,
+            "-rights", rights, "-principal", trustee, _dacledit_target_flag(target), target,
             "-dc-ip", dc, *extra, identity]
 
 

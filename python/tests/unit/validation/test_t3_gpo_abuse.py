@@ -34,9 +34,13 @@ class _FakeRunner(CommandRunner):
             _unc(_cfg()): b"<ScheduledTasks><!-- existing baseline --></ScheduledTasks>",
             _sysvol_gpt_unc(_cfg().domain, _GPO_GUID): b"[General]\r\nVersion=5\r\n",
         }
+        self.dirs = {path.rsplit("\\", 1)[0] for path in self.store}
+        self.dirs.add(_unc(_cfg()).rsplit("\\", 2)[0])
         self.calls: list[list[str]] = []
         self.dacledit_ok: Optional[bool] = True     # True/False/None (unreadable)
         self.exercise_succeeds = False
+        self.task_exists = False
+        self.winrm_unavailable = False
         self.version_number = 5
         self.machine_extensions = "[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]"
         self.extension_history = []
@@ -51,6 +55,8 @@ class _FakeRunner(CommandRunner):
         # simulating a restore that issues cleanly but never actually sticks.
         self.freeze_remote_after: dict[str, int] = {}
         self._put_counts: dict[str, int] = {}
+        self.fail_mkdir = False
+        self.fail_rmdir = False
 
     def run(self, argv, *, env=None, timeout=None, cwd=None) -> RunResult:
         self.calls.append(list(argv))
@@ -60,8 +66,35 @@ class _FakeRunner(CommandRunner):
         if tool == "bloodyAD":
             return self._bloodyad(argv)
         if tool == "nxc":
+            if len(argv) > 1 and argv[1] == "winrm":
+                return self._winrm(argv)
             return self._nxc(argv)
+        if tool == "smbclient":
+            return self._smbclient(argv)
         return RunResult(returncode=1, stderr=f"unexpected tool {tool}")
+
+    def _smbclient(self, argv) -> RunResult:
+        action, relative = argv[-1].split(" ", 1)
+        share = argv[1].rsplit("/", 1)[1]
+        remote = ("SYSVOL\\" + relative if share == "SYSVOL" else
+                  "C:\\" + relative)
+        if action == "ls":
+            return (RunResult(0, stdout="listed") if
+                    remote in self.store or remote in self.dirs else
+                    RunResult(1, stderr="NT_STATUS_OBJECT_NAME_NOT_FOUND"))
+        if action == "mkdir":
+            if self.fail_mkdir:
+                return RunResult(1, stderr="NT_STATUS_ACCESS_DENIED")
+            self.dirs.add(remote)
+        elif action == "del":
+            self.store.pop(remote, None)
+        elif action == "rmdir":
+            if self.fail_rmdir:
+                return RunResult(1, stderr="NT_STATUS_ACCESS_DENIED")
+            if any(p.startswith(remote + "\\") for p in self.store):
+                return RunResult(1, stderr="NT_STATUS_DIRECTORY_NOT_EMPTY")
+            self.dirs.discard(remote)
+        return RunResult(0)
 
     def _dacledit(self) -> RunResult:
         if self.dacledit_ok is None:
@@ -91,13 +124,30 @@ class _FakeRunner(CommandRunner):
         return RunResult(returncode=1, stderr="unexpected bloodyAD invocation")
 
     def _nxc(self, argv) -> RunResult:
+        prefix = "SYSVOL\\" if "--share" in argv and argv[argv.index("--share") + 1] == "SYSVOL" else ""
         if "--get-file" in argv:
             i = argv.index("--get-file")
-            return self._get(argv[i + 1], argv[i + 2])
+            remote = prefix + argv[i + 1]
+            if not prefix and remote.startswith("Windows\\"):
+                remote = "C:\\" + remote
+            return self._get(remote, argv[i + 2])
         if "--put-file" in argv:
             i = argv.index("--put-file")
-            return self._put(argv[i + 2], argv[i + 1])
+            return self._put(prefix + argv[i + 2], argv[i + 1])
         return RunResult(returncode=1, stderr="unexpected nxc invocation")
+
+    def _winrm(self, argv) -> RunResult:
+        if self.winrm_unavailable:
+            return RunResult(1, stderr="WINRM connection refused")
+        command = argv[-1]
+        if "schtasks /query /tn " in command:
+            name = command.split("/tn ", 1)[1].split()[0]
+            return (RunResult(0, stdout=f"TaskName: \\{name}") if self.task_exists
+                    else RunResult(0, stdout="ERROR: The system cannot find the path specified."))
+        if "schtasks /delete /tn " in command:
+            self.task_exists = False
+            return RunResult(0, stdout="SUCCESS: task deleted")
+        return RunResult(1, stderr="unexpected winrm command")
 
     def _get(self, remote: str, local: str) -> RunResult:
         if remote in self.get_errors:
@@ -105,6 +155,7 @@ class _FakeRunner(CommandRunner):
         if remote.startswith("C:\\Windows\\Temp\\t3_gpo_abuse_"):
             if self.exercise_succeeds:
                 Path(local).write_bytes(b"nt authority\\system\n")
+                self.store[remote] = b"nt authority\\system\n"
                 return RunResult(0, stdout=f"[*] marker found on {remote}")
             return RunResult(0, stdout=f"[-] {remote}: file not found")
         data = self.store.get(remote)
@@ -124,6 +175,8 @@ class _FakeRunner(CommandRunner):
         if threshold is not None and n > threshold:
             return RunResult(0, stdout=f"[*] Copying {local} to {remote} (frozen no-op)")
         self.store[remote] = Path(local).read_bytes()
+        if remote.endswith("ScheduledTasks.xml"):
+            self.task_exists = True
         return RunResult(0, stdout=f"[*] Copying {local} to {remote}")
 
 
@@ -232,6 +285,8 @@ def test_gpoabuse_plan_shape(tmp_path):
     assert plan.target == {"domain": cfg.domain, "gpo_guid": _GPO_GUID}
     assert ex.destructive is True
     assert plan.steps_preview
+    assert plan.verified_recipe is False
+    assert ex.plan(ctx, _finding(linked_host="winsrv01.north.sevenkingdoms.local")).verified_recipe is True
 
 
 # ======================================================================= precondition
@@ -245,14 +300,15 @@ def test_gpoabuse_precondition_insufficient_aborts_before_any_write(tmp_path):
     assert len(runner.calls) == 1  # only the precondition dacledit read ever ran
 
 
-def test_gpoabuse_precondition_unknown_still_attempts(tmp_path):
+def test_gpoabuse_precondition_unknown_stops_before_write(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
     runner = _FakeRunner()
     runner.dacledit_ok = None
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
-    assert "advisory:gpo_abuse_unconfirmed_attempting_anyway" in receipt["errors"]
-    assert receipt["complete"] is False  # no linked client proof
+    assert "gpo_abuse_not_confirmed" in receipt["errors"]
+    assert receipt["complete"] is False
+    assert len(runner.calls) == 1
 
 
 # ======================================================================= destructive gate
@@ -288,6 +344,9 @@ def test_gpoabuse_proved_with_linked_host_exercise_confirmed(tmp_path):
     assert "{AADCED64-746C-4633-A97C-D61349046527}" in runner.extension_history[0]
     assert runner.extension_history[-1] == _FakeRunner().machine_extensions
     assert runner.store[_unc(cfg)] == _FakeRunner().store[_unc(cfg)]
+    assert runner.task_exists is False
+    assert any("schtasks /delete" in call[-1] for call in runner.calls
+               if call[:2] == ["nxc", "winrm"])
 
 
 def test_gpoabuse_without_linked_host_cannot_claim_execution(tmp_path):
@@ -299,7 +358,7 @@ def test_gpoabuse_without_linked_host_cannot_claim_execution(tmp_path):
     assert receipt["terminal_fact"]["ok"] is False
     assert "advisory:no_linked_host_exercise_not_confirmed" in receipt["errors"]
     # the exercise poll must never have been attempted at all without a target.
-    assert not any("C:\\Windows\\Temp\\t3_gpo_abuse_" in a
+    assert not any("Windows\\Temp\\t3_gpo_abuse_" in a
                    for call in runner.calls for a in call)
 
 
@@ -318,17 +377,61 @@ def test_gpoabuse_exercise_times_out_never_fabricates_ok(tmp_path):
 
 
 # ======================================================================= rollback
-def test_gpoabuse_no_baseline_stops_before_write(tmp_path):
+def test_gpoabuse_no_baseline_creates_then_deletes_task_and_directories(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
     runner = _FakeRunner()
     runner.store.pop(_unc(cfg))
+    runner.dirs.clear()
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
     assert receipt["complete"] is False
-    assert "gpo_task_baseline_absent" in receipt["errors"]
-    assert receipt["mutation"]["applied"] is False
-    assert not any("--put-file" in call for call in runner.calls)
+    assert receipt["mutation"]["applied"] is True
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert any("mkdir" in call[-1] for call in runner.calls if call[0] == "smbclient")
+    assert any("rmdir" in call[-1] for call in runner.calls if call[0] == "smbclient")
     assert _unc(cfg) not in runner.store
+    assert not runner.dirs
+
+
+def test_gpoabuse_directory_creation_failure_recovers_without_version_bump(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.store.pop(_unc(cfg))
+    runner.dirs.clear()
+    runner.fail_mkdir = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert receipt["complete"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert runner.version_number == 5
+    assert not runner.dirs
+
+
+def test_gpoabuse_directory_delete_failure_marks_dirty(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.store.pop(_unc(cfg))
+    runner.dirs.clear()
+    runner.fail_rmdir = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["mutation"]["dirty"] is True
+    assert runner.dirs
+
+
+def test_gpoabuse_client_task_cleanup_unavailable_marks_dirty(tmp_path):
+    cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
+    runner = _FakeRunner()
+    runner.exercise_succeeds = True
+    runner.winrm_unavailable = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()),
+        _finding(linked_host="winsrv01.north.sevenkingdoms.local"))
+    assert receipt["terminal_fact"]["ok"] is True
+    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["mutation"]["dirty"] is True
+    assert receipt["complete"] is False
 
 
 def test_gpoabuse_does_not_reuse_stale_local_baselines(tmp_path):
@@ -338,8 +441,10 @@ def test_gpoabuse_does_not_reuse_stale_local_baselines(tmp_path):
     (tmp_path / "baseline_tasks.xml").write_bytes(b"stale task")
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
-    assert "gpo_task_baseline_absent" in receipt["errors"]
-    assert not any("--put-file" in call for call in runner.calls)
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert _unc(cfg) not in runner.store
+
+    runner.calls.clear()
 
     runner.store.pop(_sysvol_gpt_unc(cfg.domain, _GPO_GUID))
     (tmp_path / "baseline_gpt.ini").write_bytes(b"[General]\nVersion=5\n")

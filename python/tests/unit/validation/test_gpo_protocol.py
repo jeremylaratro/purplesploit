@@ -42,3 +42,11 @@ def test_scheduled_task_extension_preserves_existing_assignments():
     assert add_task_extension(new) == new
     with pytest.raises(GpoProtocolError):
         add_task_extension("unexpected bytes")
+
+
+def test_scheduled_task_extension_is_inserted_in_protocol_order():
+    first = "[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]"
+    last = "[{D76B9641-3288-4F75-942D-087DE603E3EA}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]"
+    assert add_task_extension(first + last) == first + TASK_EXTENSION + last
+    with pytest.raises(GpoProtocolError, match="unsorted"):
+        add_task_extension(last + first)

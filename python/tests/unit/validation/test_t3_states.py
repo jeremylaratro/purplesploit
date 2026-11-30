@@ -11,6 +11,7 @@ from purplesploit.validation.executors import (
     TargetedKerberoastExecutor, ForceChangePasswordExecutor, GenericAllExecutor,
 )
 from purplesploit.validation.executors.gpo_abuse import GpoAbuseExecutor
+from purplesploit.validation.recommend import ParamSpec, ParamValue
 
 _T3_EXECUTORS = (
     WriteDaclExecutor, WriteOwnerExecutor, AddMemberExecutor,
@@ -82,11 +83,12 @@ def test_t3_destructive_flags_match_the_plan():
 # included: it is live-proven (authn_success) and the harness certifies it via
 # the reviewed irreversible-technique carve-out (a password reset is IRREVERSIBLE,
 # so no rollback can exist; the scorer accepts it on the facet's `irreversible:
-# true` + the receipt's explicit acknowledgment). GPO-ABUSE is not in the
-# live-prove set (handled separately), so its verified_recipe stays False.
+# true` + the receipt's explicit acknowledgment). GPO-ABUSE was proven on
+# 30NOV2026 with a linked client and independent cleanup scoring; its per-run
+# recipe flag still requires linked_host.
 _T3_LAB_PROVEN = frozenset({
     "ADD-MEMBER", "GENERIC-ALL", "WRITE-DACL", "WRITE-OWNER", "TARGETED-KERBEROAST",
-    "FORCE-CHANGE-PASSWORD",
+    "FORCE-CHANGE-PASSWORD", "GPO-ABUSE",
 })
 
 
@@ -97,3 +99,11 @@ def test_t3_mutating_and_verified_recipe_flags():
             assert ex.verified_recipe is True, ex.__name__   # lab-proven on GOAD 26NOV2026
         else:
             assert ex.verified_recipe is False, ex.__name__  # recipe-known, lab proof pending/not-yet-certified
+
+
+def test_gpo_recipe_requires_linked_client():
+    ex = GpoAbuseExecutor()
+    spec = ParamSpec("linked_host", "target_host", "linked computer", "", "test", required=False)
+    linked = ParamValue(spec, "lab-client.example.test", "operator-override")
+    assert ex.verified_recipe_for({"linked_host": linked}) is True
+    assert ex.verified_recipe_for({}) is False
