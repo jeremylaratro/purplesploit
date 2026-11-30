@@ -288,6 +288,18 @@ def _relay_finding(host="srv02.north.sevenkingdoms.local"):
                         "line": f"relay candidate on {host}"})
 
 
+def _relay_overrides(mode, **extra):
+    params = {"mode": mode}
+    if mode == "ldap_rbcd":
+        params.update(delegate_from="relay_user", callback_name="relaybox", http_port="445")
+    params.update(extra)
+    return params
+
+
+_LDAP_AUTH = ("Authenticating connection from NORTH/DC01$ against "
+              "ldap://srv02 SUCCEED [1]\n")
+
+
 def _write_loot(tmp_path, name="10.0.0.22_samhashes.sam"):
     loot = Path(tmp_path) / "loot"
     loot.mkdir(parents=True, exist_ok=True)
@@ -335,16 +347,11 @@ def test_relay_smb_sam_no_loot_is_inconclusive(tmp_path):
 
 def test_relay_ldap_rbcd_proved_with_verified_rollback(tmp_path):
     cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
-    pm = _FakePM(reads=["[*] Delegation rights modified successfully!"])
-    runner = _KeyRunner({
-        "impacket-rbcd:flush": RunResult(0, stdout="[*] Delegation rights flushed successfully"),
-        "impacket-rbcd:read": RunResult(
-            0, stdout="[*] Accounts allowed to act on behalf of other identity:\n"
-                      "[*] Target winterfell has no entries"),
-    })
+    pm = _FakePM(reads=[_LDAP_AUTH + "[*] Delegation rights modified successfully!"])
+    runner = _relay_runner(written=True)
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(cfg, runner, tmp_path, pm), _relay_finding("dc01.north.sevenkingdoms.local"),
-        overrides={"mode": "ldap_rbcd"})
+        overrides=_relay_overrides("ldap_rbcd"))
     assert receipt["target"].get("host_id") == "dc01"
     assert receipt["complete"] is True
     assert receipt["steps"] and all(s["ok"] for s in receipt["steps"])
@@ -353,25 +360,19 @@ def test_relay_ldap_rbcd_proved_with_verified_rollback(tmp_path):
     assert "rollback_unverified" not in receipt["errors"]
     tf = receipt["terminal_fact"]
     assert tf and tf["kind"] == "rbcd_access" and tf["ok"] is True and tf["proof_token"]
-    # The flush + positive read-back both ran.
-    actions = [c[c.index("-action") + 1] for c in runner.calls
-               if Path(c[0]).name == "impacket-rbcd" and "-action" in c]
-    assert actions == ["flush", "read"]
+    actions = ["get" if "get" in c else "set" for c in runner.calls
+               if Path(c[0]).name == "bloodyAD"]
+    assert actions == ["get", "get", "set", "get"]
+    assert all("DC01$" in c for c in runner.calls if Path(c[0]).name == "bloodyAD")
 
 
 def test_relay_ldap_rbcd_unverified_rollback_is_inconclusive(tmp_path):
     cfg = _cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}})
-    pm = _FakePM(reads=["[*] Delegation rights modified successfully!"])
-    # Flush 'ran' but the read-back still shows an entry -> SD NOT confirmed cleared.
-    runner = _KeyRunner({
-        "impacket-rbcd:flush": RunResult(0, stdout="[*] Delegation rights flushed successfully"),
-        "impacket-rbcd:read": RunResult(
-            0, stdout="[*] Accounts allowed to act on behalf of other identity:\n"
-                      "[*] (0) NORTH\\evil$   (S-1-5-21-...-1104)"),
-    })
+    pm = _FakePM(reads=[_LDAP_AUTH + "[*] Delegation rights modified successfully!"])
+    runner = _relay_runner(written=True, rollback_verifies=False)
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(cfg, runner, tmp_path, pm), _relay_finding("dc01.north.sevenkingdoms.local"),
-        overrides={"mode": "ldap_rbcd"})
+        overrides=_relay_overrides("ldap_rbcd"))
     assert receipt["mutation"]["applied"] is True
     assert receipt["mutation"]["rollback"]["performed"] is True
     assert receipt["mutation"]["rollback"]["verified"] is False
@@ -531,14 +532,36 @@ def test_coercion_auto_remains_unfiltered_multiplexer():
     assert argv[argv.index("--dc-ip") + 1] == _cfg().dc_ip
 
 
-def _relay_runner(trigger=None):
-    return _KeyRunner({
+class _RelayRunner(_KeyRunner):
+    def __init__(self, script=None, *, written=False, rollback_verifies=True):
+        super().__init__(script)
+        self.written = written
+        self.rollback_verifies = rollback_verifies
+        self.rbcd_reads = 0
+
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
+        if Path(argv[0]).name != "bloodyAD":
+            return super().run(argv, env=env, timeout=timeout, cwd=cwd)
+        self.calls.append(list(argv))
+        if "get" in argv:
+            self.rbcd_reads += 1
+            present = self.written and self.rbcd_reads > 1
+            if "set" in [c for call in self.calls for c in call]:
+                present = not self.rollback_verifies
+            row = {"distinguishedName": "CN=DC01,DC=north"}
+            if present:
+                row["msDS-AllowedToActOnBehalfOfOtherIdentity"] = ["opaque-security-descriptor"]
+            return RunResult(0, stdout=json.dumps([row]))
+        if "set" in argv:
+            return RunResult(0)
+        return RunResult(1)
+
+
+def _relay_runner(trigger=None, *, written=False, rollback_verifies=True):
+    return _RelayRunner({
         # Coercer's green ERROR_BAD_NETPATH is not a trigger failure.
         "coercer": trigger if trigger is not None else RunResult(1, stdout="ERROR_BAD_NETPATH"),
-        "impacket-rbcd:flush": RunResult(0, stdout="Delegation rights flushed successfully"),
-        "impacket-rbcd:read": RunResult(
-            0, stdout="Accounts allowed to act on behalf of other identity: has no entries"),
-    })
+    }, written=written, rollback_verifies=rollback_verifies)
 
 
 @pytest.mark.parametrize("technique,finding", [
@@ -587,8 +610,7 @@ def _assert_relay_outcome(receipt, classification):
     assert receipt["terminal_fact"]["ok"] is succeeded
     assert receipt["complete"] is succeeded
     assert receipt["terminal_fact"]["proof_token"]
-    assert receipt["terminal_fact"]["mode_proven"] is (
-        receipt["terminal_fact"]["mode"] == "smb_sam")
+    assert receipt["terminal_fact"]["mode_proven"] is True
     assert receipt["errors"] == ([] if succeeded else [classification])
 
 
@@ -601,7 +623,7 @@ def test_relay_classifies_coerce_not_fired(tmp_path, mode, trigger):
     pm = _FakePM(reads=["[*] Servers started, waiting for connections"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(trigger), tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     _assert_relay_outcome(receipt, "coerce_not_fired")
     assert next(s for s in receipt["steps"] if s["name"] == "coerce_trigger")["ok"] is False
     assert pm.stopped == ["h1"]
@@ -612,7 +634,7 @@ def test_relay_classifies_no_auth_landed(tmp_path, mode):
     pm = _FakePM(reads=["[*] Servers started, waiting for connections"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     _assert_relay_outcome(receipt, "no_auth_landed")
     assert next(s for s in receipt["steps"] if s["name"] == "coerce_trigger")["ok"] is True
     assert receipt["mutation"]["applied"] is False
@@ -631,10 +653,11 @@ def test_relay_classifies_action_denied(tmp_path, mode, marker):
     runner = _relay_runner()
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), runner, tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     _assert_relay_outcome(receipt, "action_denied")
     assert receipt["mutation"]["applied"] is False
-    assert [c[0] for c in runner.calls] == ["coercer"]  # no write -> no rollback
+    assert [c[0] for c in runner.calls] == (
+        ["bloodyAD", "coercer", "bloodyAD"] if mode == "ldap_rbcd" else ["coercer"])
 
 
 def test_relay_rejected_auth_is_not_a_relayed_session(tmp_path):
@@ -655,11 +678,11 @@ def test_relay_classifies_action_succeeded(tmp_path, mode):
     def loot_on_start(argv, cwd):
         if mode == "smb_sam":
             _write_loot(cwd)
-    pm = _FakePM(reads=["Delegation rights modified successfully!" if mode == "ldap_rbcd"
+    pm = _FakePM(reads=[_LDAP_AUTH + "Delegation rights modified successfully!" if mode == "ldap_rbcd"
                        else "Dumping SAM hashes"], on_start=loot_on_start)
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     _assert_relay_outcome(receipt, "action_succeeded")
     assert receipt["terminal_fact"]["kind"] == (
         "rbcd_access" if mode == "ldap_rbcd" else "replication_dump")
@@ -694,20 +717,21 @@ def test_relay_partial_signal_timeout_is_inconclusive(tmp_path, mode):
     pm = _FakePM(reads=["SMBD-Thread-3: Authenticating"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     _assert_relay_outcome(receipt, "inconclusive")
 
 
 @pytest.mark.parametrize("mode", ["smb_sam", "ldap_rbcd"])
-def test_relay_listener_only_serves_smb(tmp_path, mode):
+def test_relay_listener_serves_only_required_transport(tmp_path, mode):
     pm = _FakePM()
     get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     argv, = pm.started
-    assert {"--no-http-server", "--no-wcf-server", "--no-raw-server", "--no-rpc-server",
+    assert {"--no-wcf-server", "--no-raw-server", "--no-rpc-server",
             "--no-winrm-server", "--no-mssql-server", "--no-rdp-server"} <= set(argv)
-    assert "--no-smb-server" not in argv
+    assert ("--no-http-server" in argv) is (mode == "smb_sam")
+    assert ("--no-smb-server" in argv) is (mode == "ldap_rbcd")
     assert argv[argv.index("-t") + 1].startswith("ldap://" if mode == "ldap_rbcd" else "smb://")
 
 
@@ -726,7 +750,7 @@ def test_relay_secret_payload_never_enters_receipt_or_token(tmp_path, mode, clas
             "coerce_not_fired": "",
             "no_auth_landed": "[*] Servers started",
             "action_denied": "Authenticating against ldap://srv02 as NORTH/DC01$ SUCCEED",
-            "action_succeeded": "Delegation rights modified successfully!",
+            "action_succeeded": _LDAP_AUTH + "Delegation rights modified successfully!",
             "inconclusive": "SMBD-Thread-3: Authenticating",
         }[classification]
         if classification == "action_succeeded" and mode == "smb_sam":
@@ -734,12 +758,10 @@ def test_relay_secret_payload_never_enters_receipt_or_token(tmp_path, mode, clas
         trigger = RunResult(None, stdout=payload, stderr=payload, timed_out=True, error=payload) \
             if classification == "coerce_not_fired" else RunResult(1, stdout=payload, stderr=payload)
         runner = _relay_runner(trigger)
-        runner.script["impacket-rbcd:flush"].stdout += "\n" + payload
-        runner.script["impacket-rbcd:read"].stdout += "\n" + payload
         pm = _FakePM(reads=[marker + "\n" + payload])
         receipt = get_executor("NTLM-RELAY").run(
             _ctx(_cfg(tool_timeout_s=0, password="P@ssw0rd!"), runner, out_dir, pm),
-            _relay_finding(), overrides={"mode": mode})
+            _relay_finding(), overrides=_relay_overrides(mode))
         _assert_relay_outcome(receipt, classification)
         blob = json.dumps(receipt)
         for secret in payload.replace(":", " ").split() + ["P@ssw0rd!"]:
@@ -759,7 +781,7 @@ def test_relay_mode_proven_is_independent_of_class_flag(tmp_path, monkeypatch, p
     for mode in ("smb_sam", "ldap_rbcd"):
         receipt = executor.run(
             _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path / mode, _FakePM()),
-            _relay_finding(), overrides={"mode": mode})
+            _relay_finding(), overrides=_relay_overrides(mode))
         assert receipt["terminal_fact"]["mode_proven"] is (mode == proven_mode)
         assert receipt["executor"]["verified_recipe"] is (mode == proven_mode)
 
@@ -770,15 +792,23 @@ def test_relay_recipe_readiness_is_bound_to_selected_mode(tmp_path):
     ctx = _ctx(_cfg(), _relay_runner(), tmp_path, _FakePM())
     finding = _relay_finding()
     executor = get_executor("NTLM-RELAY")
-    assert executor.verified_recipe is False  # class-wide gate stays conservative
-    for mode, expected in (("smb_sam", True), ("ldap_rbcd", False)):
-        plan = executor.plan(ctx, finding, {"mode": mode})
+    assert executor.verified_recipe is True
+    for mode in ("smb_sam", "ldap_rbcd"):
+        plan = executor.plan(ctx, finding, _relay_overrides(mode))
         verdict = discovery._make_verdict(
             ctx, finding, viable=True, unknown=False, reason="fixture",
-            evidence={}, allow=True, overrides={"mode": mode})
-        assert plan.verified_recipe is expected
-        assert verdict.verified_recipe is expected
-        assert verdict.eligible_for_autoexploit is expected
+            evidence={}, allow=True, overrides=_relay_overrides(mode))
+        assert plan.verified_recipe is True
+        assert plan.mutating is (mode == "ldap_rbcd")
+        assert verdict.verified_recipe is True
+        assert verdict.mutating is (mode == "ldap_rbcd")
+        assert verdict.eligible_for_autoexploit is True
+    unbound = executor.plan(ctx, finding, {"mode": "ldap_rbcd"})
+    assert unbound.verified_recipe is False
+    gated = discovery._make_verdict(
+        ctx, finding, viable=True, unknown=False, reason="fixture",
+        evidence={}, allow=False, overrides=_relay_overrides("ldap_rbcd"))
+    assert gated.eligible_for_autoexploit is False
 
 
 @pytest.mark.parametrize("mode", ["smb_sam", "ldap_rbcd"])
@@ -787,24 +817,24 @@ def test_relay_classifies_session_from_final_listener_output(tmp_path, mode):
     pm = _FakePM(reads=["", "Authenticating against smb://srv02 as NORTH/DC01$ SUCCEED"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
-        _relay_finding(), overrides={"mode": mode})
+        _relay_finding(), overrides=_relay_overrides(mode))
     _assert_relay_outcome(receipt, "action_denied")
 
 
 def test_relay_rbcd_success_from_final_listener_output(tmp_path):
-    pm = _FakePM(reads=["", "Delegation rights modified successfully!"])
+    pm = _FakePM(reads=["", _LDAP_AUTH + "Delegation rights modified successfully!"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
-        _relay_finding(), overrides={"mode": "ldap_rbcd"})
+        _relay_finding(), overrides=_relay_overrides("ldap_rbcd"))
     _assert_relay_outcome(receipt, "action_succeeded")
     assert receipt["mutation"]["rollback"]["verified"] is True
 
 
 def test_relay_rbcd_observed_after_failed_trigger_still_rolls_back(tmp_path):
-    pm = _FakePM(reads=["Delegation rights modified successfully!"])
+    pm = _FakePM(reads=[_LDAP_AUTH + "Delegation rights modified successfully!"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(RunResult(None, timed_out=True)), tmp_path, pm),
-        _relay_finding(), overrides={"mode": "ldap_rbcd"})
+        _relay_finding(), overrides=_relay_overrides("ldap_rbcd"))
     _assert_relay_outcome(receipt, "coerce_not_fired")
     assert receipt["mutation"]["applied"] is True
     assert receipt["mutation"]["rollback"]["verified"] is True
@@ -819,36 +849,39 @@ def test_relay_external_listener_dispatch_and_preview(tmp_path, mode, endpoint):
     runner = _relay_runner()
     ctx = _ctx(_cfg(), runner, tmp_path, pm)
     executor = get_executor("NTLM-RELAY")
-    overrides = {"mode": mode, "external_listener": endpoint,
-                 "listener_host": "ignored", "victim_dc": "dc02", "method": "dfscoerce"}
+    actual_endpoint = "relaybox" if mode == "ldap_rbcd" else endpoint
+    overrides = _relay_overrides(mode, external_listener=actual_endpoint,
+                                 listener_host="ignored", victim_dc="dc02",
+                                 method="dfscoerce")
     plan = executor.plan(ctx, _relay_finding(), overrides)
     argv = shlex.split(plan.steps_preview[0].split(": ", 1)[1])
     assert argv[:3] == ["impacket-ntlmrelayx", "-t",
                         ("ldap://" if mode == "ldap_rbcd" else "smb://") + _relay_finding().host]
-    assert "-smb2support" in argv and "--no-http-server" in argv
     if mode == "ldap_rbcd":
         assert "--delegate-access" in argv and "-l" not in argv
+        assert "--no-smb-server" in argv and "--http-port" in argv
     else:
+        assert "-smb2support" in argv and "--no-http-server" in argv
         assert argv[argv.index("-l") + 1] == str(tmp_path / "loot")
-    if ":" in endpoint:
+    if ":" in endpoint and mode == "smb_sam":
         assert argv[argv.index("--smb-port") + 1] == "1445"
     else:
         assert "--smb-port" not in argv
     assert "coercer coerce" in plan.steps_preview[1]
-    assert f"-l {endpoint} -t dc02" in plan.steps_preview[1]
+    assert f"-l {actual_endpoint} -t dc02" in plan.steps_preview[1]
     assert _cfg().password not in " ".join(plan.steps_preview)
 
     receipt = executor.run(ctx, _relay_finding(), overrides)
     _assert_relay_outcome(receipt, "coercion_dispatched_external")
     assert receipt["terminal_fact"]["kind"] == (
         "rbcd_access" if mode == "ldap_rbcd" else "replication_dump")
-    assert endpoint in receipt["terminal_fact"]["predicate"]
+    assert actual_endpoint in receipt["terminal_fact"]["predicate"]
     assert "operator's ntlmrelayx" in receipt["terminal_fact"]["predicate"]
     assert {s["name"] for s in receipt["steps"]} == {"external_listener", "coerce_trigger"}
     assert all(s["ok"] for s in receipt["steps"])
     assert pm.started == pm.stopped == [] and pm._ri == 0
-    trigger, = runner.calls
-    assert trigger[trigger.index("-l") + 1] == endpoint
+    trigger = next(call for call in runner.calls if call[0] == "coercer")
+    assert trigger[trigger.index("-l") + 1] == actual_endpoint
     assert trigger[trigger.index("-t") + 1] == "dc02"
     assert trigger[trigger.index("--filter-method-name") + 1] == "NetrDfsRemoveStdRoot"
     assert receipt["mutation"]["applied"] is False
@@ -861,7 +894,8 @@ def test_relay_external_listener_trigger_not_fired(tmp_path, mode, trigger):
     pm = _FakePM()
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(), _relay_runner(trigger), tmp_path, pm), _relay_finding(),
-        overrides={"mode": mode, "external_listener": "10.0.0.250"})
+        overrides=_relay_overrides(mode, external_listener=(
+            "relaybox" if mode == "ldap_rbcd" else "10.0.0.250")))
     _assert_relay_outcome(receipt, "coerce_not_fired")
     assert pm.started == pm.stopped == []
 
@@ -871,7 +905,7 @@ def test_relay_empty_external_listener_preserves_r1(tmp_path, mode):
     pm = _FakePM(reads=["Authenticating against smb://srv02 as NORTH/DC01$ SUCCEED"])
     receipt = get_executor("NTLM-RELAY").run(
         _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm), _relay_finding(),
-        overrides={"mode": mode, "external_listener": ""})
+        overrides=_relay_overrides(mode, external_listener=""))
     _assert_relay_outcome(receipt, "action_denied")
     assert len(pm.started) == 1 and pm.stopped == ["h1"]
 
@@ -886,7 +920,8 @@ def test_relay_external_secret_guard(tmp_path, mode, fired):
                             error=None if fired else payload)
         receipt = get_executor("NTLM-RELAY").run(
             _ctx(_cfg(), _relay_runner(trigger), tmp_path, pm), _relay_finding(),
-            overrides={"mode": mode, "external_listener": "10.0.0.250"})
+            overrides=_relay_overrides(mode, external_listener=(
+                "relaybox" if mode == "ldap_rbcd" else "10.0.0.250")))
         _assert_relay_outcome(receipt, "coercion_dispatched_external" if fired else "coerce_not_fired")
         blob = json.dumps(receipt)
         assert all(secret not in blob for secret in payload.split())
