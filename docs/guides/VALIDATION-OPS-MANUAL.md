@@ -351,7 +351,9 @@ therefore marked **PARTIAL**.
   ```
 - **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds,S_nt_hash_creds}`
   with verified password and NT-hash credentials. The hash edge carries only
-  an independently authenticated NT hash.
+  an independently authenticated NT hash. A proved `local_admin:<host>` from
+  PASS-THE-HASH can also authorize an LSA read on that same host; the engine
+  threads the local hash without changing its host scope.
 - **GOAD proof:** `braavos` (`srv03`) yielded a service account password and
   member computer NT hash. Both authenticated independently over SMB. The
   receipt records counts only; the NetExec workspace is removed after use.
@@ -361,8 +363,10 @@ therefore marked **PARTIAL**.
 Authenticates to SMB with an NT hash supplied by the operator or an upstream
 credential recovery edge. A matching `\[+\]` login proves authentication;
 `Pwn3d!` additionally proves local administrator access on the selected host.
-The executor emits a host-scoped admin capability only after that marker, and
-keeps NetExec's credential database in a temporary workspace.
+The executor emits a typed, host-scoped admin credential only after that
+marker. A domain-account hash remains domain scoped; a local-account hash is
+restricted to the proved member. NetExec's credential database stays in a
+temporary workspace.
 
 - **Run:** `--target` selects `target_host`; supply `--hash` and the account.
   ```bash

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from purplesploit.validation import states
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.engine.chain_engine import ChainEngine
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
     AuthorizedLabProvider, ExecutorContext, RunResult,
@@ -94,6 +95,7 @@ def test_failed_auth_keeps_recovered_secret_unusable(tmp_path):
     result = get_executor("LSA-DUMP").run_composable(ctx, finding())
     assert result.complete and result.receipt["terminal_fact"]["verified_count"] == 0
     assert all(not cap.auth_usable for cap in result.capabilities)
+    assert not any(cap.state == states.S_LOOTED_CREDS for cap in result.capabilities)
 
 
 def test_probe_admin_prerequisite_without_lsa_read(tmp_path):
@@ -103,3 +105,53 @@ def test_probe_admin_prerequisite_without_lsa_read(tmp_path):
     assert probe.viable and not probe.unknown
     assert len(ctx.runner.calls) == 1 and "--lsa" not in ctx.runner.calls[0]
     assert not Path(ctx.runner.paths[0]).exists()
+
+
+def test_pass_the_hash_threads_host_bound_admin_access_into_lsa(tmp_path):
+    class LocalChainRunner(Runner):
+        def run(self, argv, **kwargs):
+            self.calls.append(list(argv))
+            path = kwargs.get("env", {}).get("NXC_PATH")
+            assert path and Path(path).is_dir()
+            self.paths.append(path)
+            if "--lsa" in argv:
+                assert "--local-auth" in argv
+                assert argv[argv.index("-H") + 1] == HASH
+                return RunResult(0, stdout=OUTPUT)
+            if "Administrator" in argv:
+                return RunResult(0, stdout=f"SMB {HOST} 445 MEMBER [+] MEMBER\\Administrator:{HASH} (Pwn3d!)")
+            if "MEMBER$" in argv:
+                return RunResult(0, stdout=f"SMB {HOST} 445 MEMBER [+] LAB\\MEMBER$:{HASH}")
+            return RunResult(0, stdout=f"SMB {HOST} 445 MEMBER [+] lab.example\\sql_svc:{PASSWORD}")
+
+    runner = LocalChainRunner()
+    cfg = ValidationConfig(domain="lab.example", dc_ip="192.0.2.10",
+                           username="MEMBER\\Administrator", nt_hash=HASH,
+                           output_dir=tmp_path,
+                           host_aliases={HOST: {"host_id": "MEMBER", "netbios": "MEMBER",
+                                                "domain": "lab.example"}})
+    ctx = ExecutorContext(cfg, runner, AuthorizedLabProvider(True), tmp_path)
+    edges = [get_executor("PASS-THE-HASH"), get_executor("LSA-DUMP")]
+    report = ChainEngine(edges, seed={states.S_NT_HASH_CREDS},
+                         goal=states.S_LOOTED_CREDS).run(
+        ctx, lambda edge: NormalizedFinding(
+            source={}, finding_id=edge.technique, host=HOST,
+            technique=edge.technique, technique_class=edge.technique_class,
+            entity={}))
+    assert report.reached and report.clean
+    assert report.path == ["PASS-THE-HASH", "LSA-DUMP"]
+    assert "--local-auth" in runner.calls[1] and "--lsa" in runner.calls[1]
+    assert all(value not in json.dumps(report.to_dict()) for value in (HASH, PASSWORD))
+
+
+def test_lsa_rejects_local_admin_capability_for_a_different_host(tmp_path):
+    ctx = context(tmp_path)
+    ctx.input_caps = {"local_auth_host": HOST, "nt_hash": HASH,
+                      "principal": "MEMBER\\Administrator"}
+    wrong = NormalizedFinding(source={}, finding_id="wrong", host="192.0.2.24",
+                              technique="LSA-DUMP", technique_class="credential_access",
+                              entity={})
+    result = get_executor("LSA-DUMP").run_composable(ctx, wrong)
+    assert not result.complete
+    assert "local_credential_host_mismatch" in result.receipt["errors"]
+    assert not ctx.runner.calls

@@ -55,7 +55,9 @@ class SAMDumpExecutor(ValidationExecutor):
 
     def read_argv(self, ctx: ExecutorContext, host: str, *, dump: bool) -> list[str] | None:
         local_host = ctx.config.local_auth_host
-        if local_host and local_host.casefold().rstrip(".") != host.casefold().rstrip("."):
+        cap_host = (ctx.input_caps or {}).get("local_auth_host")
+        if any(bound and bound.casefold().rstrip(".") != host.casefold().rstrip(".")
+               for bound in (local_host, cap_host)):
             return None
         auth = _auth_argv(ctx)
         if auth is None:
@@ -64,7 +66,7 @@ class SAMDumpExecutor(ValidationExecutor):
         host_id = (identity.get("netbios") or identity.get("host_id")
                    or host.split(".", 1)[0]).casefold()
         realm = ctx.config.domain.split(".", 1)[0].casefold()
-        if local_host or realm == host_id:
+        if local_host or cap_host or realm == host_id:
             auth = ["--local-auth", *auth[2:]]
         return ["nxc", "smb", host, *auth, *(["--sam"] if dump else [])]
 
