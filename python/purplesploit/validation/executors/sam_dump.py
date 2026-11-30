@@ -53,6 +53,11 @@ class SAMDumpExecutor(ValidationExecutor):
                 "nxc smb <target_host> --local-auth -u Administrator -H <private hash> "
                 "(verify local admin)"]
 
+    def chain_pre(self, ctx, finding) -> frozenset:
+        host = finding.host or ""
+        return (self.pre | frozenset({states.local_admin_for(host)})
+                if host else self.pre)
+
     def read_argv(self, ctx: ExecutorContext, host: str, *, dump: bool) -> list[str] | None:
         local_host = ctx.config.local_auth_host
         cap_host = (ctx.input_caps or {}).get("local_auth_host")
@@ -88,9 +93,10 @@ class SAMDumpExecutor(ValidationExecutor):
             gate.update(classifier="approved", op="sam_dump")
         argv = self.read_argv(ctx, host, dump=True)
         if argv is None:
+            bound_host = (ctx.input_caps or {}).get("local_auth_host") or ctx.config.local_auth_host
             artifact["errors"].append(
-                "local_credential_host_mismatch" if ctx.config.local_auth_host
-                and ctx.config.local_auth_host.casefold().rstrip(".") != host.casefold().rstrip(".")
+                "local_credential_host_mismatch" if bound_host
+                and bound_host.casefold().rstrip(".") != host.casefold().rstrip(".")
                 else "missing_auth")
             return artifact
         # NetExec writes SAM records and its credential database beneath NXC_PATH.
@@ -165,6 +171,10 @@ class SAMDumpExecutor(ValidationExecutor):
             if admin:
                 products.append(Capability(
                     state=states.S_NT_HASH_CREDS, channel=CAP_NT_HASH,
+                    value=admin.value, principal=admin.principal, domain=admin.domain,
+                    source_technique=self.technique))
+                products.append(Capability(
+                    state=states.S_LOOTED_CREDS, channel=CAP_NT_HASH,
                     value=admin.value, principal=admin.principal, domain=admin.domain,
                     source_technique=self.technique))
                 products.append(Capability(

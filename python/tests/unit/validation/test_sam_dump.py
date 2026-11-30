@@ -6,6 +6,7 @@ from purplesploit.validation import states
 from purplesploit.validation.autopwn import _extend_frontier
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.engine.chain_engine import ChainEngine
 from purplesploit.validation.identity import credential_scope
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
@@ -165,3 +166,45 @@ def test_local_credential_rejects_wrong_host_and_other_executor(tmp_path):
         assert not other.complete
         assert "local_credential_unsupported" in other.receipt["errors"]
     assert runner.calls == []
+
+
+def test_pass_the_hash_threads_local_admin_into_sam(tmp_path):
+    class ChainRunner(Runner):
+        def run(self, argv, **kwargs):
+            self.calls.append(list(argv))
+            if "--sam" in argv:
+                assert "--local-auth" in argv
+                assert argv[argv.index("-H") + 1] == INPUT_HASH
+                return RunResult(0, stdout=SAM_OUTPUT)
+            if argv[argv.index("-H") + 1] == ADMIN_HASH:
+                return RunResult(0, stdout=LOGIN_OUTPUT)
+            return RunResult(0, stdout=("SMB " + HOST + " 445 MEMBER [+] "
+                                        "MEMBER\\Administrator:" + INPUT_HASH + " (Pwn3d!)"))
+
+    runner = ChainRunner()
+    ctx = context(tmp_path, runner, username="MEMBER\\Administrator")
+    edges = [get_executor("PASS-THE-HASH"), get_executor("SAM-DUMP")]
+    report = ChainEngine(edges, seed={states.S_NT_HASH_CREDS},
+                         goal=states.S_LOOTED_CREDS).run(
+        ctx, lambda edge: NormalizedFinding(
+            source={}, finding_id=edge.technique, host=HOST,
+            technique=edge.technique, technique_class=edge.technique_class,
+            entity={}))
+    assert report.reached and report.clean
+    assert report.path == ["PASS-THE-HASH", "SAM-DUMP"]
+    assert "--local-auth" in runner.calls[1] and "--sam" in runner.calls[1]
+    assert all(value not in json.dumps(report.to_dict())
+               for value in (INPUT_HASH, ADMIN_HASH, GUEST_HASH))
+
+
+def test_sam_rejects_threaded_local_admin_for_different_host(tmp_path):
+    ctx = context(tmp_path)
+    ctx.input_caps = {"local_auth_host": HOST, "nt_hash": INPUT_HASH,
+                      "principal": "MEMBER\\Administrator"}
+    wrong = NormalizedFinding(source={}, finding_id="wrong", host="192.0.2.24",
+                              technique="SAM-DUMP", technique_class="credential_access",
+                              entity={})
+    result = get_executor("SAM-DUMP").run_composable(ctx, wrong)
+    assert not result.complete
+    assert "local_credential_host_mismatch" in result.receipt["errors"]
+    assert not ctx.runner.calls
