@@ -39,7 +39,7 @@ def test_every_implemented_technique_has_a_discovery_and_handoff_contract(tmp_pa
     # cleanup, so its account hash cannot authorize a successor hop.
     standalone = {"ADCS-ESC10", "ADCS-ESC10-ACCOUNT-REWRITE", "ADCS-ESC13",
                   "ADCS-ESC15-CLIENT-AUTH", "COERCION",
-                  "OPENSHARES-WRITE", "SIGNING-RELAY"}
+                  "GPO-ABUSE", "OPENSHARES-WRITE", "SIGNING-RELAY"}
     assert IMPLEMENTED <= PROBE_REGISTRY.keys()
     candidates = discovery.candidate_findings(exec_cfg(tmp_path), [DC])
     assert {finding.technique for finding in candidates} == IMPLEMENTED

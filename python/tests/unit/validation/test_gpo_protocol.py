@@ -23,6 +23,7 @@ def test_computer_version_changes_without_touching_user_half_or_other_ini_bytes(
 @pytest.mark.parametrize("source", [
     b"[General]\r\n", b"Version=1\n", b"[General]\nVersion=1\nVersion=2\n",
     b"[General]\nVersion=4294967296\n", b"\xff\xfe[General]\nVersion=1\n",
+    b"[General]\nfoo=bar\n[Other]\nVersion=1\n",
 ])
 def test_ambiguous_or_unreadable_gpt_ini_fails_closed(source):
     with pytest.raises(GpoProtocolError):

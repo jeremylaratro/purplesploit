@@ -26,12 +26,21 @@ def parse_gpt_version(data: bytes) -> int:
         text = data.decode("utf-8-sig")
     except UnicodeError as exc:
         raise GpoProtocolError("gpt.ini encoding unsupported") from exc
-    if not re.search(r"(?im)^\[General\]\s*$", text):
-        raise GpoProtocolError("gpt.ini General section absent")
-    matches = list(_VERSION.finditer(text))
-    if len(matches) != 1:
+    section = None
+    versions = []
+    for line in text.splitlines():
+        header = re.fullmatch(r"\[([^\]\r\n]+)\]", line.strip())
+        if header:
+            section = header.group(1).casefold()
+            continue
+        match = _VERSION.fullmatch(line)
+        if match:
+            if section != "general":
+                raise GpoProtocolError("gpt.ini Version outside General section")
+            versions.append(int(match.group(1)))
+    if len(versions) != 1:
         raise GpoProtocolError("gpt.ini Version is missing or ambiguous")
-    version = int(matches[0].group(1))
+    version = versions[0]
     if version > 0xFFFFFFFF:
         raise GpoProtocolError("gpt.ini Version out of range")
     return version

@@ -1,16 +1,7 @@
-"""T3 GPO-ABUSE (GpoAbuseExecutor): dacledit precondition confirm (GenericAll/
-GenericWrite over the GPO's own AD object) -> DESTRUCTIVE-CONFIRM gate ->
-baseline ScheduledTasks.xml snapshot -> malicious immediate-task write +
-byte-identical readback confirm -> best-effort versionNumber bump ->
-best-effort exercise poll (if `linked_host` given) -> byte-identical rollback
-(restore baseline, or an empty skeleton if none existed) + versionNumber
-bumped forward again (monotonic, never decremented).
+"""GPO baseline, dual-version write/readback, and rollback behavior.
 
-Unlike every other T3 executor's fake, this one simulates a real remote file
-STORE across nxc --get-file/--put-file calls (mirrors `_FakeShareRunner` in
-test_t1b_deleg_shares_shadow.py), since GpoAbuseExecutor decides GET/PUT
-success purely via local-artifact presence + byte-compare, never via nxc's
-own (UNVERIFIED) stdout wording -- see gpo_abuse.py's module docstring.
+The fake runner models remote SYSVOL bytes and LDAP attributes. Live client
+execution remains a separate IOC gate.
 """
 from __future__ import annotations
 
@@ -27,7 +18,6 @@ from purplesploit.validation.executors.base import (
     ExecutorContext, CommandRunner, RunResult, AuthorizedLabProvider,
     NonInteractiveDestructiveConfirmer,
 )
-from purplesploit.validation import states
 from purplesploit.validation import proof
 from purplesploit.validation.probes import get_probe
 from purplesploit.validation.recommend import ParamValidationError
@@ -48,6 +38,9 @@ class _FakeRunner(CommandRunner):
         self.dacledit_ok: Optional[bool] = True     # True/False/None (unreadable)
         self.exercise_succeeds = False
         self.version_number = 5
+        self.machine_extensions = "[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]"
+        self.extension_history = []
+        self.extension_get_fails = False
         self.version_get_fails = False
         self.version_set_fails = False
         self.gpt_get_fails_after_write = False
@@ -78,6 +71,10 @@ class _FakeRunner(CommandRunner):
 
     def _bloodyad(self, argv) -> RunResult:
         if "get" in argv:
+            if "gPCMachineExtensionNames" in argv:
+                if self.extension_get_fails:
+                    return RunResult(0, stdout="[*] no such attribute")
+                return RunResult(0, stdout=f"gPCMachineExtensionNames: {self.machine_extensions}")
             if self.version_get_fails:
                 return RunResult(0, stdout="[*] no such attribute")
             return RunResult(0, stdout=f"versionNumber: {self.version_number}")
@@ -85,7 +82,11 @@ class _FakeRunner(CommandRunner):
             if self.version_set_fails:
                 return RunResult(1, stdout="", stderr="attribute update failed")
             i = argv.index("-v")
-            self.version_number = int(argv[i + 1])
+            if "gPCMachineExtensionNames" in argv:
+                self.machine_extensions = argv[i + 1]
+                self.extension_history.append(self.machine_extensions)
+            else:
+                self.version_number = int(argv[i + 1])
             return RunResult(0, stdout="[+] Attribute versionNumber successfully updated")
         return RunResult(returncode=1, stderr="unexpected bloodyAD invocation")
 
@@ -251,7 +252,7 @@ def test_gpoabuse_precondition_unknown_still_attempts(tmp_path):
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
     assert "advisory:gpo_abuse_unconfirmed_attempting_anyway" in receipt["errors"]
-    assert receipt["complete"] is True  # unknown never blocks -- only a positive negative does
+    assert receipt["complete"] is False  # no linked client proof
 
 
 # ======================================================================= destructive gate
@@ -281,15 +282,21 @@ def test_gpoabuse_proved_with_linked_host_exercise_confirmed(tmp_path):
     tf = receipt["terminal_fact"]
     assert tf and tf["kind"] == "file_write_readback" and tf["ok"] is True and tf["proof_token"]
     assert "advisory:no_linked_host_exercise_not_confirmed" not in receipt["errors"]
+    assert runner.version_number == 7
+    assert runner.store[_sysvol_gpt_unc(cfg.domain, _GPO_GUID)] == b"[General]\r\nVersion=7\r\n"
+    assert runner.machine_extensions == _FakeRunner().machine_extensions
+    assert "{AADCED64-746C-4633-A97C-D61349046527}" in runner.extension_history[0]
+    assert runner.extension_history[-1] == _FakeRunner().machine_extensions
+    assert runner.store[_unc(cfg)] == _FakeRunner().store[_unc(cfg)]
 
 
-def test_gpoabuse_proved_without_linked_host_is_narrower_with_advisory(tmp_path):
+def test_gpoabuse_without_linked_host_cannot_claim_execution(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
     runner = _FakeRunner()
     receipt = get_executor("GPO-ABUSE").run(
         _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
-    assert receipt["complete"] is True
-    assert receipt["terminal_fact"]["ok"] is True
+    assert receipt["complete"] is False
+    assert receipt["terminal_fact"]["ok"] is False
     assert "advisory:no_linked_host_exercise_not_confirmed" in receipt["errors"]
     # the exercise poll must never have been attempted at all without a target.
     assert not any("C:\\Windows\\Temp\\t3_gpo_abuse_" in a
@@ -359,6 +366,33 @@ def test_gpoabuse_rollback_unverified_when_restore_doesnt_stick(tmp_path):
     assert "rollback_unverified" in receipt["errors"]
 
 
+def test_gpoabuse_preserves_user_version_and_halts_if_gpt_rollback_sticks_failed(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.version_number = (4 << 16) | 5
+    gpt_unc = _sysvol_gpt_unc(cfg.domain, _GPO_GUID)
+    runner.store[gpt_unc] = b"[General]\r\nVersion=262149\r\n"
+    runner.freeze_remote_after[gpt_unc] = 1
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert runner.version_number == (4 << 16) | 7
+    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["mutation"]["dirty"] is True
+    assert "rollback_unverified" in receipt["errors"]
+
+
+def test_gpoabuse_extension_write_failure_cannot_be_a_positive_proof(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.version_set_fails = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert receipt["complete"] is False
+    assert "gpo_policy_write_unverified" in receipt["errors"]
+    assert receipt["mutation"]["applied"] is True
+    assert receipt["mutation"]["dirty"] is True
+
+
 def test_gpoabuse_task_write_not_confirmed_still_rolls_back(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
     runner = _FakeRunner()
@@ -423,8 +457,18 @@ def test_gpoabuse_rejects_failed_gpt_fetch_even_with_local_bytes(tmp_path):
     assert not any("--put-file" in call for call in runner.calls)
 
 
+def test_gpoabuse_rejects_unreadable_extension_baseline(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.extension_get_fails = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert "gpo_extension_baseline_invalid" in receipt["errors"]
+    assert not any("--put-file" in call for call in runner.calls)
+
+
 # ======================================================================= composition (C)
-def test_gpoabuse_produced_capability_prefers_linked_host(tmp_path):
+def test_gpoabuse_proof_with_cleanup_produces_no_reusable_access(tmp_path):
     cfg = _cfg(allow_destructive=True, tool_timeout_s=5, poll_interval_s=0)
     runner = _FakeRunner()
     runner.exercise_succeeds = True
@@ -432,11 +476,7 @@ def test_gpoabuse_produced_capability_prefers_linked_host(tmp_path):
     ex = get_executor("GPO-ABUSE")
     result = ex.run_composable(ctx, _finding(linked_host="winsrv01.north.sevenkingdoms.local"))
     assert result.complete is True
-    assert len(result.capabilities) == 1
-    cap = result.capabilities[0]
-    assert cap.state == states.control_for("winsrv01.north.sevenkingdoms.local")
-    assert cap.principal == "winsrv01.north.sevenkingdoms.local"
-    assert cap.channel == "none"
+    assert result.capabilities == []
 
 
 def test_gpoabuse_produced_empty_when_incomplete(tmp_path):

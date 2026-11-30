@@ -39,7 +39,8 @@ def test_control_for_and_cred_for_are_principal_typed_and_distinct():
 def test_every_t3_executor_declares_pre_eff_as_frozensets_over_states_constants():
     for ex in _T3_EXECUTORS:
         assert isinstance(ex.pre, frozenset) and isinstance(ex.eff, frozenset)
-        assert ex.pre and ex.eff
+        assert ex.pre
+        assert ex.eff or ex is GpoAbuseExecutor
         assert states.all_states(ex.pre), f"{ex.__name__}.pre not over states constants"
         assert states.all_states(ex.eff), f"{ex.__name__}.eff not over states constants"
 
@@ -59,9 +60,9 @@ def test_t3_pre_eff_values_match_the_plan():
     # and the RBCD pivot's impersonation-ticket outcome.
     assert GenericAllExecutor.pre == frozenset({states.S0_USER_CREDS, states.S_ACL_CONTROL})
     assert GenericAllExecutor.eff == frozenset({states.S_ACL_CRED, states.S_IMPERSONATION_TGT})
-    # GPO-ABUSE: a code-exec-as-SYSTEM control primitive, same shape as
-    # WRITE-DACL/WRITE-OWNER/ADD-MEMBER.
-    assert GpoAbuseExecutor.pre == s0 and GpoAbuseExecutor.eff == acl_control
+    # The harmless GPO marker is removed during rollback; it yields no
+    # reusable control state for a following technique.
+    assert GpoAbuseExecutor.pre == s0 and GpoAbuseExecutor.eff == frozenset()
 
 
 def test_t3_destructive_flags_match_the_plan():
