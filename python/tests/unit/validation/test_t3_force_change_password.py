@@ -124,6 +124,19 @@ def test_forcechangepassword_emits_proved_shaped_receipt(tmp_path, monkeypatch):
         e for e in receipt["errors"] if e.startswith("advisory:irreversible:"))
 
 
+def test_forcechangepassword_generated_password_cannot_be_option(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "purplesploit.validation.executors.force_change_password.secrets.token_urlsafe",
+        lambda n: "-leading-option")
+    runner = _FakeRunner(_proved_script())
+    receipt = get_executor("FORCE-CHANGE-PASSWORD").run(
+        _ctx(_cfg(allow_destructive=True), runner, tmp_path), _finding())
+    set_call = next(c for c in runner.calls if Path(c[0]).name == "bloodyAD")
+    assert set_call[-1] == "P-leading-option"
+    assert receipt["complete"] is True
+    assert "P-leading-option" not in str(receipt)
+
+
 def test_forcechangepassword_precondition_insufficient_aborts(tmp_path):
     cfg = _cfg(allow_destructive=True)
     script = _proved_script()

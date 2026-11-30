@@ -185,6 +185,24 @@ def test_genericall_reset_password_proved(tmp_path):
     assert tf["kind"] == "authn_success" and tf["ok"] is True
 
 
+def test_genericall_reset_password_generated_value_cannot_be_option(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "purplesploit.validation.executors.generic_all.secrets.token_urlsafe",
+        lambda n: "-leading-option")
+    script = _base_script()
+    script["bloodyad:set_pw"] = RunResult(0, stdout="[+] Password changed successfully!\n")
+    script["nxc:reauth"] = RunResult(0, stdout="SMB 10.0.0.11 445 WINTERFELL "
+                                     "[+] north\\arya.stark (Pwn3d!)")
+    runner = _FakeRunner(script)
+    receipt = get_executor("GENERIC-ALL").run(
+        _ctx(_cfg(), runner, tmp_path, destructive_confirmer=_approved_confirmer()),
+        _finding(), overrides={"pivot": "reset_password", "new_computer": "testpc"})
+    set_call = next(c for c in runner.calls if Path(c[0]).name == "bloodyAD")
+    assert set_call[-1] == "P-leading-option"
+    assert receipt["complete"] is True
+    assert "P-leading-option" not in str(receipt)
+
+
 def test_genericall_reset_password_gate_denied(tmp_path):
     # no explicit confirmer + allow_destructive not set -> fail-closed default.
     cfg = _cfg(allow_destructive=False)

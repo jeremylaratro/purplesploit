@@ -17,9 +17,8 @@ write, and the engine-level static filter (`chain_engine.py`'s `_edge_allowed`)
 excludes this executor from any automated, composed search unless
 `allow_destructive=True`.
 
-The generated password is a SECRET: `secrets.token_urlsafe(18)`, never stored,
-never logged, never placed in the receipt (mirrors `rbcd.py`'s own-generated
-computer password and `roast.py`'s cracked plaintext).
+The generated password is a SECRET. It is passed to the private credential
+channel after proof, never logged or placed in the public receipt.
 
 ``verified_recipe=False`` (recipe-known, not lab-proven). UNVERIFIED: the exact
 bloodyAD/impacket-dacledit human-readable wording (see ``acl_common.py``).
@@ -168,7 +167,8 @@ class ForceChangePasswordExecutor(ValidationExecutor):
         # 3) reset the password (mutating, IRREVERSIBLE) -- once this call is
         #    issued there is no going back, so the rollback advisory is
         #    recorded unconditionally from this point on, success or not -----
-        new_pw = secrets.token_urlsafe(18)                 # secret, never stored
+        # bloodyAD treats a leading '-' on this positional value as an option.
+        new_pw = "P" + secrets.token_urlsafe(18)
         mutation["applied"] = True
         errors.append(f"advisory:irreversible:original_password_not_recoverable:"
                       f"{victim}@{cfg.domain}")
