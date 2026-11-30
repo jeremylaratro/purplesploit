@@ -80,6 +80,9 @@ established two successive GenericAll account handoffs with verified cleanup.
 The DCSYNC and NTDS-DUMP read-only probes now recognize NetExec's multi-line
 `memberOf` result rows. A live administrator scan offered each as a separate
 proposal, and separate runs of both scored proved in the independent harness.
+The LSA-DUMP → GMSA-READ producer/consumer pair also passed distinct manual
+scan, proposal, run, and rescan invocations, including a final rescan as the
+recovered gMSA identity; both receipts scored proved.
 The per-edge approval behavior has a reviewed four-hop live proof, and the
 separate-invocation proposal flow has a live scan-and-run proof. Their evidence
 covers those routes; the complete IOC pair and per-technique matrix is still open.
