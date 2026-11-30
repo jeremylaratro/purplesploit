@@ -48,6 +48,12 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
             raise CredentialScopeError("as_cred_invalid_entry")
         if credential["secret_type"] not in ("password", "nthash", "aeskey", "ccache"):
             raise CredentialScopeError("as_cred_unsupported_secret_type")
+        scope = credential.get("auth_scope", "domain")
+        host = credential.get("auth_host", "")
+        if (scope not in ("domain", "local") or not isinstance(host, str)
+                or (scope == "local" and not host)
+                or (scope == "domain" and host)):
+            raise CredentialScopeError("as_cred_invalid_scope")
         if not credential["principal"] or not credential["value"]:
             raise CredentialScopeError("as_cred_invalid_entry")
         return credential
@@ -60,22 +66,28 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
 def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
     """Keep scope and execution settings, replacing only the auth identity."""
     fields = {"password": None, "nt_hash": None, "aes_key": None,
-              "use_kerberos_cache": credential["secret_type"] == "ccache"}
+              "use_kerberos_cache": credential["secret_type"] == "ccache",
+              "local_auth_host": None}
     kind = credential["secret_type"]
     field = {"password": "password", "nthash": "nt_hash", "aeskey": "aes_key"}.get(kind)
     if field:
         fields[field] = credential["value"]
     elif kind != "ccache":
         raise CredentialScopeError("as_cred_unsupported_secret_type")
-    domain = credential["domain"] or base.domain
+    local_host = (credential.get("auth_host") or ""
+                  if credential.get("auth_scope", "domain") == "local" else "")
+    domain = (base.domain if local_host else credential["domain"] or base.domain)
     username = credential["principal"]
     # Reveals retain the original UPN/DOMAIN\SAM identity for provenance and
     # store selection. Tool auth builders require the bare account because they
     # already prepend/append the configured domain.
-    if username.casefold().endswith("@" + domain.casefold()):
+    if local_host and "\\" in username:
+        username = username.rsplit("\\", 1)[1]
+    elif username.casefold().endswith("@" + domain.casefold()):
         username = username[:-(len(domain) + 1)]
     elif "\\" in username and username.split("\\", 1)[0].casefold() == domain.casefold():
         username = username.split("\\", 1)[1]
+    fields["local_auth_host"] = local_host or None
     return replace(base, username=username, domain=domain, **fields)
 
 

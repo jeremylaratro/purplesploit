@@ -43,7 +43,7 @@ def test_store_load_upsert_dedup_and_clear(tmp_path):
     store.upsert([_credential()])
     original, = store.load()
     assert set(original) == {"principal", "domain", "is_machine", "auth_usable", "secret_type",
-                             "source_technique", "value", "first_seen"}
+                             "source_technique", "value", "first_seen", "auth_scope", "auth_host"}
     assert original["value"] == SENTINEL
     # A fresh instance reads the same session, preserving the original timestamp.
     store = CredentialStore(store.path)
@@ -190,7 +190,7 @@ def test_creds_list_metadata_only_and_terminal_reveal(tmp_path, monkeypatch, cap
     captured = capsys.readouterr()
     entry, = json.loads(captured.out)
     assert set(entry) == {"principal", "domain", "secret_type", "source_technique",
-                          "auth_usable", "first_seen"}
+                          "auth_usable", "auth_scope", "auth_host", "first_seen"}
     assert entry == store.list()[0]
     assert entry["principal"] == "svc_sql" and entry["domain"] == "example.test"
     assert SENTINEL not in captured.out + captured.err

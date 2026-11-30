@@ -67,6 +67,9 @@ class ValidationConfig:
     password: Optional[str] = None
     nt_hash: Optional[str] = None           # 'LM:NT', ':NT', or bare NT
     aes_key: Optional[str] = None
+    # A selected host-local credential authenticates only to this member.
+    # The engagement AD domain remains in ``domain`` for scope and receipts.
+    local_auth_host: Optional[str] = None
     # Optional separate identity for verified rollback of a test object. It
     # is never used to create/request/authenticate and never enters receipts.
     cleanup_username: Optional[str] = None
@@ -244,6 +247,8 @@ class ValidationConfig:
                     "cleanup_username", "cleanup_domain", "cleanup_password",
                     "cleanup_nt_hash", "cleanup_aes_key"):
             data.pop(key)
+        if not self.local_auth_host:
+            data.pop("local_auth_host")
         # Preserve the existing default report bytes when reveal is not enabled.
         if not self.show_flag:
             data.pop("show_flag")

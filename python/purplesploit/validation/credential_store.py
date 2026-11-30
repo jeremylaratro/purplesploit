@@ -14,7 +14,7 @@ from .executors.base import Capability, Credential, CAP_CCACHE, CAP_PFX
 
 
 _METADATA = ("principal", "domain", "secret_type", "source_technique",
-             "auth_usable", "first_seen")
+             "auth_usable", "auth_scope", "auth_host", "first_seen")
 
 
 def _auth_usable(entry: dict) -> bool:
@@ -65,14 +65,17 @@ class CredentialStore:
         if not credentials:
             return
         entries = self.load()
-        keyed = {(e["principal"], e["domain"], e["secret_type"]): e for e in entries}
+        keyed = {(e["principal"], e["domain"], e["secret_type"],
+                  e.get("auth_scope", "domain"), e.get("auth_host", "")): e
+                 for e in entries}
         for cap in credentials:
             value = cap.value
             if cap.channel in (CAP_CCACHE, CAP_PFX):
                 # Phase 1 snapshot paths expire with their runtime owner. Persist
                 # the actual bearer material before those snapshots disappear.
                 value = base64.b64encode(Path(value).read_bytes()).decode("ascii")
-            key = (cap.principal, cap.domain, cap.secret_type)
+            key = (cap.principal, cap.domain, cap.secret_type,
+                   cap.auth_scope, cap.auth_host)
             previous = keyed.get(key)
             keyed[key] = {
                 "principal": cap.principal,
@@ -81,6 +84,8 @@ class CredentialStore:
                 "secret_type": cap.secret_type,
                 "source_technique": cap.source_technique,
                 "auth_usable": cap.auth_usable,
+                "auth_scope": cap.auth_scope,
+                "auth_host": cap.auth_host,
                 "value": value,
                 "first_seen": (previous["first_seen"] if previous else
                                datetime.now(timezone.utc).isoformat()),
@@ -89,7 +94,8 @@ class CredentialStore:
 
     def list(self) -> list[dict]:
         """Return only the explicit public metadata allowlist."""
-        return [{key: _auth_usable(entry) if key == "auth_usable" else entry[key]
+        return [{key: _auth_usable(entry) if key == "auth_usable" else
+                 entry.get(key, "domain" if key == "auth_scope" else "")
                  for key in _METADATA} for entry in self.load()]
 
     def clear(self) -> None:

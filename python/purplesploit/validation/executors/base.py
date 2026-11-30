@@ -53,6 +53,10 @@ class SecretReveal:
     kind: str
     principal: str
     value: str
+    # Producers declare host-local credentials explicitly. A backslash alone
+    # cannot distinguish HOST\\user from OTHERDOMAIN\\user.
+    auth_scope: str = "domain"
+    auth_host: str = ""
 
 
 # Channels the chaining engine (C) knows how to route into a downstream edge.
@@ -126,6 +130,8 @@ class Credential(Capability):
     value, so the original executor's cleanup cannot invalidate the credential.
     """
     auth_usable: bool = True
+    auth_scope: str = "domain"
+    auth_host: str = ""
 
 
 # Flags whose following token is a secret and must be masked in any stored argv.
@@ -510,6 +516,9 @@ class ValidationExecutor(ABC):
     # hook remains opt-in at the CLI and is never called by production.
     recovers_credentials: bool = False
     retention_supported: bool = False
+    # A host-local credential is rejected centrally unless an executor opts in
+    # and performs its own host match before constructing an authentication argv.
+    accepts_local_auth: bool = False
 
     def can_gain_identity(self, ctx: ExecutorContext) -> bool:
         """Whether this execution can leave a reusable authentication identity."""
@@ -631,6 +640,12 @@ class ValidationExecutor(ABC):
         ctx._pending_teardown = None
         ctx._pending_reveal_artifact = None
         ctx._last_artifact = None
+        if ctx.config.local_auth_host and not self.accepts_local_auth:
+            artifact = {"steps": [], "gate": {"classifier": "not_required", "op": None},
+                        "mutation": {"applied": False}, "terminal_fact": None,
+                        "complete": False, "errors": ["local_credential_unsupported"]}
+            ctx._last_artifact = artifact
+            return artifact
         if ctx.config.retain_access and self.mutating and not self.retention_supported:
             artifact = {"steps": [], "gate": {"classifier": "not_required", "op": None},
                         "mutation": {"applied": False}, "terminal_fact": None,
