@@ -65,9 +65,12 @@ out-of-scope or incomplete inventory remains unresolved for operator review.
 On a scoped DC, LDAP object rows also bind ASREP users and SPN service users
 as separate proposals; a failed read leaves the ordinary unknown verdict.
 The ASREP proposal has a separate-command live proof, private password
-ingestion, manual rescan, and independent harness score. The observed
+ingestion, manual rescan, and independent harness score. An ordinary
 Kerberoast candidate yielded a roast hash but did not crack with the stock
-wordlist, so it remains unproved by that run.
+wordlist. A separate controlled service-account fixture completed the
+Kerberoast scan → proposal → run → private password ingestion → rescan
+workflow; the fixture account was removed afterward. The existing harness
+truth facet does not cover that temporary account.
 On a scoped member host, a readable LAPS computer object binds the member
 address and short computer name into one proposal. The separate LAPS probe
 uses that computer name even when the scoped host is an IP address.
