@@ -104,6 +104,33 @@ def test_rbcd_proposal_binds_cleanup_identity_and_prints_exact_selector(tmp_path
         proposals.accept(ctx, proposal_id=offered[0]["id"], selector="0", technique="RBCD")
 
 
+def test_relay_proposal_requires_mode_and_binds_ldap_cleanup(tmp_path, monkeypatch):
+    finding = _patch_scan(monkeypatch)
+    finding.technique = "NTLM-RELAY"
+    finding.host = "relay.example.test"
+    ctx = _ctx(tmp_path)
+    assert proposals.offer(ctx, [_verdict()], selector="0", hosts=[finding.host]) == []
+    finding._overrides = {"relay_target": finding.host, "mode": "smb_sam",
+                          "victim_dc": "victim.example.test"}
+    assert proposals.offer(ctx, [_verdict()], selector="0", hosts=[finding.host]) == []
+    scope = [finding.host, "victim.example.test"]
+    smb = proposals.offer(ctx, [_verdict()], selector="0", hosts=scope)
+    assert len(smb) == 1 and "--cleanup-as-cred" not in smb[0]["command"]
+    finding._overrides["mode"] = "ldap_rbcd"
+    assert proposals.offer(ctx, [_verdict()], selector="0", hosts=scope) == []
+    ctx.config = replace(ctx.config, cleanup_username="reviewer",
+                         cleanup_domain="example.test", cleanup_password="private")
+    ldap = proposals.offer(ctx, [_verdict()], selector="0", hosts=scope,
+                           cleanup_selector="2")
+    assert len(ldap) == 1 and "--cleanup-as-cred 2" in ldap[0]["command"]
+    assert proposals.accept(ctx, proposal_id=ldap[0]["id"],
+                            selector="0", technique="NTLM-RELAY").host == finding.host
+    ctx.config = replace(ctx.config, cleanup_username="changed")
+    with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+        proposals.accept(ctx, proposal_id=ldap[0]["id"],
+                         selector="0", technique="NTLM-RELAY")
+
+
 def test_proposal_rejects_stale_evidence_and_identity_change(tmp_path, monkeypatch):
     _patch_scan(monkeypatch)
     ctx = _ctx(tmp_path)
