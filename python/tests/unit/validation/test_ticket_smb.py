@@ -44,7 +44,7 @@ def test_split_dns_uses_fqdn_ticket_with_ip_transport(tmp_path):
     assert smb_argv[-1] == "example.test/Administrator@ca.example.test"
     assert smb_kwargs["env"]["KRB5CCNAME"].endswith("ticket.ccache")
     assert [step[0] for step in steps] == [
-        "nxc_access", "resolve_ticket_target", "impacket_smb_access"]
+        "resolve_ticket_target", "impacket_smb_access"]
     assert not (tmp_path / "ticket-smb-access.commands").exists()
 
 
@@ -55,14 +55,29 @@ def test_fallback_does_not_accept_exit_zero_or_echoed_command(tmp_path):
         "impacket-smbclient": RunResult(0, stdout="# shares\nERROR_ACCESS_DENIED\n"),
     })
     assert result[0] is False
-    assert steps[-1][:2] == ("impacket_smb_access", False)
+    assert ("impacket_smb_access", False) in [step[:2] for step in steps]
 
 
-def test_no_explicit_dns_server_keeps_failed_nxc_unproved(tmp_path):
-    result, calls, _ = prove(tmp_path, {"nxc": RunResult(0, stdout="")},
+def test_no_explicit_dns_server_tries_system_resolver_fallback(tmp_path):
+    result, calls, _ = prove(tmp_path, {
+        "nxc": RunResult(0, stdout=""),
+        "impacket-smbclient": RunResult(0, stdout="ERROR_ACCESS_DENIED"),
+    },
                              dns_server=None)
     assert result[0] is False
-    assert len(calls) == 1
+    assert len(calls) == 2
+    assert "-target-ip" not in calls[-1][0]
+
+
+def test_no_explicit_dns_server_accepts_real_service_ticket_share_listing(tmp_path):
+    result, calls, steps = prove(tmp_path, {
+        "nxc": RunResult(0, stdout="SMB host [-] KDC_ERR_PREAUTH_FAILED"),
+        "impacket-smbclient": RunResult(0, stdout=(
+            "# shares\n Share Name                Type            Comment\n"
+            "IPC$                      IPC (SPECIAL)\n")),
+    }, dns_server=None)
+    assert result[:2] == (True, "shares")
+    assert [step[0] for step in steps] == ["impacket_smb_access"]
 
 
 def test_dns_must_return_ipv4_address(tmp_path):

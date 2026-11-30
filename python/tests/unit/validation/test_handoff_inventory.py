@@ -44,8 +44,8 @@ def test_ioc25_review_accounts_for_every_pair_without_promoting_candidates():
     assert len(report["pairs"]) == 25 ** 2
     assert {(row["source"], row["successor"]) for row in report["pairs"]} == {
         (source, successor) for source in names for successor in names}
-    assert report["summary"] == {"ordered_pairs": 625, "compatible": 17,
-                                 "incompatible": 0, "unknown": 608}
+    assert report["summary"] == {"ordered_pairs": 625, "compatible": 18,
+                                 "incompatible": 0, "unknown": 607}
     pairs = {(row["source"], row["successor"]): row for row in report["pairs"]}
     assert pairs["UNCONSTRAINED-DELEG", "PASS-THE-HASH"]["status"] == "compatible"
     assert pairs["PASS-THE-HASH", "LSA-DUMP"]["status"] == "compatible"

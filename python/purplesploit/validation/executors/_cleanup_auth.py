@@ -13,7 +13,8 @@ def impacket_cleanup_auth(cfg, fallback_target: str,
     target = f"{cfg.cleanup_domain}/{cfg.cleanup_username}"
     flags = []
     if cfg.cleanup_nt_hash:
-        flags = ["-hashes", cfg.cleanup_nt_hash]
+        flags = ["-hashes", (cfg.cleanup_nt_hash if ":" in cfg.cleanup_nt_hash
+                             else ":" + cfg.cleanup_nt_hash)]
     elif cfg.cleanup_aes_key:
         flags = ["-aesKey", cfg.cleanup_aes_key]
     else:

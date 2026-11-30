@@ -72,6 +72,7 @@ PUBLIC_ENTITY = frozenset({
     "reauth_target", "service_host", "forged_user", "groups", "user_id", "ca_config",
     "domain_sid", "user_sid", "impersonate", "target_account", "ldap_scheme",
     "deleg_principal", "target_spn",
+    "delegate_to",
     "computer_name", "new_computer", "unconstrained_host",
 })
 

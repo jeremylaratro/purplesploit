@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -80,6 +81,27 @@ def test_offer_is_private_and_exact_command_accepts_fresh_probe(tmp_path, monkey
         ).host
         == "192.0.2.20"
     )
+
+
+def test_rbcd_proposal_binds_cleanup_identity_and_prints_exact_selector(tmp_path, monkeypatch):
+    finding = _patch_scan(monkeypatch)
+    finding.technique = "RBCD"
+    finding.host = "member.example.test"
+    finding._overrides = {"delegate_to": finding.host,
+                          "target_spn": "cifs/member.example.test"}
+    ctx = _ctx(tmp_path)
+    assert proposals.offer(ctx, [_verdict()], selector="0", hosts=[finding.host]) == []
+    ctx.config = replace(ctx.config, cleanup_username="reviewer",
+                         cleanup_domain="example.test", cleanup_password="private")
+    offered = proposals.offer(ctx, [_verdict()], selector="0", hosts=[finding.host],
+                              cleanup_selector="2")
+    assert len(offered) == 1
+    assert "--cleanup-as-cred 2" in offered[0]["command"]
+    assert proposals.accept(ctx, proposal_id=offered[0]["id"],
+                            selector="0", technique="RBCD").host == finding.host
+    ctx.config = replace(ctx.config, cleanup_username="other")
+    with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+        proposals.accept(ctx, proposal_id=offered[0]["id"], selector="0", technique="RBCD")
 
 
 def test_proposal_rejects_stale_evidence_and_identity_change(tmp_path, monkeypatch):

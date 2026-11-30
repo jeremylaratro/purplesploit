@@ -265,6 +265,31 @@ def test_rbcd_viable_maq_and_dfl_ok_but_write_acl_unknown(tmp_path):
     assert "WriteAccountRestrictions" in pr.reason
 
 
+def test_rbcd_bound_computer_with_direct_write_ace_is_proposable(tmp_path):
+    finding = _rbcd_finding("member.example.test")
+    finding.entity["delegate_to"] = finding.host
+    domain = RunResult(0, stdout="ms-DS-MachineAccountQuota: 10\nmsDS-Behavior-Version: 7\n")
+    acl = RunResult(0, stdout="ACCESS ALLOWED ACE\n  Trustee: operator Rights: GenericAll\n")
+    pr = get_probe("RBCD").check(
+        _ctx(_cfg(domain="example.test", username="operator",
+                  cleanup_username="reviewer", cleanup_domain="example.test"),
+             _Runner(domain, by_tool={"impacket-dacledit": acl}), tmp_path), finding)
+    assert pr.viable is True and pr.unknown is False
+    assert pr.evidence["acl_confirmed"] is True
+
+
+def test_rbcd_bound_computer_without_cleanup_identity_remains_review_only(tmp_path):
+    finding = _rbcd_finding("member.example.test")
+    finding.entity["delegate_to"] = finding.host
+    domain = RunResult(0, stdout="ms-DS-MachineAccountQuota: 10\nmsDS-Behavior-Version: 7\n")
+    acl = RunResult(0, stdout="ACCESS ALLOWED ACE\n  Trustee: operator Rights: GenericAll\n")
+    pr = get_probe("RBCD").check(
+        _ctx(_cfg(domain="example.test", username="operator"),
+             _Runner(domain, by_tool={"impacket-dacledit": acl}), tmp_path), finding)
+    assert pr.viable is True and pr.unknown is True
+    assert "--cleanup-as-cred" in pr.reason
+
+
 def test_rbcd_not_viable_maq_zero(tmp_path):
     out = "ms-DS-MachineAccountQuota: 0\nmsDS-Behavior-Version: 7\n"
     pr = get_probe("RBCD").check(

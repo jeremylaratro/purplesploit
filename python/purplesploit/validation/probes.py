@@ -499,8 +499,8 @@ class RbcdProbe(PreconditionProbe):
     (0 -> positive ``viable=False`` for this executor's addcomputer path) and the
     domain functional level (< 2012 -> ``viable=False``). The required write-ACL
     over the target (GenericWrite/WriteDacl/WriteOwner/WriteAccountRestrictions)
-    and the "Add workstations" right are NOT readable without BloodHound, so the
-    viable path is flagged ``unknown`` rather than ever falsely skipped."""
+    and the "Add workstations" right are not inferred from MAQ alone. A bound
+    target is additionally checked with an exact, read-only computer DACL read."""
     technique = "RBCD"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
@@ -528,6 +528,31 @@ class RbcdProbe(PreconditionProbe):
                 reason=(f"domain functional level < 2012 (msDS-Behavior-Version={dfl}): "
                         "RBCD (msDS-AllowedToActOnBehalfOfOtherIdentity) unsupported -> skip"),
                 evidence={"maq": maq, "dfl": dfl})
+        target = (finding.entity or {}).get("delegate_to") or ""
+        if target:
+            if (target.casefold().rstrip(".") != (finding.host or "").casefold().rstrip(".")
+                    or not target.casefold().endswith("." + ctx.config.domain.casefold())
+                    or not re.fullmatch(r"[A-Za-z0-9._-]+", target)):
+                return ProbeResult(False, "bound RBCD computer target does not match scope",
+                                   {"maq": maq, "dfl": dfl, "acl_confirmed": False})
+            sam = target.split(".", 1)[0] + "$"
+            read_argv = dacledit_read_argv(ctx.config, sam, ctx.config.dc_ip)
+            read = ctx.runner.run(read_argv, timeout=ctx.config.tool_timeout_s)
+            ace = (confirm_ace(read, _text(read), ctx.config.username or "",
+                               (_RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE))
+                   if read.returncode == 0 else None)
+            if ace is True:
+                if not ctx.config.cleanup_username:
+                    return ProbeResult(
+                        True, "RBCD needs --cleanup-as-cred to verify computer deletion",
+                        {"maq": maq, "dfl": dfl, "acl_confirmed": True}, unknown=True)
+                return ProbeResult(True, "direct computer GenericAll/GenericWrite ACE confirmed",
+                                   {"maq": maq, "dfl": dfl, "acl_confirmed": True})
+            if ace is False:
+                return ProbeResult(False, "computer ACE lacks RBCD write right",
+                                   {"maq": maq, "dfl": dfl, "acl_confirmed": False})
+            return ProbeResult(True, "computer write ACE could not be confirmed",
+                               {"maq": maq, "dfl": dfl, "acl_confirmed": None}, unknown=True)
         return ProbeResult(
             viable=True, unknown=True,
             reason=(f"ms-DS-MachineAccountQuota={maq} (>0) and DFL>=2012: the source is "

@@ -71,6 +71,9 @@ class _WriteThenStop(CommandRunner):
 
     def run(self, argv, **kwargs):
         tool = argv[0]
+        if tool == "impacket-rbcd" and "read" in argv:
+            return RunResult(0, stdout=(
+                "Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty"))
         if tool == "nxc" and "sAMAccountName servicePrincipalName" in argv:
             return RunResult(0, stdout="sAMAccountName: victim\nservicePrincipalName: \n")
         if self.gpo_baseline and tool == "bloodyAD" and "get" in argv:
@@ -193,6 +196,9 @@ class _RBCDRunner(CommandRunner):
                     raise self.cleanup_failure("cleanup stopped")
                 self.delegation = False
                 return RunResult(0, stdout="Delegation rights flushed")
+            if not self.computer:
+                return RunResult(0, stdout=(
+                    "Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty"))
             return RunResult(0, stdout="Accounts allowed to act on behalf" if self.verify else "")
         if tool == "impacket-getST":
             self._stop("getst")
