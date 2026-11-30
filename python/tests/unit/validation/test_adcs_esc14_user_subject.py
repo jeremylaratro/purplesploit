@@ -111,6 +111,10 @@ def test_user_route_rejects_unusable_inputs_before_rename(tmp_path, scenario):
     runner = UserRunner(mappings=[MAPPINGS[scenario]], corrupt_name=True)
     _, _, _, receipt = _run(tmp_path, scenario, runner)
     assert "user_cn_unreadable_or_unsafe" in receipt["errors"] and runner.set_calls == 0
+    runner = UserRunner(mappings=[MAPPINGS[scenario]])
+    runner.dn = "CN=victim,OU=otherDC=example,DC=test"
+    _, _, _, receipt = _run(tmp_path, scenario, runner)
+    assert "user_cn_unreadable_or_unsafe" in receipt["errors"] and runner.set_calls == 0
 
 
 @pytest.mark.parametrize("scenario", ["C", "D"])
