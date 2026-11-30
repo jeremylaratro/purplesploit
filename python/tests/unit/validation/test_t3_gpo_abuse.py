@@ -16,6 +16,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Optional
+from xml.etree import ElementTree
+
+import pytest
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.findings import map_finding
@@ -27,6 +30,8 @@ from purplesploit.validation.executors.base import (
 from purplesploit.validation import states
 from purplesploit.validation import proof
 from purplesploit.validation.probes import get_probe
+from purplesploit.validation.recommend import ParamValidationError
+from purplesploit.validation.executors.gpo_abuse import _task_xml
 
 
 class _FakeRunner(CommandRunner):
@@ -183,6 +188,31 @@ def test_gpoabuse_param_specs_defaults(tmp_path):
     assert specs["linked_host"].recommended == "winsrv01.north.sevenkingdoms.local"
     assert specs["linked_host"].required is False
     assert specs["gpo_guid"].required is True
+
+
+def test_gpo_guid_rejects_smb_command_metacharacters_before_execution(tmp_path):
+    ex = get_executor("GPO-ABUSE")
+    runner = _FakeRunner()
+    with pytest.raises(ParamValidationError, match="gpo_guid"):
+        ex.run(_ctx(_cfg(), runner, tmp_path), _finding(),
+               {"gpo_guid": "not-a-guid; del other-file"})
+    assert runner.calls == []
+
+
+def test_immediate_task_uses_scheduled_task_cse_shape():
+    marker = "0123456789abcdef"
+    root = ElementTree.fromstring(_task_xml(marker))
+    assert root.tag == "ScheduledTasks"
+    item = root.find("ImmediateTaskV2")
+    assert item is not None
+    assert item.attrib["clsid"] == "{9756B581-76EC-4169-9AFC-0CA8D43ADB5F}"
+    assert item.attrib["uid"].startswith("{")
+    properties = item.find("Properties")
+    assert properties.attrib["logonType"] == "ServiceAccount"
+    task = properties.find("Task")
+    assert task.findtext("Principals/Principal/UserId") == "S-1-5-18"
+    assert task.findtext("Actions/Exec/Command") == "cmd.exe"
+    assert marker in task.findtext("Actions/Exec/Arguments")
 
 
 def test_gpoabuse_plan_shape(tmp_path):
