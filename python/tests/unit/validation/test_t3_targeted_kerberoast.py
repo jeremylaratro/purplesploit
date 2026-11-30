@@ -42,8 +42,12 @@ class _FakeRunner(CommandRunner):
             return "roast"
         if tool == "hashcat":
             return "hashcat:show" if "--show" in argv else "hashcat:crack"
+        if tool == "john":
+            return "john:show" if "--show" in argv else "john:crack"
         if tool == "nxc":
-            return "nxc:reauth" if argv[1] == "smb" else "nxc:query"
+            if argv[1] == "smb":
+                return "nxc:reauth"
+            return "nxc:baseline" if "sAMAccountName servicePrincipalName" in argv else "nxc:query"
         return tool
 
 
@@ -97,6 +101,10 @@ def _proved_script():
                                         "sAMAccountName: arya.stark\n"
                                         "LDAP 10.0.0.11 389 DC01 "
                                         "servicePrincipalName: \n"),
+        "nxc:baseline": RunResult(0, stdout="LDAP 10.0.0.11 389 DC01 "
+                                           "sAMAccountName: arya.stark\n"
+                                           "LDAP 10.0.0.11 389 DC01 "
+                                           "servicePrincipalName: \n"),
     }
 
 
@@ -109,6 +117,11 @@ def test_targetedkerberoast_maps_and_is_implemented(tmp_path):
         _ctx(cfg, _FakeRunner({}), tmp_path), f)}
     assert specs["victim"].recommended == "arya.stark"
     assert specs["spn"].recommended == "http/arya.stark"
+    bound = _finding()
+    bound.entity = {"victim": "arya.stark"}
+    bound_specs = {s.name: s for s in get_executor("TARGETED-KERBEROAST").param_specs(
+        _ctx(cfg, _FakeRunner({}), tmp_path), bound)}
+    assert bound_specs["spn"].recommended == "http/arya.stark"
 
 
 def test_targetedkerberoast_emits_proved_shaped_receipt(tmp_path):
@@ -178,6 +191,45 @@ def test_targetedkerberoast_crack_fails(tmp_path):
     assert receipt["complete"] is False
     assert "crack_failed" in receipt["errors"]
     assert receipt["terminal_fact"] is None
+
+
+def test_targetedkerberoast_preserves_existing_spn(tmp_path):
+    script = _proved_script()
+    script["nxc:baseline"] = RunResult(0, stdout=(
+        "sAMAccountName: arya.stark\nservicePrincipalName: http/existing\n"))
+    runner = _FakeRunner(script)
+    receipt = get_executor("TARGETED-KERBEROAST").run(
+        _ctx(_cfg(), runner, tmp_path), _finding())
+    assert receipt["complete"] is False
+    assert "existing_spn_preserved" in receipt["errors"]
+    assert not any(Path(c[0]).name == "bloodyAD" for c in runner.calls)
+
+
+def test_targetedkerberoast_requires_matching_baseline_account(tmp_path):
+    script = _proved_script()
+    script["nxc:baseline"] = RunResult(0, stdout=(
+        "sAMAccountName: another.user\nservicePrincipalName: \n"))
+    runner = _FakeRunner(script)
+    receipt = get_executor("TARGETED-KERBEROAST").run(
+        _ctx(_cfg(), runner, tmp_path), _finding())
+    assert receipt["complete"] is False
+    assert "spn_baseline_unverified" in receipt["errors"]
+    assert not any(Path(c[0]).name == "bloodyAD" for c in runner.calls)
+
+
+def test_targetedkerberoast_john_fallback_requires_cracked_hash(tmp_path):
+    script = _proved_script()
+    script["hashcat:show"] = RunResult(1, stdout="")
+    script["john:show"] = RunResult(
+        0, stdout="arya.stark:Needle1n4Haystack!\n1 password hash cracked, 0 left\n")
+    runner = _FakeRunner(script)
+    receipt = get_executor("TARGETED-KERBEROAST").run(
+        _ctx(_cfg(), runner, tmp_path), _finding())
+    assert receipt["complete"] is True
+    assert any(step["name"] == "crack" and step["ok"]
+               for step in receipt["steps"])
+    assert any(Path(call[0]).name == "john" for call in runner.calls)
+    assert "Needle1n4Haystack!" not in str(receipt)
 
 
 def test_targetedkerberoast_rollback_unverified_on_read_error(tmp_path):

@@ -71,6 +71,8 @@ class _WriteThenStop(CommandRunner):
 
     def run(self, argv, **kwargs):
         tool = argv[0]
+        if tool == "nxc" and "sAMAccountName servicePrincipalName" in argv:
+            return RunResult(0, stdout="sAMAccountName: victim\nservicePrincipalName: \n")
         if self.gpo_baseline and tool == "bloodyAD" and "get" in argv:
             if "gPCMachineExtensionNames" in argv:
                 return RunResult(0, stdout="gPCMachineExtensionNames: "

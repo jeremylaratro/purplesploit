@@ -11,6 +11,7 @@ from .findings import NormalizedFinding
 
 _RIGHT_CANDIDATES = (
     ({"genericall", "genericwrite"}, "GENERIC-ALL", "target"),
+    ({"genericall", "genericwrite"}, "TARGETED-KERBEROAST", "victim"),
     ({"addkeycredentiallink"}, "SHADOW-CREDS", "account"),
     ({"forcechangepassword"}, "FORCE-CHANGE-PASSWORD", "victim"),
 )
@@ -65,7 +66,8 @@ def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
         if executor is None:
             continue
         entity = {"target": account} if technique == "GENERIC-ALL" else (
-                 {"principal": account} if technique == "FORCE-CHANGE-PASSWORD" else {})
+                 {"principal": account} if technique in {
+                     "FORCE-CHANGE-PASSWORD", "TARGETED-KERBEROAST"} else {})
         bound = {selector: account}
         overrides = {**(params.get(technique) or {}), **bound}
         finding = NormalizedFinding(source={}, finding_id="bloodhound-acl-" + technique,
@@ -139,5 +141,7 @@ def acl_candidate_findings(graph, cfg, hosts, params=None):
             source={}, finding_id=f"bloodhound-acl-{technique}-{index}",
             host=cfg.dc_ip, technique=technique,
             technique_class=executor.technique_class,
-            entity={selector: account}, _overrides={selector: account}))
+            entity={**{selector: account}, **(
+                {"principal": account} if technique == "TARGETED-KERBEROAST" else {})},
+            _overrides={selector: account}))
     return findings
