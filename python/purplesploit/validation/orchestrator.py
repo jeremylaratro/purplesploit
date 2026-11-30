@@ -413,8 +413,11 @@ class ValidationOrchestrator:
             except Exception:
                 graph = None
             if graph is not None:
-                from .bloodhound_candidates import acl_candidate_findings
+                from .bloodhound_candidates import (acl_candidate_findings,
+                                                     gpo_candidate_findings)
                 observed.extend(acl_candidate_findings(
+                    graph, self.config, hosts or (), params))
+                observed.extend(gpo_candidate_findings(
                     graph, self.config, hosts or (), params))
                 if "ADCS-ESC4" not in params:
                     from .adcs_candidates import project_esc4_verdicts

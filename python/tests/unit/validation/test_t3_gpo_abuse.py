@@ -601,6 +601,17 @@ def test_gpoabuse_probe_viable(tmp_path):
     assert result.viable is True and result.unknown is False
 
 
+def test_gpoabuse_probe_uses_public_scan_selector(tmp_path):
+    cfg = _cfg()
+    runner = _FakeRunner()
+    finding = _finding()
+    finding.entity.clear()
+    finding._overrides = {"gpo_guid": _GPO_GUID}
+    result = get_probe("GPO-ABUSE").check(_ctx(cfg, runner, tmp_path), finding)
+    assert result.viable and not result.unknown
+    assert any(_GPO_GUID in arg for arg in runner.calls[0])
+
+
 def test_gpoabuse_probe_insufficient(tmp_path):
     cfg = _cfg()
     runner = _FakeRunner()

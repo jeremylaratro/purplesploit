@@ -1,6 +1,8 @@
 """Turn fresh BloodHound user ACLs into bound, probe-checked autopwn hops."""
 from __future__ import annotations
 
+import re
+
 from purplesploit.core.attack_graph import EdgeType, NodeType
 
 from . import discovery, probes
@@ -21,6 +23,9 @@ _GROUP_CANDIDATES = (
     ({"writedacl"}, "WRITE-DACL", "target"),
     (_GROUP_MEMBERSHIP_RIGHTS, "ADD-MEMBER", "group"),
 )
+_GPO_DN = re.compile(
+    r"^CN=\{([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\},CN=POLICIES,CN=SYSTEM,", re.I)
 
 
 def project_da_verdicts(ctx, graph, cfg, fence, params, admission):
@@ -157,4 +162,62 @@ def acl_candidate_findings(graph, cfg, hosts, params=None):
             entity={**{selector: account}, **(
                 {"principal": account} if technique == "TARGETED-KERBEROAST" else {})},
             _overrides={selector: account}))
+    return findings
+
+
+def gpo_candidate_findings(graph, cfg, hosts, params=None):
+    """Bind a direct policy-write ACE to a GPO, with an in-scope client selector.
+
+    BloodHound's ACL edge identifies the policy, but does not prove which
+    client will execute it.  A reviewed proposal therefore requires the
+    operator to select a scoped linked host; the executor checks it live.
+    """
+    scope = {host.rstrip(".").casefold() for host in hosts if host}
+    if cfg.dc_ip.rstrip(".").casefold() not in scope:
+        return []
+    bound = (params or {}).get("GPO-ABUSE") or {}
+    linked_host = bound.get("linked_host", "")
+    if linked_host and linked_host.rstrip(".").casefold() not in scope:
+        return []
+    ranker = BloodHoundRanker(graph, cfg.domain)
+    actor = ranker.by_account.get(_account(cfg.username))
+    if actor is None:
+        return []
+    executor = get_executor("GPO-ABUSE")
+    if executor is None:
+        return []
+    findings = []
+    seen = set()
+    for edge in graph.edges.values():
+        if edge.edge_type != EdgeType.ACL_RIGHT or edge.source_id != actor:
+            continue
+        target = graph.nodes.get(edge.target_id)
+        if target is None or target.node_type != NodeType.POLICY:
+            continue
+        rights = {str(entry.get("right", "")).casefold()
+                  for entry in edge.properties.get("acl_entries", ())
+                  if isinstance(entry, dict)}
+        if not rights & {"genericall", "genericwrite"}:
+            continue
+        if str(target.properties.get("domain", "")).casefold() != cfg.domain.casefold():
+            continue
+        # BloodHound's ObjectIdentifier is the AD object's own objectGUID,
+        # which differs from the policy GUID in its CN and SYSVOL path.
+        match = _GPO_DN.match(str(target.properties.get("distinguishedname", "")))
+        if match is None:
+            continue
+        guid = match.group(1).lower()
+        if (bound.get("gpo_guid") and
+                bound["gpo_guid"].strip("{}").casefold() != guid):
+            continue
+        if guid in seen:
+            continue
+        seen.add(guid)
+        selectors = {"gpo_guid": guid}
+        if linked_host:
+            selectors["linked_host"] = linked_host
+        findings.append(NormalizedFinding(
+            source={}, finding_id=f"bloodhound-gpo-{guid}", host=cfg.dc_ip,
+            technique="GPO-ABUSE", technique_class=executor.technique_class,
+            entity=dict(selectors), _overrides=selectors))
     return findings

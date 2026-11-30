@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 from purplesploit.core.attack_graph import AttackGraph, EdgeType, NodeType
 from purplesploit.validation.bloodhound_rank import BloodHoundRanker
-from purplesploit.validation.bloodhound_candidates import acl_candidate_findings
+from purplesploit.validation.bloodhound_candidates import (acl_candidate_findings,
+                                                            gpo_candidate_findings)
 
 
 def graph():
@@ -122,3 +123,37 @@ def test_write_dacl_candidates_bind_direct_user_and_group_objects():
         ("WRITE-DACL", "BOB", "BOB"),
         ("WRITE-DACL", "HELPDESK", "HELPDESK"),
     }
+
+
+def test_gpo_candidate_requires_direct_policy_ace_and_scoped_client():
+    g = AttackGraph()
+    actor = g.add_node(NodeType.USER, "ALICE@LAB.EXAMPLE")
+    policy = g.add_node(
+        NodeType.POLICY, "WRITABLE@LAB.EXAMPLE",
+        properties={"domain": "LAB.EXAMPLE", "distinguishedname":
+                    "CN={31B2F340-016D-11D2-945F-00C04FB984F9},"
+                    "CN=POLICIES,CN=SYSTEM,DC=LAB,DC=EXAMPLE"},
+        metadata={"raw_source_id": "D1E4B204-3277-4741-85AA-BDB9B2829728"})
+    other = g.add_node(
+        NodeType.POLICY, "OTHER@LAB.EXAMPLE",
+        properties={"domain": "LAB.EXAMPLE", "distinguishedname":
+                    "CN={31B2F341-016D-11D2-945F-00C04FB984F9},"
+                    "CN=POLICIES,CN=SYSTEM,DC=LAB,DC=EXAMPLE"})
+    g.add_edge(actor.id, policy.id, EdgeType.ACL_RIGHT,
+               properties={"acl_entries": [{"right": "GenericWrite"}]})
+    g.add_edge(actor.id, other.id, EdgeType.ACL_RIGHT,
+               properties={"acl_entries": [{"right": "ReadProperty"}]})
+    cfg = SimpleNamespace(domain="lab.example", dc_ip="dc.lab.example", username="alice")
+    params = {"GPO-ABUSE": {"linked_host": "member.lab.example"}}
+    assert gpo_candidate_findings(g, cfg, ["member.lab.example"], params) == []
+    assert gpo_candidate_findings(g, cfg, [cfg.dc_ip], params) == []
+    found = gpo_candidate_findings(g, cfg, [cfg.dc_ip, "member.lab.example"], params)
+    assert len(found) == 1
+    assert found[0]._overrides == {
+        "gpo_guid": "31b2f340-016d-11d2-945f-00c04fb984f9",
+        "linked_host": "member.lab.example",
+    }
+    assert gpo_candidate_findings(
+        g, cfg, [cfg.dc_ip, "member.lab.example"],
+        {"GPO-ABUSE": {"linked_host": "member.lab.example",
+                       "gpo_guid": "31b2f341-016d-11d2-945f-00c04fb984f9"}}) == []
