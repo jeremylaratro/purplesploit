@@ -1,7 +1,8 @@
 """ADCS-ESC5: prove and restore control of a PKI Configuration object ACL.
 
-This covers the NTAuthCertificates/PKI-object ACL path, not ESC4 template ACLs
-or ESC7 CA service rights. It grants a previously absent GenericAll ACE, reads
+This covers objects in the selected forest's Public Key Services branch,
+including NTAuthCertificates, AIA, and Enrollment Services. It does not cover
+the CA server or RPC/DCOM paths. It grants a previously absent GenericAll ACE, reads
 the PKI object's DACL independently, then removes that exact ACE and confirms
 its absence. A writable PKI object can feed later trust changes; this executor
 proves that control primitive without changing the NTAuth trust certificate set.
@@ -21,10 +22,17 @@ _ACE = re.compile(r"^nTSecurityDescriptor\.ACL\.(\d+)\.(Trustee|Right):\s*(.*)$"
 
 
 def _pki_dn(value: str) -> bool:
-    lower = (value or "").casefold()
-    return (lower.startswith("cn=ntauthcertificates,cn=public key services,")
-            and ",cn=services,cn=configuration," in lower
-            and ",dc=" in lower)
+    if not isinstance(value, str):
+        return False
+    lower = value.strip().casefold()
+    branch = "cn=public key services,cn=services,cn=configuration,"
+    if lower.startswith(branch):
+        root = lower[len(branch):]
+    elif "," + branch in lower and lower.startswith("cn="):
+        root = lower.rsplit("," + branch, 1)[1]
+    else:
+        return False
+    return bool(re.fullmatch(r"dc=[^,=]+(?:,dc=[^,=]+)*", root))
 
 
 def _acl(text: str) -> dict[int, dict[str, str]]:
@@ -54,7 +62,7 @@ class ADCSESC5Executor(ValidationExecutor):
     verified_recipe = True  # an authorized lab NTAuth ACL fixture; stock low-priv has no control
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_ACL_CONTROL})
-    recipe_ref = ("Lab-fixture-verified ESC5 PKI-object ACL control: read NTAuthCertificates DACL; "
+    recipe_ref = ("Lab-fixture-verified ESC5 PKI-object ACL control: read selected PKI object DACL; "
                   "add GenericAll ACE via bloodyAD; read back; remove ACE and verify absence")
 
     def param_specs(self, ctx, finding):
@@ -62,9 +70,10 @@ class ADCSESC5Executor(ValidationExecutor):
         dn = (finding.entity or {}).get("pki_object_dn") or (
             "CN=NTAuthCertificates,CN=Public Key Services,CN=Services,CN=Configuration," + root)
         return [
-            ParamSpec("pki_object_dn", "free", "NTAuthCertificates object DN in the PKI Configuration partition.",
+            ParamSpec("pki_object_dn", "free", "PKI object DN under Public Key Services in the forest Configuration partition.",
                       dn, "ESC5 applies to writable PKI trust objects.",
-                      validator=lambda value: None if _pki_dn(value) else "must name NTAuthCertificates in PKI Configuration"),
+                      validator=lambda value: None if _pki_dn(value)
+                      else "must name a Public Key Services object in a Configuration partition"),
             ParamSpec("trustee", "free", "Principal receiving a temporary GenericAll ACE.",
                       (finding.entity or {}).get("trustee") or ctx.config.username or "",
                       "The new grant must be absent in the baseline DACL."),
@@ -156,7 +165,7 @@ class ADCSESC5Executor(ValidationExecutor):
         terminal = proof.build_terminal_fact(
             self.terminal_kind, ok=True,
             predicate=(f"wrote and independently read back a new GenericAll ACE for "
-                       f"{trustee} on the NTAuthCertificates PKI object"),
+                       f"{trustee} on the selected PKI object"),
             proof_token=proof.proof_token(self.technique, ctx.config.domain,
                                           target, trustee, "pki_acl_confirmed"),
             extra={"target": target, "trustee": trustee, "rights": "GenericAll"})
@@ -167,7 +176,7 @@ class ADCSESC5Executor(ValidationExecutor):
         mutation["rollback"] = self.teardown(ctx, {"target": target, "trustee": trustee}, steps)
         if not mutation["rollback"]["verified"]:
             errors.append("rollback_unverified")
-        return finish(terminal, True)
+        return finish(terminal, bool(mutation["rollback"]["verified"]))
 
     def teardown(self, ctx, obligation, steps=None):
         steps = steps if steps is not None else []

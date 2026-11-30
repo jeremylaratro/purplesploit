@@ -1,20 +1,22 @@
-"""ESC5 NTAuth DACL control requires a new ACE and verified removal."""
+"""ESC5 PKI object DACL control requires a new ACE and verified removal."""
 import json
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.executors import get_executor
+from purplesploit.validation.executors.adcs_esc5 import _pki_dn
 from purplesploit.validation.executors.base import ExecutorContext, RunResult, AuthorizedLabProvider
 from purplesploit.validation.findings import NormalizedFinding
 
 
 DN = ("CN=NTAuthCertificates,CN=Public Key Services,CN=Services,"
-      "CN=Configuration,DC=essos,DC=local")
+      "CN=Configuration,DC=example,DC=test")
 SECRET = "fixture-password-sentinel"
 
 
 class ACLRunner:
-    def __init__(self, *, control=True, apply=True):
-        self.control, self.apply = control, apply
+    def __init__(self, *, dn=DN, control=True, apply=True, restore=True):
+        self.control, self.apply, self.restore = control, apply, restore
+        self.dn = dn
         self.granted = False
         self.calls = []
 
@@ -24,31 +26,32 @@ class ACLRunner:
             entries = ["nTSecurityDescriptor.ACL.0.Trustee: Enterprise Admins",
                        "nTSecurityDescriptor.ACL.0.Right: GENERIC_ALL"]
             if self.control:
-                entries += ["nTSecurityDescriptor.ACL.1.Trustee: khal.drogo",
+                entries += ["nTSecurityDescriptor.ACL.1.Trustee: operator",
                             "nTSecurityDescriptor.ACL.1.Right: GENERIC_ALL"]
             if self.granted:
-                entries += ["nTSecurityDescriptor.ACL.2.Trustee: jorah.mormont",
+                entries += ["nTSecurityDescriptor.ACL.2.Trustee: candidate",
                             "nTSecurityDescriptor.ACL.2.Right: GENERIC_ALL"]
-            return RunResult(0, stdout="distinguishedName: " + DN + "\n" + "\n".join(entries))
+            return RunResult(0, stdout="distinguishedName: " + self.dn + "\n" + "\n".join(entries))
         if "add" in argv:
             if self.apply:
                 self.granted = True
             return RunResult(0, stdout="[+] GenericAll granted")
         if "remove" in argv:
-            self.granted = False
+            if self.restore:
+                self.granted = False
             return RunResult(0, stdout="[+] GenericAll removed")
         raise AssertionError(argv)
 
 
-def _run(tmp_path, runner):
-    cfg = ValidationConfig(domain="essos.local", dc_ip="192.168.56.12",
-                           username="khal.drogo", password=SECRET, output_dir=tmp_path)
+def _run(tmp_path, runner, *, dn=DN):
+    cfg = ValidationConfig(domain="example.test", dc_ip="198.51.100.10",
+                           username="operator", password=SECRET, output_dir=tmp_path)
     ctx = ExecutorContext(cfg, runner=runner, authorizer=AuthorizedLabProvider(True),
                           output_dir=tmp_path)
-    finding = NormalizedFinding(source={}, finding_id="esc5-fixture", host=DN,
+    finding = NormalizedFinding(source={}, finding_id="esc5-fixture", host=dn,
                                 technique="ADCS-ESC5", technique_class="adcs")
     return get_executor("ADCS-ESC5").run(ctx, finding,
-           {"pki_object_dn": DN, "trustee": "jorah.mormont"})
+           {"pki_object_dn": dn, "trustee": "candidate"})
 
 
 def test_esc5_proves_new_grant_then_removes_it(tmp_path):
@@ -72,3 +75,31 @@ def test_esc5_requires_existing_control_and_real_readback(tmp_path):
     receipt = _run(tmp_path, runner)
     assert not receipt["complete"] and not runner.granted
     assert receipt["terminal_fact"] is None
+
+
+def test_esc5_accepts_other_pki_configuration_objects(tmp_path):
+    for name in ("AIA", "Enrollment Services", "Certificate Templates", "CDP"):
+        dn = f"CN={name},CN=Public Key Services,CN=Services,CN=Configuration,DC=example,DC=test"
+        runner = ACLRunner(dn=dn)
+        receipt = _run(tmp_path, runner, dn=dn)
+        assert receipt["complete"] and receipt["mutation"]["rollback"]["verified"]
+        assert not runner.granted
+
+
+def test_esc5_object_selector_requires_pki_branch():
+    assert _pki_dn(DN)
+    assert _pki_dn("CN=Public Key Services,CN=Services,CN=Configuration,DC=example,DC=test")
+    assert _pki_dn("CN=AIA,CN=Public Key Services,CN=Services,CN=Configuration,DC=example,DC=test")
+    assert _pki_dn("CN=AIA,CN=Public Key Services,CN=Services,CN=Configuration,DC=forest,DC=test")
+    assert not _pki_dn("CN=CA,CN=Services,CN=Configuration,DC=example,DC=test")
+    assert not _pki_dn("CN=CA,CN=Users,DC=example,DC=test")
+    assert not _pki_dn("CN=AIA,CN=Public Key Services,CN=Services,CN=Configuration,DC=")
+
+
+def test_esc5_failed_restore_never_reports_complete(tmp_path):
+    runner = ACLRunner(restore=False)
+    receipt = _run(tmp_path, runner)
+    assert not receipt["complete"]
+    assert receipt["mutation"]["dirty"]
+    assert not receipt["mutation"]["rollback"]["verified"]
+    assert runner.granted
