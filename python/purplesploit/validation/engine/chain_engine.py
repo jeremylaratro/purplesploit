@@ -259,7 +259,8 @@ class ChainEngine:
             cap = entry.capability
             if (isinstance(cap, ServiceCapability) or
                     isinstance(cap, Credential) and cap.auth_scope == "service"):
-                if (cap.channel != CAP_CCACHE or not cap.value or not cap.auth_host
+                if (not edge.accepts_service_auth or cap.channel != CAP_CCACHE
+                        or not cap.value or not cap.auth_host
                         or not cap.auth_service or not cap.domain
                         or not edge.accepts_service_credential(ctx, finding, cap)):
                     continue
