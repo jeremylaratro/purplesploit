@@ -50,6 +50,7 @@ class _FakeRunner(CommandRunner):
         self.version_number = 5
         self.version_get_fails = False
         self.version_set_fails = False
+        self.gpt_get_fails_after_write = False
         self.get_errors: set[str] = set()
         self.put_errors: set[str] = set()
         # remote path -> N: the (N+1)-th and later PUTs to that path are
@@ -108,6 +109,8 @@ class _FakeRunner(CommandRunner):
         data = self.store.get(remote)
         if data is not None:
             Path(local).write_bytes(data)
+            if self.gpt_get_fails_after_write and remote.endswith("gpt.ini"):
+                return RunResult(1, stderr="transfer reported failure")
             return RunResult(0, stdout=f"[*] Copying {remote} to {local}")
         return RunResult(0, stdout=f"[-] {remote}: file not found")
 
@@ -407,6 +410,16 @@ def test_gpoabuse_version_mismatch_or_malformed_gpt_stops_before_write(tmp_path,
     assert receipt["complete"] is False
     assert "gpo_version_baseline_invalid" in receipt["errors"]
     assert receipt["mutation"]["applied"] is False
+    assert not any("--put-file" in call for call in runner.calls)
+
+
+def test_gpoabuse_rejects_failed_gpt_fetch_even_with_local_bytes(tmp_path):
+    cfg = _cfg(allow_destructive=True)
+    runner = _FakeRunner()
+    runner.gpt_get_fails_after_write = True
+    receipt = get_executor("GPO-ABUSE").run(
+        _ctx(cfg, runner, tmp_path, destructive_confirmer=_approved_confirmer()), _finding())
+    assert "gpo_version_baseline_invalid" in receipt["errors"]
     assert not any("--put-file" in call for call in runner.calls)
 
 

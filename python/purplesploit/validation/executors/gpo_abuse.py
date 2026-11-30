@@ -321,7 +321,8 @@ class GpoAbuseExecutor(ValidationExecutor):
                     _sysvol_gpt_unc(cfg.domain, gpo_guid), str(gpt_path)]
         res = ctx.runner.run(gpt_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
         try:
-            gpt_version = parse_gpt_version(gpt_path.read_bytes())
+            gpt_version = (parse_gpt_version(gpt_path.read_bytes())
+                           if res.returncode == 0 and not _tool_errored(res) else None)
         except (OSError, GpoProtocolError):
             gpt_version = None
         record("baseline_gpt_version", gpt_argv, res, gpt_version is not None)
