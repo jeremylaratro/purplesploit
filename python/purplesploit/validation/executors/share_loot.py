@@ -241,6 +241,11 @@ class ShareLootExecutor(ValidationExecutor):
         host = finding.host or ""
         return dict(ctx.config.resolve_target_identity(host)) if host else dict(finding.entity)
 
+    def chain_pre(self, ctx, finding) -> frozenset:
+        """Allow a same-host service-ticket front to feed SMB search."""
+        host = (finding.host or "").strip()
+        return self.pre | (frozenset({states.local_admin_for(host)}) if host else frozenset())
+
     def steps_preview(self, ctx, finding, params) -> list[str]:
         if getattr(ctx.config, "share_protocol", "smb") == "nfs":
             return ["multi-method NFS export discovery (Mount.export + showmount + nmap + rpcinfo)",
@@ -260,6 +265,16 @@ class ShareLootExecutor(ValidationExecutor):
             if t and t not in hosts:
                 hosts.append(t)
         return hosts
+
+    def accepts_service_credential(self, ctx, finding, credential) -> bool:
+        if (getattr(credential, "auth_scope", "service") != "service" or
+                credential.auth_service.casefold() != "cifs" or
+                getattr(ctx.config, "share_protocol", "smb") != "smb"):
+            return False
+        hosts = self._hosts(ctx, finding, self._params(ctx, finding))
+        return bool(hosts) and all(
+            host.casefold().rstrip(".") == credential.auth_host.casefold().rstrip(".")
+            for host in hosts)
 
     # --------------------------------------------------------------- execute
     def revealed_secrets(self, artifact: dict) -> list[SecretReveal]:

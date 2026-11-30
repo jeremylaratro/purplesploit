@@ -35,7 +35,7 @@ from .. import netresolve, proof, states
 from ..recommend import ParamSpec, ParamValue, values, recommended_spn
 from ._reveal_common import service_ticket_material
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, redact_argv,
-                   Capability, CAP_CCACHE)
+                   Capability, ServiceCapability, CAP_CCACHE)
 from . import _s4u_common as s4u
 
 
@@ -202,8 +202,15 @@ class BronzeBitExecutor(ValidationExecutor):
         ccache = prod.get("ccache")
         if not artifact.get("complete") or not ccache:
             return credentials
-        return [Capability(state=states.S_IMPERSONATION_TGT, channel=CAP_CCACHE,
-                           value=ccache, principal=prod.get("principal"))] + credentials
+        service = next((c for c in credentials if c.channel == CAP_CCACHE
+                        and c.auth_scope == "service"), None)
+        if service is None:
+            return credentials
+        return [ServiceCapability(state=states.S_IMPERSONATION_TGT,
+                                  channel=service.channel, value=service.value,
+                                  principal=service.principal, domain=service.domain,
+                                  auth_host=service.auth_host,
+                                  auth_service=service.auth_service)] + credentials
 
     def _result(self, steps, errors, ticket, ok, svc, impersonate, spn, target_host,
                 classification, cfg) -> dict:
