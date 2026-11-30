@@ -1005,17 +1005,23 @@ class DCSyncProbe(PreconditionProbe):
     technique = "DCSYNC"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
-        user = ctx.config.username or ""
+        user = (ctx.config.username or "").rsplit("\\", 1)[-1].split("@", 1)[0]
         if user:
             safe_user = re.sub(r"([\\()*\x00])", lambda m: f"\\{ord(m[1]):02x}", user)
             res = _ldap_query(ctx, f"(sAMAccountName={safe_user})",
                               ["sAMAccountName", "memberOf", "primaryGroupID"])
             output = _text(res)
             if _account_read_ok(res, output) and res.returncode == 0:
-                groups = re.findall(r"(?im)^.*\bmemberOf\s*[:=]?\s*(CN=[^\r\n]+)", output)
+                observed_user = _extract_attr(output, "sAMAccountName")
                 primary_group = _parse_int(_extract_attr(output, "primaryGroupID"))
-                if primary_group == 512 or any(
-                        re.match(r"CN=Domain Admins,", group, re.I) for group in groups):
+                # NetExec prints multi-valued memberOf on unlabeled
+                # continuation lines. Restrict the DN search to clean result
+                # lines after confirming this is the requested account; a
+                # status/auth banner alone can never establish membership.
+                da_member = bool(re.search(
+                    r"(?mi)^(?!.*\[[-+*]\]).*\bCN=Domain Admins,", output))
+                if (observed_user and observed_user.casefold() == user.casefold()
+                        and (primary_group == 512 or da_member)):
                     return ProbeResult(
                         viable=True, unknown=False,
                         reason="operator identity has Domain Admins group membership",

@@ -447,6 +447,31 @@ def test_dcsync_probe_confirms_direct_domain_admin_member(tmp_path):
     assert result.evidence == {"domain_admins_membership": True}
 
 
+def test_replication_probes_read_netexec_memberof_continuation(tmp_path):
+    output = ("LDAP dc 389 [+] Response for object: CN=da\n"
+              "LDAP dc 389 sAMAccountName da\n"
+              "LDAP dc 389 memberOf CN=Group Policy Creator Owners,CN=Users,DC=lab,DC=example\n"
+              "LDAP dc 389          CN=Domain Admins,CN=Users,DC=lab,DC=example\n"
+              "LDAP dc 389 primaryGroupID 513\n")
+    for technique in ("DCSYNC", "NTDS-DUMP"):
+        runner = _Runner(RunResult(0, stdout=output))
+        result = get_probe(technique).check(
+            _ctx(_cfg(username="LAB\\da"), runner, tmp_path), _kerb_finding())
+        assert result.viable and not result.unknown
+        assert "(sAMAccountName=da)" in runner.calls[0]
+
+
+def test_replication_probe_ignores_status_banner_group_name(tmp_path):
+    output = ("LDAP dc 389 [+] Response for object: CN=user\n"
+              "LDAP dc 389 sAMAccountName user\n"
+              "LDAP dc 389 memberOf CN=Domain Users,CN=Users,DC=lab,DC=example\n"
+              "LDAP dc 389 [+] auth:CN=Domain Admins,CN=Users,DC=lab,DC=example\n")
+    result = get_probe("DCSYNC").check(
+        _ctx(_cfg(username="user"), _Runner(RunResult(0, stdout=output)), tmp_path),
+        _kerb_finding())
+    assert result.viable and result.unknown
+
+
 def test_dcsync_probe_keeps_unconfirmed_rights_unknown(tmp_path):
     output = ("LDAP dc 389 [+] Response for object: CN=user\n"
               "LDAP dc 389 sAMAccountName user\n"
