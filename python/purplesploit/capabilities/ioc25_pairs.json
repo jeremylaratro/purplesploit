@@ -22,6 +22,11 @@
       "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"
     },
     {
+      "source": "ADCS-ESC1",
+      "successor": "PASS-THE-HASH",
+      "evidence": "docs/reviews/IOC25-ESC1-PTH-MANUAL-HANDOFF-LIVE-30NOV2026.md"
+    },
+    {
       "source": "SHARE-LOOT",
       "successor": "ADCS-ESC1",
       "evidence": "docs/reviews/PLAN004-AUTOPWN-FOUR-HOP-LIVE-29NOV2026.md"

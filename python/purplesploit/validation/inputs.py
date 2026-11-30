@@ -62,7 +62,8 @@ TARGET_PARAM = {
 }
 
 # Param -> finding entity aliases used by existing executors' defaults/identity.
-ENTITY_ALIAS = {"account": "victim", "delegate_to": "host", "dc_host": "host"}
+ENTITY_ALIAS = {"account": "victim", "delegate_to": "host", "dc_host": "host",
+                "victim": "principal"}
 PUBLIC_ENTITY = frozenset({
     "target", "trustee", "rights", "group", "member", "victim", "principal",
     "spn", "pivot", "host", "ca_host", "ca", "template", "pki_object_dn", "gpo_guid", "linked_host",
@@ -70,6 +71,7 @@ PUBLIC_ENTITY = frozenset({
     # T4 ticket-forging public params (never the signing key).
     "reauth_target", "service_host", "forged_user", "groups", "user_id", "ca_config",
     "domain_sid", "user_sid", "impersonate", "target_account",
+    "computer_name", "new_computer", "unconstrained_host",
 })
 
 

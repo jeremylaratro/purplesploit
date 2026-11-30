@@ -275,6 +275,8 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--proposals", action="store_true",
                           help="save reviewable, copyable run commands for viable verified candidates; "
                                "requires --as-cred and a private output directory")
+    discover.add_argument("--param", action="append", default=[], metavar="TECHNIQUE.KEY=VALUE",
+                          help="bind a public technique selector for this scan (repeatable)")
     inventory = commands.add_parser(
         "adcs-inventory",
         help="read-only Certipy CA/template inventory; save normalized JSON")
@@ -491,6 +493,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             parser.error("--proposals is read-only and conflicts with --exploit")
         if not args.as_cred:
             parser.error("--proposals requires --as-cred")
+    if args.command == "discover" and args.param:
+        from .inputs import PUBLIC_ENTITY
+        try:
+            scoped = _pairs(args.param)
+            for key in scoped:
+                tech, sep, param = key.partition(".")
+                if not sep or tech.upper() not in IMPLEMENTED or param not in PUBLIC_ENTITY:
+                    raise InputError("discover_parameter_must_be_public_technique_selector")
+        except InputError as exc:
+            parser.error(str(exc))
     if args.command == "run" and args.proposal:
         if args.target or args.param:
             parser.error("--proposal binds the target and parameters; omit --target/--param")
@@ -666,9 +678,14 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
             report = orch.run()
             status = _score_exit(report.get("score", {}))
         elif args.command == "discover":
+            scoped = {}
+            for key, value in _pairs(args.param).items():
+                tech, _, param = key.partition(".")
+                scoped.setdefault(tech.upper(), {})[param] = value
             report = orch.discover(list(args.target or []), exploit=args.exploit,
                                    allow_destructive=args.allow_destructive,
-                                   proposal_selector=args.as_cred if args.proposals else None)
+                                   proposal_selector=args.as_cred if args.proposals else None,
+                                   **({"params": scoped} if scoped else {}))
             status = (_score_exit(report.get("score", {})) if report.get("exploited")
                       else 0)   # read-only discovery always exits 0; exploit exits on the score
 

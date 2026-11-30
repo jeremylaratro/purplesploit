@@ -1935,6 +1935,19 @@ def probe_finding(ctx: ExecutorContext, finding) -> Optional[ProbeResult]:
     if probe is None:
         return None
     try:
+        # Synthetic discovery keeps its public entity empty. Give the probe a
+        # temporary view of public selectors so it checks the actual bound
+        # target; do not copy private parameter values into that view.
+        bound = getattr(finding, "_overrides", {}) or {}
+        if bound:
+            from dataclasses import replace
+            from .inputs import PUBLIC_ENTITY, ENTITY_ALIAS
+            entity = dict(finding.entity or {})
+            for key, value in bound.items():
+                if key in PUBLIC_ENTITY:
+                    entity[key] = value
+                    entity[ENTITY_ALIAS.get(key, key)] = value
+            finding = replace(finding, entity=entity)
         return probe.check(ctx, finding)
     except Exception as exc:  # fail safe -> unknown, never a false viable=False
         # Only the exception TYPE enters the public reason -- the message could carry

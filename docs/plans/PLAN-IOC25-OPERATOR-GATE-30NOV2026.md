@@ -48,7 +48,13 @@ each determined viable, complete, verified candidate and prints a stable ID plus
 an exact `run TECHNIQUE --proposal ID` command. The run reconstructs the bound
 host under the same stored identity, rechecks recipe/parameters, and repeats the
 read-only probe; changed evidence or context stops execution. The proposal
-contains only public binding fields and an evidence digest. Unverified and
+contains only public binding fields and an evidence digest. An operator can add
+public selectors to the read-only scan, for example
+`--param ASREP.principal=svc_example` or
+`--param ADCS-ESC1.template=UserTemplate`. The probe checks that selected
+object, and the proposal binds it across separate commands. The copyable command
+also carries the scan's SMB/NFS transport; changing it invalidates the proposal.
+Unverified and
 unknown candidates remain in discovery but receive no executable proposal.
 The per-edge approval behavior has a reviewed four-hop live proof, and the
 separate-invocation proposal flow has a live scan-and-run proof. Their evidence
