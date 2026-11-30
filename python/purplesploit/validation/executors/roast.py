@@ -27,6 +27,7 @@ from __future__ import annotations
 from .. import netresolve
 
 import re
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -208,7 +209,10 @@ class _RoastExecutor(ValidationExecutor):
             errors.append("roast_no_hash")
             return finish(steps, gate, mutation, None, False, errors)
         hashfile = out_dir / f"{self.technique_class}_{principal}.hash"
-        hashfile.write_text("\n".join(hashes) + "\n", encoding="utf-8")
+        fd = os.open(hashfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write("\n".join(hashes) + "\n")
 
         # 2) offline crack (gated, opt-in #66120) --------------------------
         verdict = ctx.authorizer.authorize("offline_crack",
@@ -231,12 +235,29 @@ class _RoastExecutor(ValidationExecutor):
                      "--potfile-path", str(potfile), "--outfile-format", "2", "--quiet"]
         res_show = ctx.runner.run(show_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
         plaintext = self._first_plaintext(res_show.stdout or "")
+        selected_argv, selected_res = crack_argv, res
+        if not plaintext and len(hashes) == 1:
+            # CPU-only lab images may lack a working OpenCL backend. John
+            # supports these Kerberos formats without one; keep its pot private
+            # and accept only a single-hash result to preserve account binding.
+            john_format = "krb5asrep" if self.technique == "ASREP" else "krb5tgs"
+            john_pot = out_dir / f"{self.technique_class}_{principal}.john.pot"
+            john_argv = ["john", f"--format={john_format}",
+                         f"--wordlist={wordlist}", f"--pot={john_pot}", str(hashfile)]
+            john_res = ctx.runner.run(john_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
+            john_show_argv = ["john", "--show", f"--format={john_format}",
+                              f"--pot={john_pot}", str(hashfile)]
+            john_show = ctx.runner.run(john_show_argv, timeout=cfg.tool_timeout_s,
+                                       cwd=str(out_dir))
+            plaintext = self._john_plaintext(john_show.stdout or "")
+            selected_argv, selected_res = john_argv, john_res
         if plaintext:
             artifact["_reveal"].append(SecretReveal(
                 self.technique, "password", principal, plaintext))
         crack_ok = bool(plaintext)
-        record("crack", crack_argv, res, crack_ok,
-               note="cracked" if crack_ok else "not cracked")
+        record("crack", selected_argv, selected_res, crack_ok,
+               note=("cracked via john" if selected_argv is not crack_argv else "cracked")
+               if crack_ok else "not cracked")
         if not crack_ok:
             errors.append("crack_failed")
             return finish(steps, gate, mutation, None, False, errors)
@@ -271,6 +292,15 @@ class _RoastExecutor(ValidationExecutor):
             if line.strip():
                 return line.rstrip("\n")
         return None
+
+    @staticmethod
+    def _john_plaintext(show_stdout: str) -> Optional[str]:
+        lines = [line for line in show_stdout.splitlines() if line.strip()]
+        if (len(lines) != 2 or not re.fullmatch(
+                r"1 password hash cracked, 0 left", lines[1].strip())
+                or ":" not in lines[0]):
+            return None
+        return lines[0].split(":", 1)[1] or None
 
     @staticmethod
     def _artifact(steps, gate, mutation, terminal_fact, complete, errors) -> dict:

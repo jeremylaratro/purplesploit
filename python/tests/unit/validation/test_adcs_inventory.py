@@ -46,6 +46,11 @@ def test_single_observed_esc1_binding_requires_unique_in_scope_issuer():
     report["certificate_templates"].append({"name": "OtherTemplate",
                                             "certificate_authorities": ["LAB-CA"],
                                             "esc": ["ESC1"]})
+    matches = adcs_inventory.esc1_candidates(report, ["192.0.2.20"],
+                                             resolve=resolve)
+    assert {item["params"]["template"] for item in matches} == {
+        "UserTemplate", "OtherTemplate"}
+    assert all(item["host"] == "192.0.2.20" for item in matches)
     assert adcs_inventory.single_esc1_binding(report, ["192.0.2.20"],
                                               resolve=resolve) is None
 

@@ -43,6 +43,8 @@ class _FakeRunner(CommandRunner):
         tool = Path(argv[0]).name
         if tool == "hashcat":
             return "hashcat:show" if "--show" in argv else "hashcat:crack"
+        if tool == "john":
+            return "john:show" if "--show" in argv else "john:crack"
         if tool == "nxc":
             if "--local-auth" in argv:
                 return "nxc:local"
@@ -137,6 +139,25 @@ def test_kerberoast_crack_fails_is_not_proved(tmp_path):
     assert "crack_failed" in receipt["errors"]
     # a failed step is present -> the scorer reads prereq_unmet (inconclusive), not proved
     assert any(s["name"] == "crack" and s["ok"] is False for s in receipt["steps"])
+
+
+def test_kerberoast_john_fallback_recovers_when_hashcat_backend_fails(tmp_path):
+    script = _kerb_proved_script()
+    script["hashcat:crack"] = RunResult(-11, stderr="backend failed")
+    script["hashcat:show"] = RunResult(-11, stdout="")
+    script["john:crack"] = RunResult(0, stdout="")
+    script["john:show"] = RunResult(0, stdout=(
+        "$krb5tgs$23$*jon.snow$NORTH$MSSQLSvc*:Winter2022!\n\n"
+        "1 password hash cracked, 0 left\n"))
+    runner = _FakeRunner(script)
+    receipt = get_executor("KERBEROAST").run(
+        _ctx(_config(), runner, tmp_path), _kerb_finding())
+    assert receipt["complete"] is True
+    assert [step["name"] for step in receipt["steps"]] == ["roast", "crack", "reauth"]
+    assert all(step["ok"] for step in receipt["steps"])
+    assert any(Path(call[0]).name == "john" for call in runner.calls)
+    assert "Winter2022!" not in json.dumps(receipt)
+    assert (tmp_path / "kerberoast_jon.snow.hash").stat().st_mode & 0o777 == 0o600
 
 
 def test_kerberoast_crack_gate_denied_inconclusive(tmp_path):

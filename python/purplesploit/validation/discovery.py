@@ -295,7 +295,8 @@ def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow,
 def build_verdicts(ctx, hosts, allow_destructive: bool = False,
                    probe_timeout: int = _PROBE_TIMEOUT_CAP,
                    params: Optional[dict[str, dict[str, Any]]] = None,
-                   route_by_params: bool = False) -> list[TechniqueVerdict]:
+                   route_by_params: bool = False,
+                   candidates: Optional[list[NormalizedFinding]] = None) -> list[TechniqueVerdict]:
     """SMART discovery: read the shared prerequisites ONCE, then for each technique either
     SKIP it (its prerequisite is definitively absent -> a fast, explained not-viable) or run
     its per-technique probe. In ordinary discovery every technique still appears
@@ -305,7 +306,9 @@ def build_verdicts(ctx, hosts, allow_destructive: bool = False,
     probe -- an unreadable prerequisite falls through (fail-safe)."""
     allow = bool(getattr(ctx.config, "allow_destructive", False) or allow_destructive)
     pctx = _probe_ctx(ctx, probe_timeout)
-    if route_by_params:
+    if candidates is not None:
+        cands = candidates
+    elif route_by_params:
         cands = candidate_findings(ctx.config, hosts, params=params, route_by_params=True)
     elif params:
         cands = candidate_findings(ctx.config, hosts, params=params)

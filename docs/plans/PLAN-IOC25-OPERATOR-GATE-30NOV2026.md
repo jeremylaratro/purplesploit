@@ -59,9 +59,15 @@ object, and the proposal binds it across separate commands. The copyable command
 also carries the scan's SMB/NFS transport; changing it invalidates the proposal.
 Unverified and
 unknown candidates remain in discovery but receive no executable proposal.
-When one in-scope ESC1 template and issuing CA are observed by a fresh ADCS
-inventory, the scan fills those public selectors itself. Ambiguous or
-out-of-scope inventories remain unresolved for operator review.
+When in-scope ESC1 templates and issuing CAs are observed by a fresh ADCS
+inventory, the scan offers a separate bound proposal for each pair. An
+out-of-scope or incomplete inventory remains unresolved for operator review.
+On a scoped DC, LDAP object rows also bind ASREP users and SPN service users
+as separate proposals; a failed read leaves the ordinary unknown verdict.
+The ASREP proposal has a separate-command live proof, private password
+ingestion, manual rescan, and independent harness score. The observed
+Kerberoast candidate yielded a roast hash but did not crack with the stock
+wordlist, so it remains unproved by that run.
 The per-edge approval behavior has a reviewed four-hop live proof, and the
 separate-invocation proposal flow has a live scan-and-run proof. Their evidence
 covers those routes; the complete IOC pair and per-technique matrix is still open.

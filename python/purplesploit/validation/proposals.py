@@ -67,7 +67,8 @@ def _path(output_dir: Path, proposal_id: str) -> Path:
 
 
 def offer(ctx, verdicts, *, selector: str, hosts: list[str],
-          params: dict[str, dict[str, str]] | None = None) -> list[dict]:
+          params: dict[str, dict[str, str]] | None = None,
+          findings=None) -> list[dict]:
     """Offer only determined, complete, verified candidates from the scan."""
     if not selector:
         raise ProposalError("proposal_requires_stored_identity")
@@ -75,11 +76,16 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
     if any(key not in PUBLIC_ENTITY or not isinstance(value, str)
            for bound in params.values() for key, value in bound.items()):
         raise ProposalError("proposal_requires_public_selectors")
-    findings = discovery.candidate_findings(ctx.config, hosts, params=params)
+    findings = (findings if findings is not None else
+                discovery.candidate_findings(ctx.config, hosts, params=params))
     if len(findings) != len(verdicts):
         raise ProposalError("proposal_scan_mismatch")
     out = []
     for finding, verdict in zip(findings, verdicts):
+        bound = dict(getattr(finding, "_overrides", {}) or {})
+        if any(key not in PUBLIC_ENTITY or not isinstance(value, str)
+               for key, value in bound.items()):
+            raise ProposalError("proposal_requires_public_selectors")
         if not (
             verdict.viable
             and not verdict.unknown
@@ -102,7 +108,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             "selector": selector,
             "technique": finding.technique,
             "host": finding.host,
-            "params": params.get(finding.technique, {}),
+            "params": bound,
             "share_protocol": ctx.config.share_protocol,
             "retain_access": ctx.config.retain_access,
             "public_context": _public_context(ctx.config),
@@ -162,7 +168,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
                 "id": proposal_id,
                 "technique": finding.technique,
                 "host": finding.host,
-                "selectors": params.get(finding.technique, {}),
+                "selectors": bound,
                 "command": command,
             }
         )
@@ -219,6 +225,8 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
     matching = next((item for item in finding if item.technique == technique), None)
     if matching is None or matching.host != body["host"]:
         raise ProposalError("proposal_binding_changed")
+    matching.entity.update({key: value for key, value in body["params"].items()
+                            if key in PUBLIC_ENTITY})
     edge = get_executor(technique)
     if (not edge.verified_recipe_for(edge._params(ctx, matching))
             or discovery._missing_required(ctx, edge, matching)):
