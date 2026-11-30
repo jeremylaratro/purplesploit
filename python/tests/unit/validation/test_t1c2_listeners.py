@@ -539,6 +539,46 @@ def _relay_runner(trigger=None):
     })
 
 
+@pytest.mark.parametrize("technique,finding", [
+    ("COERCION", _coerce_finding),
+    ("NTLM-RELAY", _relay_finding),
+    ("UNCONSTRAINED-DELEG", _unconstrained_finding),
+])
+def test_framework_listener_uses_routed_local_address(
+    tmp_path, monkeypatch, technique, finding
+):
+    from purplesploit.validation import netresolve
+
+    monkeypatch.setattr(netresolve, "routed_listener_ip", lambda _dc: "10.0.0.250")
+    runner = _relay_runner()
+    get_executor(technique).run(
+        _ctx(_cfg(tool_timeout_s=0), runner, tmp_path, _FakePM(poll_codes=[1])),
+        finding(),
+    )
+    trigger = next(call for call in runner.calls if Path(call[0]).name == "coercer")
+    assert trigger[trigger.index("-l") + 1] == "10.0.0.250"
+
+
+@pytest.mark.parametrize("technique,finding", [
+    ("COERCION", _coerce_finding),
+    ("NTLM-RELAY", _relay_finding),
+    ("UNCONSTRAINED-DELEG", _unconstrained_finding),
+])
+def test_framework_listener_without_local_route_stops_before_tools(
+    tmp_path, monkeypatch, technique, finding
+):
+    from purplesploit.validation import netresolve
+
+    monkeypatch.setattr(netresolve, "routed_listener_ip", lambda _dc: "")
+    runner, pm = _relay_runner(), _FakePM()
+    receipt = get_executor(technique).run(
+        _ctx(_cfg(), runner, tmp_path, pm), finding()
+    )
+    assert receipt["complete"] is False
+    assert "listener_address_unavailable" in receipt["errors"]
+    assert not runner.calls and not pm.started
+
+
 def _assert_relay_outcome(receipt, classification):
     succeeded = classification == "action_succeeded"
     assert receipt["terminal_fact"]["classification"] == classification

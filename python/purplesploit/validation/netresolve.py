@@ -21,10 +21,22 @@ from __future__ import annotations
 
 import re
 import ipaddress
+import socket
 from typing import Optional
 
 
 _DC_BANNER = re.compile(r"\(name:([A-Za-z0-9-]{1,63})\).*?\(domain:([A-Za-z0-9.-]+)\)", re.I)
+
+
+def routed_listener_ip(target: str) -> str:
+    """Local source address selected by the route to a target; sends no packet."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((target, 445))
+            address = sock.getsockname()[0]
+    except OSError:
+        return ""
+    return address if address not in {"0.0.0.0", "127.0.0.1"} else ""
 
 
 def dc_fqdn(cfg, runner, timeout: int) -> Optional[str]:

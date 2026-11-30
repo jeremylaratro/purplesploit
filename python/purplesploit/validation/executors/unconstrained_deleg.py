@@ -45,6 +45,7 @@ from typing import Any, Optional
 from ..recommend import ParamSpec, ParamValue, values
 from ..predicates import file_present_nonempty
 from .. import proof
+from .. import netresolve
 from ._reveal_common import key_material, dump_hashes
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv)
@@ -183,6 +184,11 @@ class UnconstrainedDelegExecutor(ValidationExecutor):
             steps.append(StepRecord(name=name, ok=ok, argv_display=redact_argv(argv),
                                     returncode=res.returncode if res else None, note=note))
 
+        callback_host = listener_host or unconstrained_host or netresolve.routed_listener_ip(cfg.dc_ip)
+        if not callback_host:
+            errors.append("listener_address_unavailable")
+            return finish_artifact(steps, gate, mutation, None, False, errors)
+
         # Gate the active coercion op (non-mutating, but it drives traffic).
         verdict = ctx.authorizer.authorize(
             "coerce", {"victim_dc": victim_dc, "unconstrained_host": where})
@@ -215,8 +221,7 @@ class UnconstrainedDelegExecutor(ValidationExecutor):
 
         # 2) fire the coercion trigger (synchronous) to make the DC authenticate.
         try:
-            trig_argv = coercion_trigger_argv(method, victim_dc,
-                                              listener_host or unconstrained_host or ctx.config.dc_ip, cfg)
+            trig_argv = coercion_trigger_argv(method, victim_dc, callback_host, cfg)
             res = ctx.runner.run(trig_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
             fired = not (res.timed_out or res.error)
             record("coerce_trigger", trig_argv, res, fired,
