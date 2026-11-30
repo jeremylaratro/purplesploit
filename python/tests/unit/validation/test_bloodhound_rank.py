@@ -71,18 +71,21 @@ def test_manual_acl_candidates_bind_each_direct_user_target_inside_dc_scope():
     cfg = SimpleNamespace(domain="lab.example", dc_ip="192.0.2.10", username="alice")
     assert acl_candidate_findings(g, cfg, ["192.0.2.11"]) == []
     found = acl_candidate_findings(g, cfg, ["192.0.2.10"])
-    assert len(found) == 4
+    assert len(found) == 5
     assert {item._overrides["target"] for item in found
             if item.technique == "GENERIC-ALL"} == {"BOB", "CAROL"}
     assert {item._overrides["victim"] for item in found
             if item.technique == "TARGETED-KERBEROAST"} == {"BOB", "CAROL"}
     assert {item.entity["principal"] for item in found
             if item.technique == "TARGETED-KERBEROAST"} == {"BOB", "CAROL"}
+    assert {item._overrides["account"] for item in found
+            if item.technique == "SHADOW-CREDS"} == {"BOB"}
     assert all(item.host == cfg.dc_ip for item in found)
     selected = acl_candidate_findings(
         g, cfg, ["192.0.2.10"], {"GENERIC-ALL": {"target": "chosen"}})
-    assert len(selected) == 2
-    assert all(item.technique == "TARGETED-KERBEROAST" for item in selected)
+    assert len(selected) == 3
+    assert {item.technique for item in selected} == {
+        "TARGETED-KERBEROAST", "SHADOW-CREDS"}
 
 
 def test_manual_group_acl_candidate_binds_self_membership_target():

@@ -320,6 +320,28 @@ def test_shadow_viable_pkinit_available_write_acl_unknown(tmp_path):
     assert pr.evidence["pkinit_available"] is True
 
 
+def test_shadow_bound_account_requires_direct_acl_confirmation(tmp_path):
+    ca = ("Certipy v5.0.0\n[*] Finding certificate templates\n"
+          "Certificate Authorities\n  0\n    CA Name  : LAB-CA\n")
+    finding = _shadow_finding()
+    finding.entity["account"] = "target.user"
+    ace = "ACCESS ALLOWED ACE\n  Trustee: jon.snow Rights: GenericAll\n"
+    runner = _Runner(by_tool={
+        "certipy-ad": RunResult(0, stdout=ca),
+        "impacket-dacledit": RunResult(0, stdout=ace),
+    })
+    pr = get_probe("SHADOW-CREDS").check(_ctx(_cfg(), runner, tmp_path), finding)
+    assert pr.viable is True and pr.unknown is False
+    assert pr.evidence == {"pkinit_available": True, "ace_confirmed": True}
+    assert any(Path(call[0]).name == "impacket-dacledit" for call in runner.calls)
+
+    runner.by_tool["impacket-dacledit"] = RunResult(
+        0, stdout="ACCESS ALLOWED ACE\n  Trustee: jon.snow Rights: ReadProperty\n")
+    pr = get_probe("SHADOW-CREDS").check(_ctx(_cfg(), runner, tmp_path), finding)
+    assert pr.viable is False and pr.unknown is False
+    assert pr.evidence["ace_confirmed"] is False
+
+
 def test_shadow_not_viable_no_ca(tmp_path):
     out = "Certipy v5.0.0\n[-] Could not find any certificate authorities\n"
     pr = get_probe("SHADOW-CREDS").check(

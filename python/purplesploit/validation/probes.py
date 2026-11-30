@@ -543,9 +543,10 @@ class OpenSharesProbe(PreconditionProbe):
 
 class ShadowCredsProbe(PreconditionProbe):
     """SHADOW-CREDS: PKINIT must be available (an ADCS CA / KDC key-trust surface)
-    -- certipy find reporting no CA is a positive ``viable=False``. The required
-    write-ACL over the target's ``msDS-KeyCredentialLink`` is NOT readable without
-    BloodHound, so the viable path is flagged ``unknown`` rather than skipped."""
+    -- certipy find reporting no CA is a positive ``viable=False``. For a bound
+    account, independently confirm GenericAll/GenericWrite in a DACL read;
+    otherwise preserve the ACL uncertainty rather than promoting a graph edge
+    alone into an executable proposal."""
     technique = "SHADOW-CREDS"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
@@ -565,12 +566,33 @@ class ShadowCredsProbe(PreconditionProbe):
                         "shadow credentials -> PKINIT cannot authenticate -> skip"),
                 evidence={"pkinit_available": False})
         if _RE_CA_PRESENT.search(text):
+            entity = finding.entity or {}
+            account = entity.get("account") or (
+                getattr(finding, "_overrides", {}) or {}).get("account")
+            if account:
+                ace_res = ctx.runner.run(
+                    dacledit_read_argv(ctx.config, account, ctx.config.dc_ip),
+                    timeout=ctx.config.tool_timeout_s)
+                confirmed = confirm_ace(
+                    ace_res, _text(ace_res), trustee=ctx.config.username or "",
+                    right_res=(_RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE))
+                if confirmed is True:
+                    return ProbeResult(
+                        viable=True,
+                        reason=(f"ADCS CA present and {ctx.config.username} confirmed holding "
+                                f"GenericAll/GenericWrite over {account}"),
+                        evidence={"pkinit_available": True, "ace_confirmed": True})
+                if confirmed is False:
+                    return ProbeResult(
+                        viable=False,
+                        reason=(f"{ctx.config.username or '(operator)'} does not hold "
+                                f"GenericAll/GenericWrite over {account}"),
+                        evidence={"pkinit_available": True, "ace_confirmed": False})
             return ProbeResult(
                 viable=True, unknown=True,
-                reason=("ADCS CA present -> PKINIT (key-trust) available, BUT the write-ACL "
-                        "over the target's msDS-KeyCredentialLink is NOT readable without "
-                        "BloodHound -> ASSUMED; attempting with that flagged"),
-                evidence={"pkinit_available": True})
+                reason=("ADCS CA present; target write-ACL was not independently "
+                        "confirmed by a DACL read"),
+                evidence={"pkinit_available": True, "ace_confirmed": None})
         return ProbeResult(
             viable=True, unknown=True,
             reason=("ADCS/PKINIT state inconclusive from certipy find; attempting with the "

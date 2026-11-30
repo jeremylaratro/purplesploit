@@ -12,7 +12,7 @@ from .findings import NormalizedFinding
 _RIGHT_CANDIDATES = (
     ({"genericall", "genericwrite"}, "GENERIC-ALL", "target"),
     ({"genericall", "genericwrite"}, "TARGETED-KERBEROAST", "victim"),
-    ({"addkeycredentiallink"}, "SHADOW-CREDS", "account"),
+    ({"addkeycredentiallink", "genericall"}, "SHADOW-CREDS", "account"),
     ({"forcechangepassword"}, "FORCE-CHANGE-PASSWORD", "victim"),
 )
 _GROUP_MEMBERSHIP_RIGHTS = frozenset({"genericall", "genericwrite"})
@@ -72,6 +72,8 @@ def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
             entity = {"principal": account}
         elif technique == "ADD-MEMBER":
             entity = {"group": account}
+        elif technique == "SHADOW-CREDS":
+            entity = {"account": account}
         else:
             entity = {}
         bound = {selector: account}
@@ -83,11 +85,6 @@ def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
         admission.check()
         viable = result.viable if result is not None else False
         unknown = result.unknown if result is not None else True
-        # The fresh graph establishes the ACL side of SHADOW-CREDS. Its probe
-        # independently establishes PKINIT; both must be positive to execute.
-        if (technique == "SHADOW-CREDS" and viable and result is not None
-                and result.evidence.get("pkinit_available") is True):
-            unknown = False
         verdict = discovery._make_verdict(
             ctx, finding, viable, unknown,
             result.reason if result is not None else "no probe registered",
