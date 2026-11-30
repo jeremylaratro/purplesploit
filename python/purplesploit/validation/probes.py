@@ -1263,12 +1263,26 @@ class NTLMRelayProbe(PreconditionProbe):
             evidence={"smb_signing": smb_signing, "ldap_relayable": None})
 
 
+def _callback_dns_addresses(host: str, dns_server: str | None) -> set[str] | None:
+    """Resolve a callback with the configured DNS server; unknown on read failure."""
+    try:
+        import dns.resolver
+        resolver = dns.resolver.Resolver(configure=not bool(dns_server))
+        if dns_server:
+            resolver.nameservers = [dns_server]
+        resolver.lifetime = 3
+        return {str(ipaddress.IPv4Address(str(answer)))
+                for answer in resolver.resolve(host, "A")}
+    except Exception:
+        return None
+
+
 class UnconstrainedDelegProbe(PreconditionProbe):
     """UNCONSTRAINED-DELEG: the finding host must be TRUSTED FOR (unconstrained)
     DELEGATION -- ``userAccountControl & 0x80000`` (NOT 0x1000000, which is
-    protocol-transition/constrained). Bit set -> ``viable`` (the onward need, a
-    CONTROLLED unconstrained host to capture the coerced TGT, is not readable
-    non-destructively, so it is flagged ``unknown`` like RBCD's write-ACL). A
+    protocol-transition/constrained). An explicit callback and current account
+    hash can be checked against the current account's UAC/SPN/DNS binding by
+    read-only LDAP and DNS queries. Without that binding the result is unknown. A
     read-ok host WITHOUT the bit -> positive ``viable=False``; an unread/unparsed
     UAC -> ``unknown`` (attempt anyway)."""
     technique = "UNCONSTRAINED-DELEG"
@@ -1292,12 +1306,60 @@ class UnconstrainedDelegProbe(PreconditionProbe):
                 reason="read ok but userAccountControl unparsed; attempting anyway",
                 evidence={"trusted_for_delegation": None})
         if uac & UAC_TRUSTED_FOR_DELEGATION:
+            cfg = ctx.config
+            binding = {**(finding.entity or {}), **(finding._overrides or {})}
+            callback = binding.get("unconstrained_host") or ""
+            account = (cfg.username or "").rsplit("\\", 1)[-1].split("@", 1)[0]
+            key = (cfg.nt_hash or "").rsplit(":", 1)[-1]
+            binding_state = "callback_or_key_missing"
+            if (callback and account and re.fullmatch(r"[0-9a-fA-F]{32}", key)
+                    and callback.casefold().endswith("." + cfg.domain.casefold())
+                    and re.fullmatch(r"[A-Za-z0-9._-]+", callback)):
+                binding_state = "account_unreadable"
+                safe = re.sub(r"([\\()*\x00])", lambda m: f"\\{ord(m[1]):02x}", account)
+                own = _ldap_query(ctx, f"(sAMAccountName={safe})",
+                                  ["sAMAccountName", "userAccountControl",
+                                   "servicePrincipalName"])
+                own_text = _text(own)
+                if _account_read_ok(own, own_text) and own.returncode == 0:
+                    binding_state = "account_binding_unparsed"
+                    observed = _extract_attr(own_text, "sAMAccountName")
+                    own_uac = _parse_int(_extract_attr(own_text, "userAccountControl"))
+                    spn = bool(re.search(r"\b(?:HOST|CIFS)/" + re.escape(callback)
+                                         + r"(?=$|[\s,;])", own_text, re.I | re.M))
+                    if (observed and observed.casefold() == account.casefold()
+                            and own_uac is not None):
+                        if not (own_uac & UAC_TRUSTED_FOR_DELEGATION
+                                and spn):
+                            return ProbeResult(
+                                viable=False,
+                                reason="current account lacks the controlled callback delegation binding",
+                                evidence={"trusted_for_delegation": True,
+                                          "controlled_callback_confirmed": False})
+                        listener = (binding.get("listener_host")
+                                    or netresolve.routed_listener_ip(cfg.dc_ip))
+                        binding_state = "listener_address_unavailable"
+                        try:
+                            listener_ip = str(ipaddress.IPv4Address(listener))
+                        except (ipaddress.AddressValueError, TypeError):
+                            listener_ip = None
+                        if listener_ip:
+                            binding_state = "callback_dns_unreadable"
+                            addresses = _callback_dns_addresses(callback, cfg.dns_server)
+                            if addresses is not None:
+                                binding_state = "callback_dns_mismatch"
+                                if listener_ip in addresses:
+                                    return ProbeResult(
+                                        viable=True,
+                                        reason="current account's delegation SPN and callback DNS bind to the listener",
+                                        evidence={"trusted_for_delegation": True,
+                                                  "controlled_callback_confirmed": True})
             return ProbeResult(
                 viable=True, unknown=True,
-                reason=(f"TRUSTED_FOR_DELEGATION set on {host} (uac=0x{uac:x}): its coerced "
-                        "TGT is capturable, BUT a CONTROLLED unconstrained host to capture it "
-                        "is not readable here -> ASSUMED; attempting with that flagged"),
-                evidence={"trusted_for_delegation": True, "uac": uac})
+                reason=(f"TRUSTED_FOR_DELEGATION set on {host}; controlled callback "
+                        f"binding remains {binding_state}"),
+                evidence={"trusted_for_delegation": True, "uac": uac,
+                          "controlled_callback_state": binding_state})
         return ProbeResult(
             viable=False,
             reason=(f"TRUSTED_FOR_DELEGATION not set on {host} (uac=0x{uac:x}): not trusted "

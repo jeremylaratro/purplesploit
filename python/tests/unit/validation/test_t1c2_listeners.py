@@ -625,6 +625,16 @@ def test_coercion_auto_remains_unfiltered_multiplexer():
     assert argv[argv.index("--dc-ip") + 1] == _cfg().dc_ip
 
 
+def test_coercion_accepts_stored_bare_nt_hash():
+    from purplesploit.validation.executors.coercion import coercion_trigger_argv
+    from purplesploit.validation.executors.base import redact_argv
+    material = "ab" * 16
+    argv = coercion_trigger_argv("petitpotam", "dc01.example.test",
+                                 "listener.example.test", _cfg(nt_hash=material))
+    assert argv[argv.index("--hashes") + 1] == ":" + material
+    assert material not in " ".join(redact_argv(argv))
+
+
 class _RelayRunner(_KeyRunner):
     def __init__(self, script=None, *, written=False, rollback_verifies=True):
         super().__init__(script)
