@@ -152,6 +152,22 @@ def test_deleg_nxc_fails_is_not_proved(tmp_path):
     assert "nxc_access_failed" in receipt["errors"]
 
 
+def test_deleg_s4u_service_ticket_smb_fallback_proves_access(tmp_path):
+    script = _deleg_proved_script()
+    script["nxc"] = RunResult(0, stdout="SMB winterfell 445 [-] KDC_ERR_PREAUTH_FAILED")
+    script["impacket-smbclient"] = RunResult(0, stdout=(
+        "# shares\n Share Name                Type            Comment\n"
+        "----------------------------------------------------------------------\n"
+        "IPC$                      IPC (SPECIAL)\n"))
+    runner = _FakeRunner(script)
+    receipt = get_executor("CONSTRAINED-DELEG-PT").run(
+        _ctx(_north_config(), runner, tmp_path), _deleg_finding())
+    assert receipt["terminal_fact"]["ok"] is True
+    assert receipt["steps"][-1]["name"] == "impacket_smb_access"
+    assert receipt["steps"][-1]["ok"] is True
+    assert not (tmp_path / ".constrained-smb.commands").exists()
+
+
 def test_deleg_no_ticket_is_not_proved(tmp_path):
     script = {"impacket-getST": RunResult(1, stdout="[-] Kerberos SessionError: KDC_ERR_BADOPTION")}
     cfg = _north_config()

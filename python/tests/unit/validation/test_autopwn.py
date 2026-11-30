@@ -456,7 +456,7 @@ def test_infrastructure_outside_fence_never_dispatched(tmp_path, monkeypatch, fi
 def test_discovered_spn_outside_fence_not_followed_or_projected(tmp_path, monkeypatch):
     only(monkeypatch, "CONSTRAINED-DELEG-PT")
     runner = RecordingRunner(lambda argv: RunResult(0, stdout=(
-        "[+] Response for object: CN=op\nsAMAccountName op\n"
+        "[+] Response for object: CN=operator\nsAMAccountName operator\n"
         f"msDS-AllowedToDelegateTo cifs/{OUT}\nuserAccountControl 16777216")))
     report = run_plan(tmp_path, runner)
     assert runner.calls and all(call[2] == DC for call in runner.calls)

@@ -2,9 +2,9 @@
 
 `python -m purplesploit.validation.handoff_inventory --ioc25 --matrix` emits
 all 625 ordered pairs from the fixed IOC25 inventory. The reviewed data file
-records sixteen pairs with a live operator handoff and a reviewable evidence
+records seventeen pairs with a live operator handoff and a reviewable evidence
 document. This is a claim about those observed target and identity conditions,
-not a universal rule for any environment. The remaining 609 pairs are
+not a universal rule for any environment. The remaining 608 pairs are
 `unknown`; none is silently promoted from the broader registry's static
 `candidate` signal.
 
@@ -15,6 +15,7 @@ The reviewed pairs are:
 | SHARE-LOOT | GENERIC-ALL | reviewed NFS four-hop path |
 | GENERIC-ALL | ADCS-ESC1 | reviewed NFS four-hop path |
 | GENERIC-ALL | SHARE-LOOT | retained CIFS service ticket used on the issuing SMB host |
+| CONSTRAINED-DELEG-PT | SHARE-LOOT | issued CIFS service ticket used in a separate share scan and execution on that host |
 | GENERIC-ALL | GENERIC-ALL | two distinct ACL targets, separate scan and execution at each hop |
 | SHADOW-CREDS | GENERIC-ALL | isolated private hash handoff, separate scans and runs, both receipts scored proved |
 | ADCS-ESC1 | DCSYNC | reviewed NFS four-hop path |

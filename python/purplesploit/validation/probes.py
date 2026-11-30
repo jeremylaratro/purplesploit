@@ -161,6 +161,17 @@ def _extract_attr(text: str, attr: str) -> Optional[str]:
     return m.group(1).strip() if m else None
 
 
+def _delegation_cifs_spns(text: str) -> set[str]:
+    """Read every CIFS SPN value from LDAP rows, including multivalued output."""
+    spns = set()
+    for line in (text or "").splitlines():
+        value = _extract_attr(line, "msDS-AllowedToDelegateTo")
+        if value:
+            spns.update(match[0] for match in re.finditer(
+                r"(?i)\bcifs/([A-Za-z0-9._-]+)(?=$|[\s,'\"\]])", value))
+    return spns
+
+
 def _parse_int(token: Optional[str]) -> Optional[int]:
     """Parse a decimal (default) or ``0x``-prefixed integer from a token; None if
     unparseable. AD tools print these attributes in decimal, so decimal wins."""
@@ -410,16 +421,21 @@ class LapsProbe(PreconditionProbe):
 
 class ConstrainedDelegProbe(PreconditionProbe):
     """CONSTRAINED-DELEG-PT: the delegation principal (the operator account, per
-    the executor default) must have a non-empty ``msDS-AllowedToDelegateTo``;
-    TRUSTED_TO_AUTH_FOR_DELEGATION set -> full S4U, absent -> viable-with-caveat
-    (needs an RBCD/coercion pivot). An empty msDS-AllowedToDelegateTo on an
-    otherwise-read object is a positive ``viable=False``."""
+    the executor default) must have a bound CIFS SPN in its actual
+    ``msDS-AllowedToDelegateTo`` and TRUSTED_TO_AUTH_FOR_DELEGATION set. The
+    standalone executor cannot use an RBCD/coercion pivot as an initial ticket."""
     technique = "CONSTRAINED-DELEG-PT"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         principal = ctx.config.username or ""
-        impersonate = "Administrator"  # the executor's recommended default
-        res = _ldap_query(ctx, f"(sAMAccountName={principal})",
+        entity = finding.entity or {}
+        bound_principal = entity.get("deleg_principal") or principal
+        bound_spn = entity.get("target_spn") or ""
+        bound_host = entity.get("target_host") or finding.host or ""
+        impersonate = entity.get("impersonate") or "Administrator"
+        escaped_principal = re.sub(
+            r"([\\()*\x00])", lambda m: f"\\{ord(m[1]):02x}", principal)
+        res = _ldap_query(ctx, f"(sAMAccountName={escaped_principal})",
                           ["sAMAccountName", "msDS-AllowedToDelegateTo", "userAccountControl"])
         text = _text(res)
         if not _account_read_ok(res, text):
@@ -430,6 +446,11 @@ class ConstrainedDelegProbe(PreconditionProbe):
                 evidence={"allowed_to_delegate_to": None, "protocol_transition": None,
                           "target_protected": None})
         a2d = _extract_attr(text, "msDS-AllowedToDelegateTo")
+        observed_principal = _extract_attr(text, "sAMAccountName")
+        if not observed_principal or observed_principal.casefold() != principal.casefold():
+            return ProbeResult(False, "delegation account differs from the operator identity",
+                               {"allowed_to_delegate_to": None,
+                                "protocol_transition": None, "target_protected": None})
         uac = _parse_int(_extract_attr(text, "userAccountControl"))
         has_a2d = bool(a2d) and a2d.strip().lower() not in (
             "", "(not set)", "<not set>", "none", "-", "n/a")
@@ -441,20 +462,36 @@ class ConstrainedDelegProbe(PreconditionProbe):
                         "delegation configured -> skip"),
                 evidence={"allowed_to_delegate_to": None, "protocol_transition": None,
                           "target_protected": tp})
-        pt = bool(uac is not None and (uac & UAC_TRUSTED_TO_AUTH_FOR_DELEGATION))
-        if pt:
-            reason = (f"msDS-AllowedToDelegateTo set ({a2d}) and protocol transition "
-                      f"(TRUSTED_TO_AUTH_FOR_DELEGATION, uac=0x{uac:x}): full S4U viable")
-        else:
-            reason = (f"msDS-AllowedToDelegateTo set ({a2d}) but no protocol transition "
-                      "(TRUSTED_TO_AUTH_FOR_DELEGATION absent): viable-with-caveat, "
-                      "needs an RBCD/coercion pivot for the initial ticket")
+        if uac is None:
+            return ProbeResult(True, "delegation UAC unreadable -> review",
+                               {"allowed_to_delegate_to": a2d,
+                                "protocol_transition": None, "target_protected": tp},
+                               unknown=True)
+        pt = bool(uac & UAC_TRUSTED_TO_AUTH_FOR_DELEGATION)
+        if not pt:
+            return ProbeResult(False, "protocol transition absent for this PT recipe",
+                               {"allowed_to_delegate_to": a2d,
+                                "protocol_transition": False, "target_protected": tp})
+        allowed = {spn.casefold() for spn in _delegation_cifs_spns(text)}
+        if not bound_spn:
+            return ProbeResult(True, "allowed CIFS SPN requires an exact target binding",
+                               {"allowed_to_delegate_to": a2d,
+                                "protocol_transition": True, "target_protected": tp},
+                               unknown=True)
+        if (bound_principal.casefold() != principal.casefold()
+                or bound_spn.casefold() not in allowed
+                or bound_host.casefold().rstrip(".") != bound_spn.split("/", 1)[-1].casefold().rstrip(".")):
+            return ProbeResult(False, "bound delegation principal/SPN/host does not match LDAP",
+                               {"allowed_to_delegate_to": a2d, "target_spn": bound_spn,
+                                "protocol_transition": True, "target_protected": tp})
+        reason = (f"msDS-AllowedToDelegateTo includes {bound_spn} and protocol "
+                  f"transition is set (uac=0x{uac:x}): full S4U viable")
         if tp is None:
             reason += "; verify the impersonation target is not Protected Users/sensitive"
         return ProbeResult(
             viable=True, reason=reason,
-            evidence={"allowed_to_delegate_to": a2d, "protocol_transition": pt,
-                      "target_protected": tp})
+            evidence={"allowed_to_delegate_to": a2d, "target_spn": bound_spn,
+                      "protocol_transition": True, "target_protected": tp})
 
 
 class RbcdProbe(PreconditionProbe):

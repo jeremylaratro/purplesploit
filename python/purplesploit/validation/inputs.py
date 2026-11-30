@@ -71,6 +71,7 @@ PUBLIC_ENTITY = frozenset({
     # T4 ticket-forging public params (never the signing key).
     "reauth_target", "service_host", "forged_user", "groups", "user_id", "ca_config",
     "domain_sid", "user_sid", "impersonate", "target_account", "ldap_scheme",
+    "deleg_principal", "target_spn",
     "computer_name", "new_computer", "unconstrained_host",
 })
 

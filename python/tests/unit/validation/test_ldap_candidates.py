@@ -111,3 +111,23 @@ def test_laps_probe_uses_observed_computer_name_for_ip_target(monkeypatch):
     assert seen == ["(sAMAccountName=MEMBER1$)"]
     assert verdict.viable and not verdict.unknown
     assert "private-secret" not in repr(verdict)
+
+
+def test_constrained_delegation_candidate_binds_exact_cifs_spn(monkeypatch):
+    ctx = SimpleNamespace(config=SimpleNamespace(
+        dc_ip="192.0.2.10", username="delegate.user", has_credentials=lambda: True))
+    transcript = ("[+] Response for object: CN=delegate.user,DC=lab\n"
+                  "sAMAccountName delegate.user\n"
+                  "msDS-AllowedToDelegateTo HTTP/member.lab.example\n"
+                  "msDS-AllowedToDelegateTo CIFS/member.lab.example\n"
+                  "userAccountControl 16777728\n")
+    monkeypatch.setattr(ldap_candidates.probes, "_ldap_query", lambda *_args:
+                        RunResult(returncode=0, stdout=transcript))
+    resolve = lambda host: ({"192.0.2.10"} if host in {
+        "member.lab.example", "192.0.2.10"} else set())
+    found = ldap_candidates.constrained_delegation_candidates(
+        ctx, ["192.0.2.10"], resolve=resolve)
+    assert found == [{"technique": "CONSTRAINED-DELEG-PT", "host": "member.lab.example",
+                      "params": {"deleg_principal": "delegate.user",
+                                 "target_spn": "CIFS/member.lab.example",
+                                 "target_host": "member.lab.example"}}]
