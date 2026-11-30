@@ -5,8 +5,9 @@ The executor records its original UPN (including confirmed absence), temporarily
 sets the target UPN, requests a client-authentication certificate, restores and
 verifies the original UPN state,
 then checks whether LDAPS Schannel maps the certificate to the target account.
-Only this self-account path is implemented. The server's mapping registry value
-is not assumed: a successful mapped Schannel bind is the terminal proof.
+The separate-account subclass binds a writer A and an enrolling account B.
+The server's mapping registry value is not assumed: a successful mapped
+Schannel bind is the terminal proof, including a selected computer account.
 """
 from __future__ import annotations
 

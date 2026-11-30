@@ -24,7 +24,8 @@ TECHNIQUE = "ADCS-ESC10-ACCOUNT-REWRITE"
 
 class _Runner(CommandRunner):
     def __init__(self, *, interrupt=False, wrong_mapping=False, fail_restore=False,
-                 original="enroller@example.test", slash_count=1):
+                 original="enroller@example.test", slash_count=1,
+                 target="Administrator"):
         self.calls = []
         self.upn = original
         self.original = original
@@ -32,6 +33,7 @@ class _Runner(CommandRunner):
         self.wrong_mapping = wrong_mapping
         self.fail_restore = fail_restore
         self.slash_count = slash_count
+        self.target = target
         self.ctx = None
 
     def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
@@ -54,7 +56,7 @@ class _Runner(CommandRunner):
             return RunResult(0, stdout="[*] Successfully updated 'enroller'\n")
         if argv[:2] == ["certipy-ad", "req"]:
             assert argv[argv.index("-u") + 1] == "enroller@example.test"
-            assert self.upn == "Administrator@example.test"
+            assert self.upn == f"{self.target}@example.test"
             if "-k" in argv:
                 assert env and Path(env["KRB5CCNAME"]).read_bytes() == b"private-cache"
             else:
@@ -62,21 +64,22 @@ class _Runner(CommandRunner):
                         "aeskey": "-aesKey"}[self.enroller_kind]
                 assert argv[argv.index(flag) + 1] == self.enroller_secret
                 assert env == {"KRB5CCNAME": None}
-            (Path(cwd) / "administrator.pfx").write_bytes(b"private-pfx")
+            pfx_name = self.target.rstrip("$").lower() + ".pfx"
+            (Path(cwd) / pfx_name).write_bytes(b"private-pfx")
             if self.interrupt:
                 raise KeyboardInterrupt("private interrupt")
             return RunResult(0, stdout=(
                 "[*] Successfully requested certificate\n"
                 "[*] Request ID is 12\n"
-                "[*] Got certificate with UPN 'Administrator@example.test'\n"
-                "[*] Wrote certificate and private key to 'administrator.pfx'\n"))
+                f"[*] Got certificate with UPN '{self.target}@example.test'\n"
+                f"[*] Wrote certificate and private key to '{pfx_name}'\n"))
         if argv[:2] == ["certipy-ad", "auth"]:
             assert self.upn == self.original
             assert input_data == "exit\n"
-            mapped = "writer" if self.wrong_mapping else "Administrator"
+            mapped = "writer" if self.wrong_mapping else self.target
             separator = "\\" * self.slash_count
             return RunResult(0, stdout=(
-                "[*] SAN UPN: 'Administrator@example.test'\n"
+                f"[*] SAN UPN: '{self.target}@example.test'\n"
                 f"[*] Authenticated to '192.0.2.1' as: 'u:EXAMPLE{separator}{mapped}'\n"))
         raise AssertionError(argv)
 
@@ -151,6 +154,18 @@ def test_rewrite_accepts_certipy_escaped_domain_separator(tmp_path):
         tmp_path, runner=_Runner(slash_count=4))
     receipt = ex.run(ctx, finding, overrides)
     assert receipt["complete"] is True
+
+
+def test_rewrite_maps_computer_sam_after_restoring_enroller_upn(tmp_path):
+    ex, ctx, finding, overrides, runner = _setup(
+        tmp_path, runner=_Runner(target="DC01$"))
+    overrides["impersonate"] = "DC01$"
+    receipt = ex.run(ctx, finding, overrides)
+    assert receipt["complete"] is True
+    assert receipt["terminal_fact"]["impersonated"] == "DC01$"
+    assert runner.upn == runner.original
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert not list(tmp_path.glob("*.pfx"))
 
 
 def test_rewrite_rejects_wrong_credential_without_write(tmp_path):

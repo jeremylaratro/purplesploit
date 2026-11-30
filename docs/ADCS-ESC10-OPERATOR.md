@@ -54,3 +54,16 @@ the domain controller's mapping posture, so this path currently requires
 explicit operator selection. A successful separate-account live proof used a
 disposable B and a temporary mapping fixture; the fixture was removed after
 each run.
+
+For the computer-account case, set `impersonate` to the target computer's
+bare SAM name, including its trailing `$`. Quote the parameter so the shell
+passes `$` literally:
+
+```sh
+  --param 'impersonate=<computer-SAM$>'
+```
+
+The target computer normally has no UPN of its own. The module requires
+Schannel to map the issued certificate to that exact computer account after
+B's original UPN has been restored. This case passed an operator CLI proof
+with a disposable B; the temporary mapping fixture and B were removed.
