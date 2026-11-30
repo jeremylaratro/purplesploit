@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pytest
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.executors import IMPLEMENTED
@@ -95,6 +96,20 @@ def test_cli_discover_passes_public_target_binding(tmp_path, monkeypatch):
         "--output", str(tmp_path), "--param", "ASREP.principal=reader",
     ]) == 0
     assert seen["params"] == {"ASREP": {"principal": "reader"}}
+
+
+def test_bloodhound_manual_scan_requires_explicit_matching_domain_fence(tmp_path):
+    from purplesploit.validation import cli
+    base = ["discover", "--domain", "lab.example", "--dc-ip", "192.0.2.10",
+            "--output", str(tmp_path), "--as-cred", "0", "--proposals",
+            "--target", "192.0.2.10", "--bloodhound-rescan"]
+    with pytest.raises(SystemExit):
+        cli.main(base)
+    with pytest.raises(SystemExit):
+        cli.main(base + ["--scope-domain", "other.example"])
+    with pytest.raises(SystemExit):
+        cli.main(base + ["--scope-domain", "lab.example",
+                         "--bloodhound-zip", str(tmp_path / "graph.zip")])
 
 
 def test_required_selector_check_reads_proposal_bound_values(tmp_path):

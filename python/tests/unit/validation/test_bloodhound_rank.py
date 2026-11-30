@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from purplesploit.core.attack_graph import AttackGraph, EdgeType, NodeType
 from purplesploit.validation.bloodhound_rank import BloodHoundRanker
+from purplesploit.validation.bloodhound_candidates import acl_candidate_findings
 
 
 def graph():
@@ -55,3 +56,22 @@ def test_unmapped_rights_and_domains_do_not_invent_a_path():
     assert BloodHoundRanker(g, "other.example").distance("da") is None
     verdicts = [verdict("SHARE-LOOT"), verdict("GENERIC-ALL")]
     assert ranker.rank(verdicts, {"GENERIC-ALL": {"target": "alice"}}) == verdicts
+
+
+def test_manual_acl_candidates_bind_each_direct_user_target_inside_dc_scope():
+    g = AttackGraph()
+    actor = g.add_node(NodeType.USER, "ALICE@LAB.EXAMPLE")
+    first = g.add_node(NodeType.USER, "BOB@LAB.EXAMPLE")
+    second = g.add_node(NodeType.USER, "CAROL@LAB.EXAMPLE")
+    other = g.add_node(NodeType.USER, "DAVE@OTHER.EXAMPLE")
+    for target in (first, second, other):
+        g.add_edge(actor.id, target.id, EdgeType.ACL_RIGHT,
+                   properties={"acl_entries": [{"right": "GenericAll"}]})
+    cfg = SimpleNamespace(domain="lab.example", dc_ip="192.0.2.10", username="alice")
+    assert acl_candidate_findings(g, cfg, ["192.0.2.11"]) == []
+    found = acl_candidate_findings(g, cfg, ["192.0.2.10"])
+    assert len(found) == 2
+    assert {item._overrides["target"] for item in found} == {"BOB", "CAROL"}
+    assert all(item.host == cfg.dc_ip and item.technique == "GENERIC-ALL" for item in found)
+    assert acl_candidate_findings(
+        g, cfg, ["192.0.2.10"], {"GENERIC-ALL": {"target": "chosen"}}) == []

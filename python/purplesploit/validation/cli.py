@@ -277,6 +277,11 @@ def build_parser() -> argparse.ArgumentParser:
                                "requires --as-cred and a private output directory")
     discover.add_argument("--param", action="append", default=[], metavar="TECHNIQUE.KEY=VALUE",
                           help="bind a public technique selector for this scan (repeatable)")
+    discover.add_argument("--scope-domain", help="explicit AD domain fence for BloodHound collection")
+    discover.add_argument("--bloodhound-zip", metavar="ZIP",
+                          help="read an operator-supplied BloodHound archive for scoped ACL targets")
+    discover.add_argument("--bloodhound-rescan", action="store_true",
+                          help="collect fresh DC-only ACL/group data for this reviewed scan")
     inventory = commands.add_parser(
         "adcs-inventory",
         help="read-only Certipy CA/template inventory; save normalized JSON")
@@ -493,6 +498,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             parser.error("--proposals is read-only and conflicts with --exploit")
         if not args.as_cred:
             parser.error("--proposals requires --as-cred")
+    if args.command == "discover" and (args.bloodhound_zip or args.bloodhound_rescan):
+        if not args.proposals or not args.scope_domain:
+            parser.error("BloodHound discovery requires --proposals and --scope-domain")
+        if args.bloodhound_zip and args.bloodhound_rescan:
+            parser.error("--bloodhound-zip and --bloodhound-rescan conflict")
+        if args.scope_domain.rstrip(".").casefold() != args.domain.rstrip(".").casefold():
+            parser.error("BloodHound scope domain must match --domain")
     if args.command == "discover" and args.param:
         from .inputs import PUBLIC_ENTITY
         try:
@@ -706,6 +718,9 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
             report = orch.discover(list(args.target or []), exploit=args.exploit,
                                    allow_destructive=args.allow_destructive,
                                    proposal_selector=args.as_cred if args.proposals else None,
+                                   bloodhound_source=args.bloodhound_zip,
+                                   bloodhound_rescan=args.bloodhound_rescan,
+                                   scope_domain=args.scope_domain,
                                    **({"params": scoped} if scoped else {}))
             status = (_score_exit(report.get("score", {})) if report.get("exploited")
                       else 0)   # read-only discovery always exits 0; exploit exits on the score
