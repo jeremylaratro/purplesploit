@@ -168,7 +168,9 @@ class ForceChangePasswordExecutor(ValidationExecutor):
         #    issued there is no going back, so the rollback advisory is
         #    recorded unconditionally from this point on, success or not -----
         # bloodyAD treats a leading '-' on this positional value as an option.
-        new_pw = "P" + secrets.token_urlsafe(18)
+        new_pw = secrets.token_urlsafe(18)
+        if new_pw.startswith("-"):
+            new_pw = "P" + new_pw
         mutation["applied"] = True
         errors.append(f"advisory:irreversible:original_password_not_recoverable:"
                       f"{victim}@{cfg.domain}")

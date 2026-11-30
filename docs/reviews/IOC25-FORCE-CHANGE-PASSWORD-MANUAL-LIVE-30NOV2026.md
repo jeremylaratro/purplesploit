@@ -27,7 +27,7 @@ An earlier fixture run found the same proposal but failed its password-set
 predicate; it removed both fixture changes. Instrumentation on the successful
 run observed bloodyAD exit 0 and its expected success marker. Separately,
 the installed CLI rejected a positional password beginning with `-` as an
-option. The product now prefixes generated reset passwords with a fixed safe
+option. The product now prefixes only those generated values with a fixed safe
 character in both `FORCE-CHANGE-PASSWORD` and `GENERIC-ALL` reset pivots;
 tests inject a leading `-` to pin this behavior. The first failure was not
 instrumented, so its exact cause is unconfirmed. The positive live run
