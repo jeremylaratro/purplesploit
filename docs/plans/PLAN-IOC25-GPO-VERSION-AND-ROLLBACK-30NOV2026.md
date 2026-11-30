@@ -1,23 +1,20 @@
-# IOC25 GPO-ABUSE recipe correction before live proof
+# IOC25 GPO-ABUSE recipe correction and linked-client proof
 
-Status: open. A read-only [lab preflight](../reviews/IOC25-GPO-READONLY-PREFLIGHT-30NOV2026.md)
-found no scheduled-task baseline on the three existing policies. The executor
-can write an immediate scheduled task when a baseline exists, but
-bumps only the LDAP `versionNumber`. It does not update `gpt.ini`, which the
-Group Policy protocol requires to advance with the GPO container version.
-Its `ImmediateTaskV2` class ID also differs from Microsoft's published
-example, and it does not maintain the GPO's `gPCMachineExtensionNames`
-client-side extension list. The executor must remain `verified_recipe=False` until a linked
-client executes the harmless marker and every changed artifact is read back
-after cleanup.
+Status: executor and ordinary CLI linked-client lab proof complete; the full
+IOC25 matrix remains open. The [live review](../reviews/IOC25-GPO-LIVE-30NOV2026.md)
+records the successful SYSTEM marker and independent cleanup score. A read-only [lab preflight](../reviews/IOC25-GPO-READONLY-PREFLIGHT-30NOV2026.md)
+found no scheduled-task baseline on the three existing policies. The corrected
+executor handles that absent baseline, advances both policy versions, maintains
+the sorted client-side extension list, and verifies client task cleanup.
 
-The first slices reject an absent task baseline and require matching LDAP and
+The first slices rejected an absent task baseline and require matching LDAP and
 SYSVOL versions before any write. The existing-task-file path now registers
 the Scheduled Tasks extension, advances the computer half of both policy
 versions, reads back both, and restores the original task and extension while
 advancing both versions again on rollback. Focused tests cover mismatches,
 failed writes, rollback dirtiness, and preservation of the user version half.
-A deletion-capable adapter and linked-client proof are still required. A run
+A deletion-capable adapter now removes a newly created task file and preference
+directories, and the linked-client proof succeeded. A run
 without a linked-client marker now reports incomplete rather than treating a
 successful file write as execution proof. Since the proof task is removed,
 GPO-ABUSE no longer advertises a reusable chain capability.
@@ -50,10 +47,8 @@ rollback adapter or stop; if any write/readback fails, drain the registered
 cleanup obligation; if rollback cannot be independently verified, report
 dirty and halt. No lab name, address, credential, or GUID enters runtime.
 
-Unverified assumptions: the owned lab has a safe linked GPO fixture and a
-client that can refresh policy within the bounded poll. The installed SMB
-tooling can remove a task file that did not exist before the run. Confirm both
-before enabling that path.
+The executor and ordinary CLI routes have live proof with independently scored
+cleanup. GPO-ABUSE remains a terminal proof node with no reusable capability.
 
 Protocol references: [MS-GPOL version update](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/70fd86b1-926a-4dcf-9ce7-6f9d2149c20d),
 [MS-GPOL file version update](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/59bb540a-64f4-4c52-9c55-5ca2fd2c0270),

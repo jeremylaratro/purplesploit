@@ -115,9 +115,12 @@ alone does not close it.
 The `PASSWORD-SPRAY` executor is registered with a bounded, private-input
 workflow and an owned-lab CLI plus independent login proof. `LAPS` has a
 controlled live fixture proof, including a private credential-store handoff;
-the untouched lab value remains a failed local login. Prioritize the three
-remaining recipe-unverified members (`GPO-ABUSE`, `UNCONSTRAINED-DELEG`,
-`NTLM-RELAY`). The 25 still require the complete IOC proof matrix.
+the untouched lab value remains a failed local login. `GPO-ABUSE` now has
+linked-client executor and ordinary CLI proof with independently scored
+cleanup; it is a terminal node with no reusable capability. The remaining
+technique-wide recipe gaps are `UNCONSTRAINED-DELEG` and `NTLM-RELAY`;
+the latter has a proved `smb_sam` variant and an unproved `ldap_rbcd` variant.
+The 25 still require the complete IOC proof matrix.
 The existing general spray manager's successful attempt/result serialization can
 include a password. The validation executor uses a public receipt allowlist,
 private inputs, an attempt ledger, lockout stop, and fresh authentication check.
