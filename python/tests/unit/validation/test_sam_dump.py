@@ -136,6 +136,7 @@ def test_stored_local_credential_hands_off_to_sam_on_its_host(tmp_path):
     with credential_scope(base, "0") as (active, _):
         assert active.domain == "lab.example"
         assert active.username == "Administrator"
+        assert active.local_auth_realm == "MEMBER"
         result = get_executor("SAM-DUMP").run_composable(
             ExecutorContext(active, runner, AuthorizedLabProvider(True), tmp_path), finding())
     assert result.complete

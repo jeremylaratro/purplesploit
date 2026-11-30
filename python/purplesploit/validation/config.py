@@ -70,6 +70,7 @@ class ValidationConfig:
     # A selected host-local credential authenticates only to this member.
     # The engagement AD domain remains in ``domain`` for scope and receipts.
     local_auth_host: Optional[str] = None
+    local_auth_realm: Optional[str] = None
     # Optional separate identity for verified rollback of a test object. It
     # is never used to create/request/authenticate and never enters receipts.
     cleanup_username: Optional[str] = None
@@ -249,6 +250,8 @@ class ValidationConfig:
             data.pop(key)
         if not self.local_auth_host:
             data.pop("local_auth_host")
+        if not self.local_auth_realm:
+            data.pop("local_auth_realm")
         # Preserve the existing default report bytes when reveal is not enabled.
         if not self.show_flag:
             data.pop("show_flag")
