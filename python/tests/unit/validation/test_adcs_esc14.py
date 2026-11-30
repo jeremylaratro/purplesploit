@@ -64,10 +64,10 @@ class _Runner:
     def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
         if argv[0] == "bloodyAD":
             if "get" in argv:
-                text = "distinguishedName: CN=target,CN=Users,DC=example,DC=test\n"
-                for mapping in self.mapping:
-                    text += "altSecurityIdentities: " + mapping + "\n"
-                return RunResult(0, text)
+                return RunResult(0, json.dumps([{
+                    "distinguishedName": "CN=target,CN=Users,DC=example,DC=test",
+                    "altSecurityIdentities": self.mapping,
+                }]))
             if "set" in argv:
                 self.set_calls += 1
                 requested = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-v"]
@@ -143,6 +143,14 @@ def test_esc14_preserves_multiple_preexisting_mappings(tmp_path):
     assert runner.set_calls == 2
     assert "X509:<SKI>prior" not in json.dumps(receipt)
     assert "X509:<I>second" not in json.dumps(receipt)
+
+
+def test_esc14_preserves_mapping_with_embedded_semicolon(tmp_path):
+    runner = _Runner(_pfx())
+    runner.mapping = ["X509:<I>issuer; CN=First<S>subject"]
+    _, _, _, receipt = _run(tmp_path, runner)
+    assert receipt["complete"]
+    assert runner.mapping == ["X509:<I>issuer; CN=First<S>subject"]
 
 
 def test_esc14_concurrent_mapping_change_is_dirty_without_clobber(tmp_path):

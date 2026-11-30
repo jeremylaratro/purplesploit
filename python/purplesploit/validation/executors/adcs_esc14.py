@@ -9,6 +9,7 @@ changes halt the restore so they cannot be silently overwritten.
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 from collections import Counter
@@ -27,8 +28,6 @@ from .base import CAP_CCACHE, CAP_PFX, Credential, SecretReveal, StepRecord, Val
 from .forge_common import _shred
 
 
-_ALT = re.compile(r"^altSecurityIdentities:\s*(.*)$", re.I | re.M)
-_DN = re.compile(r"^distinguishedName:\s*(.+)$", re.I | re.M)
 _CACHE_LOGIN = re.compile(r"\[\+\]\s+(\S+)\s+from ccache(?:\s|$)", re.I)
 _AUTH_ERROR_CODE = re.compile(r"\b(KDC_ERR_[A-Z_]+|STATUS_[A-Z_]+)\b", re.I)
 _SMARTCARD_LOGON = ObjectIdentifier("1.3.6.1.4.1.311.20.2.2")
@@ -164,6 +163,7 @@ class ADCSESC14Executor(ValidationExecutor):
             ctx.config.dc_ip,
             "-i",
             ctx.config.dc_ip,
+            "--json",
             "get",
             "object",
             "--attr",
@@ -171,12 +171,25 @@ class ADCSESC14Executor(ValidationExecutor):
             target,
         ]
         res = ctx.runner.run(argv, timeout=ctx.config.tool_timeout_s)
-        output = (res.stdout or "") + "\n" + (res.stderr or "")
-        ok = (
-            res.returncode == 0 and not res.error and not res.timed_out and bool(_DN.search(output))
-        )
+        mappings = None
+        if res.returncode == 0 and not res.error and not res.timed_out:
+            try:
+                parsed = json.loads(res.stdout or "")
+                if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+                    record = parsed[0]
+                    values = record.get("altSecurityIdentities", [])
+                    if (
+                        isinstance(record.get("distinguishedName"), str)
+                        and record["distinguishedName"]
+                        and isinstance(values, list)
+                        and all(isinstance(value, str) and value for value in values)
+                    ):
+                        mappings = values
+            except (ValueError, TypeError):
+                pass
+        ok = mappings is not None
         steps.append(StepRecord(label, ok, redact_argv(argv), res.returncode))
-        return [v.strip() for v in _ALT.findall(output) if v.strip()] if ok else None
+        return mappings
 
     def _set(self, ctx, target, mappings, auth, steps, label):
         user, _, bloody_auth = auth
