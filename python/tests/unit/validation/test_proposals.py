@@ -199,3 +199,67 @@ def test_retention_choice_is_bound_in_proposal(tmp_path, monkeypatch):
     with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
         proposals.accept(ctx, proposal_id=offered["id"],
                          selector="analyst@example.test", technique="SHARE-LOOT")
+
+
+def test_network_context_is_copied_and_rechecked(tmp_path, monkeypatch):
+    _patch_scan(monkeypatch)
+    ctx = _ctx(tmp_path)
+    ctx.config.kdc_host = "192.0.2.10"
+    ctx.config.dns_server = "192.0.2.11"
+    ctx.config.host_aliases = {"192.0.2.20": {"host_id": "member-1"}}
+    offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
+                              hosts=["192.0.2.20"])[0]
+    assert "--kdc-host 192.0.2.10" in offered["command"]
+    assert "--dns-server 192.0.2.11" in offered["command"]
+    assert "--host-alias 192.0.2.20=member-1" in offered["command"]
+    assert proposals.accept(ctx, proposal_id=offered["id"],
+                            selector="analyst@example.test",
+                            technique="SHARE-LOOT").host == "192.0.2.20"
+    ctx.config.host_aliases = {}
+    with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+        proposals.accept(ctx, proposal_id=offered["id"],
+                         selector="analyst@example.test", technique="SHARE-LOOT")
+
+
+def test_spray_files_stay_private_and_run_hydrates_them(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from purplesploit.validation import cli
+    from purplesploit.validation.findings import NormalizedFinding
+
+    def candidates(_cfg, hosts, **_kwargs):
+        return [NormalizedFinding(source={}, finding_id="scan-spray", host=hosts[0],
+                                  technique="PASSWORD-SPRAY", technique_class="credential_access")]
+
+    monkeypatch.setattr(proposals.discovery, "candidate_findings", candidates)
+    ctx = _ctx(tmp_path)
+    ctx.config.spray_users_file = tmp_path / "users.private"
+    ctx.config.spray_password_file = tmp_path / "candidate.private"
+    ctx.config.spray_users_file.write_text("reader\n")
+    ctx.config.spray_password_file.write_text("candidate\n")
+    ctx.config.spray_users_file.chmod(0o600)
+    ctx.config.spray_password_file.chmod(0o600)
+    offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
+                              hosts=["192.0.2.20"])[0]
+    assert str(ctx.config.spray_password_file) not in offered["command"]
+    assert str(ctx.config.spray_users_file) not in offered["command"]
+    body = proposals.load(tmp_path, offered["id"])
+    assert body["private_inputs"]["spray_password_file"]["path"] == str(ctx.config.spray_password_file)
+
+    @contextmanager
+    def scope(config, _selector):
+        yield config, {"source_technique": "START"}
+
+    seen = {}
+    monkeypatch.setattr(cli, "credential_scope", scope)
+    monkeypatch.setattr(cli, "_dispatch", lambda _args, config: seen.update(
+        users=config.spray_users_file, password=config.spray_password_file) or 0)
+    assert cli.main(["run", "PASSWORD-SPRAY", "--domain", "example.test",
+                     "--dc-ip", "192.0.2.10", "--output", str(tmp_path),
+                     "--as-cred", "analyst@example.test", "--proposal", offered["id"]]) == 0
+    assert seen == {"users": ctx.config.spray_users_file,
+                    "password": ctx.config.spray_password_file}
+
+    ctx.config.spray_password_file.write_text("different\n")
+    with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
+        proposals.accept(ctx, proposal_id=offered["id"],
+                         selector="analyst@example.test", technique="PASSWORD-SPRAY")

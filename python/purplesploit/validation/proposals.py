@@ -22,6 +22,36 @@ class ProposalError(ValueError):
     """A fixed-code error safe for a public CLI response."""
 
 
+def _public_context(cfg) -> dict:
+    return {
+        "kdc_host": cfg.kdc_host,
+        "dns_server": cfg.dns_server,
+        "host_aliases": {raw: data["host_id"]
+                         for raw, data in (cfg.host_aliases or {}).items()},
+    }
+
+
+def _private_inputs(cfg, technique: str) -> dict:
+    if technique != "PASSWORD-SPRAY":
+        return {}
+    out = {}
+    for key in ("spray_users_file", "spray_password_file"):
+        value = getattr(cfg, key)
+        if not value:
+            raise ProposalError("proposal_private_input_unavailable")
+        try:
+            info = Path(value).lstat()
+        except OSError:
+            raise ProposalError("proposal_private_input_unavailable") from None
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077):
+            raise ProposalError("proposal_private_input_unsafe")
+        out[key] = {"path": str(value), "dev": info.st_dev, "ino": info.st_ino,
+                    "size": info.st_size, "mtime_ns": info.st_mtime_ns,
+                    "ctime_ns": info.st_ctime_ns}
+    return out
+
+
 def _canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
@@ -61,10 +91,11 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
         if (ctx.config.retain_access and getattr(verdict, "mutating", False)
                 and not get_executor(finding.technique).retention_supported):
             continue
-        # Do not persist probe evidence or arbitrary operator parameters. The
-        # digest binds acceptance to the public evidence shown in discovery.
+        # Do not persist probe evidence or secret file contents. The private
+        # proposal may carry operator-owned spray file paths; its printed
+        # command never exposes those paths.
         body = {
-            "schema": "purplesploit.proposal.v2",
+            "schema": "purplesploit.proposal.v3",
             "domain": ctx.config.domain,
             "dc_ip": ctx.config.dc_ip,
             "principal": ctx.config.username,
@@ -74,6 +105,8 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             "params": params.get(finding.technique, {}),
             "share_protocol": ctx.config.share_protocol,
             "retain_access": ctx.config.retain_access,
+            "public_context": _public_context(ctx.config),
+            "private_inputs": _private_inputs(ctx.config, finding.technique),
             "evidence_sha256": _digest(verdict.evidence),
         }
         proposal_id = _digest(body)[:20]
@@ -117,6 +150,12 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             argv.extend(["--cred-store-dir", str(ctx.config.cred_store_dir)])
         if ctx.config.retain_access:
             argv.append("--retain-access")
+        if ctx.config.kdc_host:
+            argv.extend(["--kdc-host", ctx.config.kdc_host])
+        if ctx.config.dns_server:
+            argv.extend(["--dns-server", ctx.config.dns_server])
+        for raw, host_id in sorted(_public_context(ctx.config)["host_aliases"].items()):
+            argv.extend(["--host-alias", f"{raw}={host_id}"])
         command = shlex.join(argv)
         out.append(
             {
@@ -158,13 +197,15 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
     """Recreate the scan binding and fail closed on identity/evidence drift."""
     body = load(ctx.config.output_dir, proposal_id)
     if (
-        body.get("schema") != "purplesploit.proposal.v2"
+        body.get("schema") != "purplesploit.proposal.v3"
         or body.get("domain") != ctx.config.domain
         or body.get("dc_ip") != ctx.config.dc_ip
         or body.get("principal") != ctx.config.username
         or body.get("selector") != selector
         or body.get("share_protocol") != ctx.config.share_protocol
         or body.get("retain_access") is not ctx.config.retain_access
+        or body.get("public_context") != _public_context(ctx.config)
+        or body.get("private_inputs") != _private_inputs(ctx.config, technique)
         or body.get("technique") != technique
         or not isinstance(body.get("host"), str)
         or not isinstance(body.get("params"), dict)
