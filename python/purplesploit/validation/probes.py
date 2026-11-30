@@ -1364,7 +1364,11 @@ class GenericAllProbe(PreconditionProbe):
         cfg = ctx.config
         target = (finding.entity or {}).get("target") or finding.host or ""
         trustee = cfg.username or ""
-        res = ctx.runner.run(dacledit_read_argv(cfg, target, cfg.dc_ip),
+        # An AD computer's DNS name is not an Impacket -target logon name.
+        acl_target = target
+        if cfg.domain and target.casefold().endswith("." + cfg.domain.casefold()):
+            acl_target = target.split(".", 1)[0].rstrip("$") + "$"
+        res = ctx.runner.run(dacledit_read_argv(cfg, acl_target, cfg.dc_ip),
                              timeout=cfg.tool_timeout_s)
         text = _text(res)
         confirmed = confirm_ace(res, text, trustee=trustee,

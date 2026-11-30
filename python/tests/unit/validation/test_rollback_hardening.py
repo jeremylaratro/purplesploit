@@ -233,11 +233,72 @@ def test_normal_rbcd_rollback_runs_once(tmp_path, verify):
     runner = _RBCDRunner(verify=verify)
     ctx = _ctx(tmp_path, runner)
     receipt = _run_rbcd(ctx)
-    assert receipt["complete"] is True
+    assert receipt["complete"] is verify
     assert receipt["mutation"]["rollback"]["verified"] is verify
     assert receipt["mutation"]["dirty"] is (not verify)
     assert sum("flush" in a for a in runner.calls) == 1
     assert sum("-delete" in a for a in runner.calls) == 1
+
+
+def test_rbcd_ticket_without_target_access_is_incomplete(tmp_path):
+    class NoAccess(_RBCDRunner):
+        def run(self, argv, **kwargs):
+            if argv[0] == "nxc":
+                self.calls.append(list(argv))
+                return RunResult(0, stdout="SMB target 445 [-] access denied")
+            return super().run(argv, **kwargs)
+
+    runner = NoAccess()
+    receipt = _run_rbcd(_ctx(tmp_path, runner))
+    assert receipt["terminal_fact"]["ok"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["complete"] is False
+
+
+def test_rbcd_current_impacket_empty_read_and_delete_wording(tmp_path):
+    class CurrentOutput(_RBCDRunner):
+        def run(self, argv, **kwargs):
+            result = super().run(argv, **kwargs)
+            if argv[0] == "impacket-rbcd" and "read" in argv:
+                return RunResult(0, stdout=(
+                    "Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty"))
+            if argv[0] == "impacket-addcomputer" and "-delete" in argv:
+                return RunResult(0, stdout="Successfully deleted testpc$.")
+            return result
+
+    receipt = _run_rbcd(_ctx(tmp_path, CurrentOutput()))
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert receipt["complete"] is True
+
+
+def test_rbcd_nonzero_flush_with_success_text_is_unverified(tmp_path):
+    class NonzeroFlush(_RBCDRunner):
+        def run(self, argv, **kwargs):
+            result = super().run(argv, **kwargs)
+            if argv[0] == "impacket-rbcd" and "flush" in argv:
+                return RunResult(1, stdout="Delegation rights flushed successfully")
+            return result
+
+    receipt = _run_rbcd(_ctx(tmp_path, NonzeroFlush()))
+    assert receipt["mutation"]["rollback"]["verified"] is False
+    assert receipt["complete"] is False
+
+
+def test_rbcd_uses_separate_cleanup_identity_only_for_rollback(tmp_path):
+    runner = _RBCDRunner()
+    ctx = _ctx(tmp_path, runner)
+    ctx.config.cleanup_username = "reviewer"
+    ctx.config.cleanup_domain = ctx.config.domain
+    ctx.config.cleanup_password = "private-cleanup-secret"
+    receipt = _run_rbcd(ctx)
+    add = next(call for call in runner.calls if call[0] == "impacket-addcomputer"
+               and "-delete" not in call)
+    delete = next(call for call in runner.calls if call[0] == "impacket-addcomputer"
+                  and "-delete" in call)
+    assert "reviewer" not in add[-1]
+    assert delete[-1] == "north.sevenkingdoms.local/reviewer:private-cleanup-secret"
+    assert receipt["complete"] is True
+    assert "private-cleanup-secret" not in str(receipt)
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])

@@ -94,6 +94,8 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
         forge_key_nt=None if planner else _read_key(getattr(args, "forge_key_nt_file", None)),
         ca_pfx_path=None if planner else getattr(args, "ca_pfx_file", None),
         domain=args.domain, dc_ip=args.dc_ip,
+        kdc_host=getattr(args, "kdc_host", None),
+        dns_server=getattr(args, "dns_server", None),
         username=args.user, password=args.password,
         nt_hash=args.hash, aes_key=args.aes_key,
         extra_targets=list(args.target or []),
@@ -182,6 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = shared
     p.add_argument("--domain", required=True)
     p.add_argument("--dc-ip", required=True)
+    p.add_argument("--kdc-host", help="KDC address for Kerberos operations (defaults to --dc-ip)")
+    p.add_argument("--dns-server", help="DNS server for Kerberos target-host resolution")
     p.add_argument("--user")
     p.add_argument("--password")
     p.add_argument("--hash", help="NTLM hash (LM:NT or :NT)")
@@ -197,7 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="act as a stored credential: principal, principal@domain, or zero-based store index")
     p.add_argument("--cleanup-as-cred", metavar="SELECTOR",
                    help="use a separate stored password/hash/key for verified "
-                        "CERTIFRIED or NTLM-RELAY LDAP cleanup; never used for attack steps")
+                        "CERTIFRIED, RBCD, or NTLM-RELAY LDAP cleanup; never used for attack steps")
     p.add_argument("--aranum-bin", default="aranum")
     p.add_argument("--nmap", help="nmap output file for 'aranum run -i'")
     p.add_argument("--findings-json", help="pre-existing aranum findings.json (skip enum)")
@@ -494,9 +498,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             parser.error("--proposal requires --as-cred")
     if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn"}
                                  or (args.command == "run" and args.technique not in
-                                     {"CERTIFRIED", "NTLM-RELAY"})
+                                     {"CERTIFRIED", "NTLM-RELAY", "RBCD", "GENERIC-ALL"})
                                  or (args.command == "autopwn" and not args.execute)):
-        parser.error("--cleanup-as-cred is for CERTIFRIED or NTLM-RELAY run, "
+        parser.error("--cleanup-as-cred is for CERTIFRIED, NTLM-RELAY, RBCD, "
+                     "or GENERIC-ALL run, "
                      "chain, or autopwn --execute")
     if args.command == "autopwn":
         if args.proof_only and args.retain_access:

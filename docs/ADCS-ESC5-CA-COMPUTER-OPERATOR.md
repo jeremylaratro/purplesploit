@@ -32,3 +32,12 @@ The [owned-lab review](reviews/ADCS-ESC5-CA-COMPUTER-LIVE-30NOV2026.md)
 records default cleanup, retention, and a read-only `discover` result using
 ordinary CLI commands. The lab fixture's temporary grants and accounts were
 removed after independent ACL readback.
+
+The [RBCD handoff review](reviews/ADCS-ESC5-CA-COMPUTER-RBCD-HANDOFF-LIVE-30NOV2026.md)
+records a two-command retained ESC5 grant to GenericAll/RBCD and ticket-backed
+SMB access. For that route, use `--as-cred` with the grantee's stored identity
+on the second command and `--param pivot=rbcd`. If that identity cannot remove
+its temporary computer, supply a same-domain rollback identity with
+`--cleanup-as-cred`. When the operator host cannot resolve the CA DNS name,
+`--dns-server` enables a target-IP-aware ticket access check. The second
+command must report both terminal access and verified rollback.

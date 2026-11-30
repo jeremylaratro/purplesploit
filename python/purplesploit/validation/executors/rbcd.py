@@ -31,6 +31,8 @@ from ..recommend import (ParamSpec, ParamValue, values, delegation_computer,
                          recommended_spn, validate_sam_name, sam_name_warning)
 from .. import proof
 from ._reveal_common import key_material
+from ._cleanup_auth import impacket_cleanup_auth
+from ._ticket_smb import ticket_smb_access
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv, ToolAttempt, first_successful)
 
@@ -46,7 +48,8 @@ _RE_RBCD_FLUSH_OK = re.compile(r"(Delegation rights flushed|rights (modified|upd
 # Positive marker that `-action read` actually returned the SD (not an empty/errored
 # read): the impacket-rbcd read output always carries this header on success.
 _RE_RBCD_READ_OK = re.compile(r"allowed to act on behalf|Accounts allowed to act", re.I)
-_RE_ADDCOMPUTER_DEL_OK = re.compile(r"Successfully deleted (machine|computer) account", re.I)
+_RE_RBCD_EMPTY = re.compile(r"Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty", re.I)
+_RE_ADDCOMPUTER_DEL_OK = re.compile(r"Successfully deleted(?: (?:machine|computer) account)?\s+", re.I)
 _RE_GETST_TICKET = re.compile(r"(Saving|Updating) ticket in\s+(\S+)", re.I)
 _RE_NXC_PWNED = re.compile(r"\(Pwn3d!\)", re.I)
 _RE_NXC_AUTH_OK = re.compile(r"\bSMB\b.*\[\+\]", re.I)
@@ -266,17 +269,10 @@ class RBCDExecutor(ValidationExecutor):
         terminal_fact: Optional[dict] = None
         nxc_ok = False
         if getst_ok:
-            nxc_argv = ["nxc", "smb", victim, "-k", "--use-kcache",
-                        *netresolve.nxc_kerberos_flags(self.cfg)]
-            res = ctx.runner.run(nxc_argv, timeout=ctx.config.tool_timeout_s,
-                                 env={"KRB5CCNAME": ticket}, cwd=str(out_dir))
-            out = res.stdout or ""
-            nxc_ok = bool(_RE_NXC_PWNED.search(out) or _RE_NXC_AUTH_OK.search(out))
-            record("nxc_access", nxc_argv, res, nxc_ok,
-                   note="pwn3d" if _RE_NXC_PWNED.search(out) else "auth" if nxc_ok else "")
+            nxc_ok, access_method, out = ticket_smb_access(
+                ctx, victim, impersonate, ticket, out_dir, record)
             if not nxc_ok:
-                diag = netresolve.classify_resolution_failure(
-                    self.cfg, victim, out + "\n" + (res.stderr or ""))
+                diag = netresolve.classify_resolution_failure(self.cfg, victim, out)
                 if diag:
                     errors.append(diag)
             terminal_fact = proof.build_terminal_fact(
@@ -284,7 +280,7 @@ class RBCDExecutor(ValidationExecutor):
                 predicate=(f"impersonated {impersonate} to {spn} via RBCD on "
                            f"{new}$ -> {vsam}$; ticket-backed SMB access"),
                 proof_token=proof.proof_token("RBCD", victim, impersonate, new,
-                                              "pwn3d" if _RE_NXC_PWNED.search(out) else "auth"),
+                                              access_method),
                 extra={"victim": vsam, "delegate_from": f"{new}$"},
             )
         else:
@@ -293,8 +289,9 @@ class RBCDExecutor(ValidationExecutor):
         # 5) rollback (always, since we mutated) + verify --------------------
         self._rollback(ctx, vsam, new, op_target, op_extra, mutation, steps, errors, record)
 
-        # Complete = chain ran through the terminal step and rollback was tried.
-        complete = getst_ok and mutation["rollback"]["performed"]
+        # A ticket and attempted rollback are insufficient without proven
+        # target access and verified restoration of both AD mutations.
+        complete = bool(nxc_ok and mutation["rollback"]["verified"])
         return finish_artifact(steps, gate, mutation, terminal_fact, complete, errors)
 
     def teardown(self, ctx, obligation) -> dict:
@@ -315,29 +312,35 @@ class RBCDExecutor(ValidationExecutor):
             return
         mutation["rollback"]["performed"] = True
         mutation["rollback"]["method"] = "rbcd -action flush ; addcomputer -delete"
+        rollback_target, rollback_extra = impacket_cleanup_auth(
+            ctx.config, op_target, op_extra, errors)
 
         flush_argv = ["impacket-rbcd", "-delegate-to", f"{vsam}$", "-action", "flush",
-                      "-dc-ip", dc, *op_extra, op_target]
+                      "-dc-ip", dc, *rollback_extra, rollback_target]
         res = ctx.runner.run(flush_argv, timeout=ctx.config.tool_timeout_s)
-        flush_ok = _RE_RBCD_FLUSH_OK.search(res.stdout or "") is not None
+        flush_ok = (res.returncode == 0 and not res.error and not res.timed_out
+                    and _RE_RBCD_FLUSH_OK.search(res.stdout or "") is not None)
         record("rollback_rbcd_flush", flush_argv, res, flush_ok)
 
         read_argv = ["impacket-rbcd", "-delegate-to", f"{vsam}$", "-action", "read",
-                     "-dc-ip", dc, *op_extra, op_target]
+                     "-dc-ip", dc, *rollback_extra, rollback_target]
         res = ctx.runner.run(read_argv, timeout=ctx.config.tool_timeout_s)
         # Verified clear: the SD read actually SUCCEEDED (positive header marker)
         # AND the deleted principal no longer appears. An empty/errored read must
         # not pass vacuously (that would report a clean SD it never actually saw).
         read_out = res.stdout or ""
-        cleared = (bool(_RE_RBCD_READ_OK.search(read_out))
+        cleared = (res.returncode == 0 and not res.error and not res.timed_out
+                   and bool(_RE_RBCD_READ_OK.search(read_out)
+                            or _RE_RBCD_EMPTY.search(read_out))
                    and f"{new}$".lower() not in read_out.lower())
         record("rollback_verify_read", read_argv, res, cleared,
                note="SD cleared" if cleared else "principal still present")
 
         del_argv = ["impacket-addcomputer", "-computer-name", f"{new}$", "-delete",
-                    "-dc-ip", dc, *op_extra, op_target]
+                    "-dc-ip", dc, *rollback_extra, rollback_target]
         res = ctx.runner.run(del_argv, timeout=ctx.config.tool_timeout_s)
-        del_ok = _RE_ADDCOMPUTER_DEL_OK.search(res.stdout or "") is not None
+        del_ok = (res.returncode == 0 and not res.error and not res.timed_out
+                  and _RE_ADDCOMPUTER_DEL_OK.search(res.stdout or "") is not None)
         record("rollback_delete_computer", del_argv, res, del_ok)
 
         mutation["rollback"]["verified"] = bool(flush_ok and cleared and del_ok)
