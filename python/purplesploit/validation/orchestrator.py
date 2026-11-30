@@ -322,7 +322,10 @@ class ValidationOrchestrator:
     # -- capability discovery (probe-all + opt-in auto-exploit) -----------
     def discover(self, hosts, exploit: bool = False, allow_destructive: bool = False,
                  proposal_selector: Optional[str] = None,
-                 params: Optional[dict[str, dict[str, str]]] = None) -> dict:
+                 params: Optional[dict[str, dict[str, str]]] = None,
+                 bloodhound_source: Optional[str] = None,
+                 bloodhound_rescan: bool = False,
+                 scope_domain: Optional[str] = None) -> dict:
         """Probe EVERY technique from the operator's creds + scope and report viability;
         with ``exploit=True`` also auto-fire the ELIGIBLE set (see :mod:`discovery` for the
         safety gate). Discovery is read-only; only verified, viable, complete, non-mutating
@@ -330,6 +333,7 @@ class ValidationOrchestrator:
         from . import discovery
         params = dict(params or {})
         observed = []
+        graph_status = "not_requested"
         if (proposal_selector and "ADCS-ESC1" not in params
                 and not self.config.local_auth_host
                 and not self.config.service_auth_host):
@@ -365,6 +369,33 @@ class ValidationOrchestrator:
                         technique_class=get_executor("LAPS").technique_class,
                         entity={"computer_name": candidate["params"]["computer_name"]},
                         _overrides=candidate["params"]))
+        if proposal_selector and (bloodhound_source or bloodhound_rescan):
+            graph_status = "unavailable"
+            graph = None
+            try:
+                from .autopwn import ScopeFence
+                if (not scope_domain or scope_domain.rstrip(".").casefold()
+                        != self.config.domain.rstrip(".").casefold()
+                        or self.config.local_auth_host or self.config.service_auth_host):
+                    graph_status = "invalid_identity_or_scope"
+                else:
+                    fence = ScopeFence.parse(hosts=hosts or (), domains=[scope_domain])
+                    if not fence.contains(self.config.dc_ip):
+                        graph_status = "out_of_scope"
+                    elif bloodhound_source:
+                        from purplesploit.interop.bloodhound import import_bloodhound
+                        graph = import_bloodhound(bloodhound_source)
+                    else:
+                        from .bloodhound_collect import collect_identity_graph
+                        graph = collect_identity_graph(
+                            self.config, self.runner, fence, self.config.tool_timeout_s)
+            except Exception:
+                graph = None
+            if graph is not None:
+                from .bloodhound_candidates import acl_candidate_findings
+                observed.extend(acl_candidate_findings(
+                    graph, self.config, hosts or (), params))
+                graph_status = "complete"
         cands = discovery.candidate_findings(
             self.config, hosts, **({"params": params} if params else {}))
         if observed:
@@ -400,6 +431,7 @@ class ValidationOrchestrator:
             "mode": "discover",
             "discovery": [v.to_dict() for v in verdicts],
             "proposals": proposals,
+            "graph_status": graph_status,
             "summary": discovery.summarize(verdicts),
             "exploited": [{"technique": o.technique, "receipt": str(o.receipt_path),
                            "complete": o.receipt.get("complete"),
