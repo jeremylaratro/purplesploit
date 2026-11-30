@@ -30,6 +30,11 @@ only inside a fresh disposable directory. After mail was restored, that PFX
 obtained another target-bound TGT. The reauthentication directory and private
 store were then removed, and every fixture cleanup predicate again passed.
 
+An injected-runner regression uses the real `ADCS-ESC14-B` and `DCSYNC`
+executors through `autopwn.execute`: victim identity → ESC14-B target ticket →
+re-scan as target → DCSYNC goal. This proves the typed handoff and operator
+loop routing under controlled inputs; it is not a live B-to-DA chain claim.
+
 Evidence is in `validation/esc14b-feasibility-20261130/` under the owned-lab
 research campaign. The earlier `run-de0213` stopped before mutation because
 the fixture had already set victim mail to the mapped address; its fixture
