@@ -1,6 +1,8 @@
 """The pair inventory covers the whole registry without fabricating compatibility."""
+from pathlib import Path
+
 from purplesploit.validation.executors import IMPLEMENTED
-from purplesploit.validation.handoff_inventory import inventory
+from purplesploit.validation.handoff_inventory import inventory, ioc25_reviewed_pairs
 
 
 def test_every_ordered_pair_is_accounted_for_without_proof_inflation():
@@ -33,3 +35,29 @@ def test_known_handoff_shapes_remain_candidates_until_target_and_proof_review():
     dynamic = pairs["CA-KEY-BACKUP", "GOLDEN-CERT"]
     assert dynamic["status"] == "unestablished"
     assert "dynamic_state_requires_finding" in dynamic["signals"]
+
+
+def test_ioc25_review_accounts_for_every_pair_without_promoting_candidates():
+    report = ioc25_reviewed_pairs()
+    names = set(report["techniques"])
+    assert len(names) == 25
+    assert len(report["pairs"]) == 25 ** 2
+    assert {(row["source"], row["successor"]) for row in report["pairs"]} == {
+        (source, successor) for source in names for successor in names}
+    assert report["summary"] == {"ordered_pairs": 625, "compatible": 7,
+                                 "incompatible": 0, "unknown": 618}
+    pairs = {(row["source"], row["successor"]): row for row in report["pairs"]}
+    assert pairs["UNCONSTRAINED-DELEG", "PASS-THE-HASH"]["status"] == "compatible"
+    assert pairs["GPO-ABUSE", "DCSYNC"] == {
+        "source": "GPO-ABUSE", "successor": "DCSYNC", "status": "unknown",
+        "basis": "terminal_no_typed_product"}
+    assert pairs["LAPS", "DCSYNC"]["status"] == "unknown"
+    project = Path(__file__).resolve().parents[4]
+    for row in report["pairs"]:
+        if row["status"] == "compatible":
+            evidence = row["evidence"]
+            if evidence.startswith("https://"):
+                assert evidence.startswith(
+                    "https://github.com/jeremylaratro/ad-lab-harness/blob/")
+            else:
+                assert (project / evidence).is_file()

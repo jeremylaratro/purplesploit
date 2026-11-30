@@ -1,0 +1,41 @@
+{
+  "schema": "purplesploit.ioc25.pair-review.v1",
+  "compatible": [
+    {
+      "source": "SHARE-LOOT",
+      "successor": "GENERIC-ALL",
+      "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "GENERIC-ALL",
+      "successor": "ADCS-ESC1",
+      "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "ADCS-ESC1",
+      "successor": "DCSYNC",
+      "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "SHARE-LOOT",
+      "successor": "ADCS-ESC1",
+      "evidence": "docs/reviews/PLAN004-AUTOPWN-FOUR-HOP-LIVE-29NOV2026.md"
+    },
+    {
+      "source": "LAPS",
+      "successor": "SAM-DUMP",
+      "evidence": "docs/reviews/IOC25-LAPS-SAM-PTH-THREE-HOP-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "SAM-DUMP",
+      "successor": "PASS-THE-HASH",
+      "evidence": "docs/reviews/IOC25-LAPS-SAM-PTH-THREE-HOP-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "UNCONSTRAINED-DELEG",
+      "successor": "PASS-THE-HASH",
+      "evidence": "https://github.com/jeremylaratro/ad-lab-harness/blob/b1b110170afdee2a301d6fc4e27224ccd74f2aaa/docs/reviews/IOC25-UNCONSTRAINED-PTH-CHAIN-30NOV2026.md"
+    }
+  ],
+  "terminal_without_product": ["GPO-ABUSE"]
+}
