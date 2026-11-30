@@ -196,7 +196,7 @@ class UnconstrainedDelegExecutor(ValidationExecutor):
             gate["op"] = "coerce"
 
         # 1) start the krbrelayx TGT-capture listener (non-blocking). UNVERIFIED.
-        listener_argv = ["krbrelayx.py", "--target", victim_dc]
+        listener_argv = ["krbrelayx", "--target", victim_dc]
         try:
             handle = ctx.proc_manager.start(listener_argv, cwd=str(out_dir))
         except OSError as exc:

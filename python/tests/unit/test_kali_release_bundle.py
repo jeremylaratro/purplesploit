@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import importlib.util
 import json
@@ -183,3 +184,35 @@ def test_source_copy_rejects_external_link(tmp_path):
     (root / "linked").symlink_to(external)
     with pytest.raises(bundle_tool.BundleError, match="missing or linked source"):
         bundle_tool._copy_source(root, tmp_path / "bundle", ["linked"])
+
+
+def test_release_inventory_covers_runtime_tool_commands():
+    """Keep new module and executor commands in the release inventory."""
+    root = SCRIPT.parents[1] / "python" / "purplesploit"
+    inventory = bundle_tool._spec(SCRIPT.parents[1] / "packaging" / "kali-extras.json")
+    declared = (
+        set(inventory["python_commands"])
+        | set(inventory["binary_commands"])
+        | set(inventory["source_commands"])
+        | set(inventory["kali_system_commands"])
+    )
+    missing = set()
+    for folder in (root / "modules", root / "validation" / "executors"):
+        for path in folder.rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Assign):
+                    continue
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    if any(isinstance(t, ast.Attribute) and t.attr == "tool_name" for t in node.targets):
+                        command = node.value.value
+                    else:
+                        continue
+                elif isinstance(node.value, ast.List) and node.value.elts and isinstance(node.value.elts[0], ast.Constant):
+                    if not any(isinstance(t, ast.Name) and (t.id == "argv" or t.id.endswith("_argv")) for t in node.targets):
+                        continue
+                    command = node.value.elts[0].value
+                else:
+                    continue
+                if isinstance(command, str) and command and not command.startswith("-") and command != "auto-enum" and command not in declared:
+                    missing.add(command)
+    assert not missing, f"undeclared runtime commands: {sorted(missing)}"
