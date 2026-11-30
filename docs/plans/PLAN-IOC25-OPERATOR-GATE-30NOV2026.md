@@ -34,11 +34,30 @@ No measured prevalence ranking is claimed.
    TUI must expose the same decisions and receipts.
 
 The existing `autopwn --execute` implements a gated automatic loop and has live
-three and four hop proofs. Existing `discover`, `run`, and `--as-cred` support
-manual individual hops. `creds add` prompts privately for an initial password
-or NT hash. **Gap:** there is no single reviewed route proposal and accept
-command spanning the scan and next execution. Both reviewed step-by-step and
-gated automatic hopping must reach the IOC exit check.
+three and four hop proofs. `autopwn --execute --review-hops` offers an
+operator-approved decision at every proposed single hop or composed path,
+including stop/skip, before execution; a gained identity starts a new scan.
+Existing `discover`, `run`, and `--as-cred` also support separate manual
+commands. `creds add` prompts privately for an initial password or NT hash.
+**Open:** the reviewed path needs live operator proof and a stable proposal ID
+with an exact copyable execution command if the operator wants scan and run
+as separate invocations. Both reviewed step-by-step and gated automatic
+hopping must pass the IOC evidence matrix.
+
+One current reviewed CLI invocation (replace all values with the engagement's):
+
+```sh
+purplesploit validate creds add --domain example.test --user analyst --output ./engagement
+purplesploit validate autopwn --domain example.test --dc-ip dc.example.test \
+  --scope-domain example.test --scope dc.example.test \
+  --output ./engagement --as-cred analyst@example.test \
+  --execute --yes --allow-destructive --review-hops
+```
+
+The second command first requires the global risk phrase, then a `yes`,
+`skip`, or `stop` for each proposed path. `--proof-only` uses temporary
+credentials and verified cleanup; `--retain-access` keeps supported access
+and private artifacts. Both remain subject to their existing safety gates.
 
 ## What counts as proved
 

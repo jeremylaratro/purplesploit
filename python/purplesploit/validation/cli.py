@@ -272,6 +272,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="run the EXECUTION loop (auto-executes mutating AD techniques). "
                               "Requires ALL of --yes --allow-destructive and a scope fence, "
                               "PLUS a typed risk acceptance (or --dangerous). Dry-run otherwise.")
+    autopwn.add_argument("--review-hops", action="store_true",
+                         help="after each scan, show a public proposed hop/path and "
+                              "require yes/skip/stop before execution; rescan after "
+                              "each verified identity gain")
     autopwn.add_argument("--proof-only", action="store_true",
                          help="roll back proved writes and keep gained credentials and "
                               "share loot in temporary private stores only for this "
@@ -430,6 +434,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                          "--no-collect-creds would prevent credential chaining")
         if args.bloodhound_rescan and args.no_bloodhound_rescan:
             parser.error("--bloodhound-rescan and --no-bloodhound-rescan conflict")
+        if args.review_hops and not args.execute:
+            parser.error("--review-hops requires autopwn --execute")
+        if args.review_hops and not sys.stdin.isatty():
+            parser.error("--review-hops requires an interactive terminal")
         # Phase 4b execution gate: enforce ALL of --execute --yes
         # --allow-destructive and a scope fence BEFORE build_config (which reads
         # files) or any identity re-scope. --dangerous bypasses ONLY the later
@@ -469,7 +477,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                                  bloodhound_source=args.bloodhound_zip,
                                  bloodhound_rescan=rescan,
                                  prefer_techniques=args.prefer_technique,
-                                 start_selector=args.as_cred)
+                                 start_selector=args.as_cred,
+                                 review_hops=args.review_hops)
                 status = 2 if report["status"] in (
                     "acceptance_declined", "execution_failed",
                     "start_credential_unavailable") else 0

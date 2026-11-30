@@ -152,7 +152,7 @@ class _CredentialHop(ValidationExecutor):
 
 
 def _run_identity_chain(tmp_path, monkeypatch, depth, *, unusable_at=None,
-                        incomplete_at=None, max_hops=None):
+                        incomplete_at=None, max_hops=None, review_answers=None):
     names = ["operator", "pivot_one", "pivot_two", "pivot_three"][:depth]
     secrets = {name: f"synthetic-secret-{index}-keep-private"
                for index, name in enumerate(names)}
@@ -192,10 +192,13 @@ def _run_identity_chain(tmp_path, monkeypatch, depth, *, unusable_at=None,
         # The real DCSync edge also resolves the domain name before replication.
         return RunResult(0)
 
+    answers = iter(review_answers or [])
     report = autopwn.execute(
         cfg, scope=[f"{DC},{HOST}"], runner=ExecRunner(tool),
         dangerous=True, warn_fn=lambda message: None,
         max_hops=depth if max_hops is None else max_hops,
+        review_hops=review_answers is not None,
+        prompt_fn=lambda message: next(answers),
     )
     public = json.dumps(report) + "".join(
         path.read_text() for path in tmp_path.glob("autopwn-*.jsonl"))
@@ -217,6 +220,41 @@ def test_each_gained_identity_is_rescanned_before_the_next_hop(
     assert len(calls) == 1
     stored = CredentialStore.from_config(cfg).list()
     assert [entry["principal"] for entry in stored] == [*scanned[1:], "krbtgt"]
+
+
+@pytest.mark.parametrize("depth", [2, 3, 4])
+def test_reviewed_mode_approves_each_path_before_identity_rescan(
+        tmp_path, monkeypatch, depth):
+    report, scanned, calls, hops, _ = _run_identity_chain(
+        tmp_path, monkeypatch, depth, review_answers=["yes"] * depth)
+    assert report["status"] == "goal_reached"
+    assert report["header"]["hop_approval"] == "per_path"
+    assert scanned == ["operator", "pivot_one", "pivot_two", "pivot_three"][:depth]
+    assert [event["technique"] for event in report["events"]
+            if event["outcome"] == "path_approved"] == [
+        *(hop.technique for hop in hops), "DCSYNC"]
+    assert len(calls) == 1
+
+
+def test_reviewed_mode_can_stop_before_any_hop(tmp_path, monkeypatch):
+    report, scanned, calls, _, cfg = _run_identity_chain(
+        tmp_path, monkeypatch, 2, review_answers=["stop"])
+    assert report["status"] == "operator_stopped"
+    assert report["executed_path"] == []
+    assert scanned == ["operator"]
+    assert not calls
+    assert CredentialStore.from_config(cfg).list() == []
+
+
+def test_reviewed_mode_can_skip_a_candidate_without_execution(tmp_path, monkeypatch):
+    report, scanned, calls, _, cfg = _run_identity_chain(
+        tmp_path, monkeypatch, 2, review_answers=["skip"])
+    assert report["status"] == "empty_frontier"
+    assert report["executed_path"] == []
+    assert scanned == ["operator"]
+    assert not calls
+    assert CredentialStore.from_config(cfg).list() == []
+    assert any(event["outcome"] == "path_declined" for event in report["events"])
 
 
 def test_unusable_credential_does_not_start_the_next_scan(tmp_path, monkeypatch):
@@ -371,6 +409,28 @@ def test_cli_exposes_operator_preference(tmp_path, monkeypatch):
     ])
     assert status == 0
     assert captured["prefer_techniques"] == ["GENERIC-ALL", "ADCS-ESC1"]
+
+
+def test_cli_exposes_reviewed_hop_mode(tmp_path, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(autopwn, "execute", lambda cfg, **kwargs:
+                        captured.update(kwargs) or
+                        {"status": "empty_frontier", "goal_reached": False})
+    assert cli.main(["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+                     "--scope", f"{DC},{HOST}", "--output", str(tmp_path),
+                     "--yes", "--allow-destructive", "--execute", "--dangerous",
+                     "--review-hops"]) == 0
+    assert captured["review_hops"] is True
+
+
+def test_cli_reviewed_mode_requires_an_interactive_terminal(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["autopwn", "--domain", "lab.example", "--dc-ip", DC,
+                  "--scope", f"{DC},{HOST}", "--output", str(tmp_path),
+                  "--yes", "--allow-destructive", "--execute", "--dangerous",
+                  "--review-hops"])
 
 
 @pytest.mark.parametrize("protocol", ["smb", "nfs"])

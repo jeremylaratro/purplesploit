@@ -514,7 +514,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             max_hops=1000, max_time=300, kill_file=None, params=None, runner=None,
             dangerous=False, warn_fn=None, prompt_fn=None, clock=time.monotonic,
             discover=None, bloodhound_source=None, bloodhound_rescan=False,
-            prefer_techniques=(), start_selector=None):
+            prefer_techniques=(), start_selector=None, review_hops=False):
     """Run the fenced, gated autopwn EXECUTION loop. Returns a PUBLIC-only report
     and writes a PUBLIC-only append-only audit (``autopwn.execute.v1``).
 
@@ -551,6 +551,9 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     base_cfg = cfg
     start_principal = cfg.username or ""
     warning = _execute_warning(fence, goal)
+    if review_hops:
+        warning = warning.replace("auto-executes mutating AD techniques",
+                                  "executes operator-approved AD techniques")
 
     events, path = [], []
     audit_stream = None
@@ -568,7 +571,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                   "principal": start_principal, "goal": goal, "fence": fence.public(),
                   "warning": warning, "accept_mode": accept_mode,
                   "access_lifecycle": "retain" if cfg.retain_access else "cleanup",
-                  "credential_lifecycle": "ephemeral" if cfg.proof_only else "persistent"}
+                  "credential_lifecycle": "ephemeral" if cfg.proof_only else "persistent",
+                  "hop_approval": "per_path" if review_hops else "automatic"}
         cfg.output_dir.mkdir(parents=True, exist_ok=True)
         audit = cfg.output_dir / ("autopwn-" + uuid.uuid4().hex + ".jsonl")
         audit_stream = audit.open('x', encoding='utf-8')
@@ -586,6 +590,31 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
         events.append(record)
         if audit_stream is not None:
             write(record)
+
+    def approve(steps):
+        """One public proposal for a single hop or an entire composed path."""
+        if not review_hops:
+            return True
+        public = [{"technique": step["technique"], "target": host_name(step["target"]),
+                   "principal": current["principal"], "mutating": step["mutating"],
+                   "predicted_effects": sorted(step["effects"])}
+                  for step in steps]
+        warn_fn("proposed_path " + json.dumps(public, sort_keys=True))
+        try:
+            answer = str(prompt_fn("Execute this proposed path? [yes/skip/stop]: ")).strip().casefold()
+        except (EOFError, KeyboardInterrupt):
+            raise _LoopHalt("operator_stopped") from None
+        if answer == "yes":
+            for step in public:
+                event("path_approved", technique=step["technique"],
+                      target=step["target"], in_scope=True)
+            return True
+        for step in public:
+            event("path_declined", technique=step["technique"],
+                  target=step["target"], in_scope=True)
+        if answer == "stop":
+            raise _LoopHalt("operator_stopped")
+        return False
 
     ctx_holder = [None]
     underlying = runner if runner is not None else SubprocessRunner()
@@ -608,7 +637,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
             # Budget / existing kill-file gate BEFORE anything is read or accepted.
             admission.check(expansion=True)
             # Risk acceptance BEFORE any mutating hop (and before any read).
-            warn_fn("\n*** autopwn EXECUTE -- DESTRUCTIVE, AUTONOMOUS ***")
+            warn_fn("\n*** autopwn EXECUTE -- DESTRUCTIVE, " +
+                    ("REVIEW EACH PATH ***" if review_hops else "AUTONOMOUS ***"))
             warn_fn(warning)
             if dangerous:
                 accept_mode = "dangerous"
@@ -721,7 +751,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 ctx_holder[0] = ctx
                                 goal_reached = _run_identity_hops(
                                     ctx, active_cfg, fence, admission, goal, params,
-                                    direct, store, frontier, visited, event, path, identity)
+                                    direct, store, frontier, visited, event, path,
+                                    identity, approve)
                                 if goal_reached:
                                     status = "goal_reached"
                                     break
@@ -769,7 +800,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                     _run_composed_paths(
                                         ctx, active_cfg, fence, admission, goal, params,
                                         verdicts, store, frontier, visited, event, path,
-                                        ctx_holder, identity))
+                                        ctx_holder, identity, approve))
                         if composed is True:
                             goal_reached = True
                             status = "goal_reached"
@@ -779,7 +810,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                         ctx_holder[0] = ctx
                         goal_reached = _run_identity_hops(
                             ctx, active_cfg, fence, admission, goal, params,
-                            verdicts, store, frontier, visited, event, path, identity)
+                            verdicts, store, frontier, visited, event, path,
+                            identity, approve)
                         if goal_reached:
                             status = "goal_reached"
                             break
@@ -922,7 +954,7 @@ def _persist_receipt(output_dir, hop_number, receipt):
 
 def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
                         verdicts, store, frontier, visited, event, path, ctx_holder,
-                        identity=None):
+                        identity=None, approve=None):
     """Execute causal capability paths while keeping their rollback deferred.
 
     Each candidate is independently fenced and budgeted. A failed path may be
@@ -991,6 +1023,11 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
                   if 1 < len(candidate) <= admission.max_hops - admission.expansions]
     for candidate in candidates:
         admission.check()
+        if approve is not None and not approve([
+                {"technique": edge.technique, "target": bindings[edge].host,
+                 "mutating": bool(edge.mutating), "effects": edge.eff}
+                for edge in candidate]):
+            continue
         executed.clear()
         collected = []
         chain_ctx = replace(ctx, output_dir=ctx.output_dir / ("autopwn-chain-" + uuid.uuid4().hex))
@@ -1054,7 +1091,8 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
 
 
 def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
-                       verdicts, store, frontier, visited, event, path, identity=None):
+                       verdicts, store, frontier, visited, event, path,
+                       identity=None, approve=None):
     """Try eligible hops until a new identity or the terminal goal is gained.
 
     Returns True iff the goal was reached. Raises :class:`_LoopHalt` to stop the
@@ -1097,6 +1135,12 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
             for dest in outside:
                 event("skipped_out_of_scope", technique=technique,
                       target=host_name(dest), in_scope=False)
+            continue
+        if approve is not None and not approve([{"technique": technique,
+                                                "target": host,
+                                                "mutating": bool(executor.mutating),
+                                                "effects": executor.eff}]):
+            attempted.add(key)
             continue
         admission.expand()                             # budget: count the hop
         attempted.add(key)

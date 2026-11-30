@@ -1426,6 +1426,28 @@ def test_composed_dirty_teardown_halts_autopwn(tmp_path, monkeypatch):
     assert any(event["outcome"] == "rollback_dirty_halt" for event in report["events"])
 
 
+def test_reviewed_mode_proposes_entire_composed_path_before_any_edge(
+        tmp_path, monkeypatch):
+    from .test_chain_engine import _FakeEdge
+
+    front = _FakeEdge("FRONT", {states.S0_USER_CREDS}, {states.DC_TGT},
+                      produce=Capability(states.DC_TGT, "ccache", "private-ticket"))
+    terminal = _FakeEdge("TERMINAL", {states.DC_TGT}, {states.S_DA})
+    by_name = {edge.technique: edge for edge in (front, terminal)}
+    monkeypatch.setattr(autopwn, "get_executor", by_name.get)
+    shown = []
+    report = run_exec(
+        tmp_path, lambda ctx, hosts: [Verdict(name, HOST) for name in by_name],
+        max_hops=2, review_hops=True, prompt_fn=lambda message: "stop",
+        warn_fn=shown.append)
+    assert report["status"] == "operator_stopped"
+    assert report["executed_path"] == []
+    proposal = next(text for text in shown if text.startswith("proposed_path "))
+    assert '"technique": "FRONT"' in proposal
+    assert '"technique": "TERMINAL"' in proposal
+    assert "private-ticket" not in proposal
+
+
 @pytest.mark.parametrize("new_identity_has_goal", [True, False])
 def test_composed_credential_pivots_before_old_identity_fallback(
         tmp_path, monkeypatch, new_identity_has_goal):
