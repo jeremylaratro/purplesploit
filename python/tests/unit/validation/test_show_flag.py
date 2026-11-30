@@ -428,6 +428,7 @@ def _coverage_params(case):
         "SILVER-TICKET": {"service_host": _DC},
         "DIAMOND-TICKET": {"forged_user": "Administrator"},
         "RBCD": {"new_computer": "operator_tmp"},
+        "UNCONSTRAINED-DELEG": {"unconstrained_host": "capture.example.test"},
         "NTLM-RELAY": {"mode": "smb_sam"},
     }.get(technique, {}).copy()
     if technique in _FORGERS:
@@ -504,6 +505,8 @@ class _CoverageRunner(CommandRunner):
         ctx.config.forge_key = "ab" * 32
         ctx.config.forge_key_kind = "aes"
         ctx.config.forge_key_nt = "cd" * 16
+        if self.technique == "UNCONSTRAINED-DELEG":
+            ctx.config.nt_hash = "cd" * 16
         ctx.proc_manager = _CoveragePM(self)
         ctx.share_reader_factory = lambda *args: _CoverageReader(self)
 
@@ -540,6 +543,12 @@ class _CoverageRunner(CommandRunner):
     def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None):
         self.calls.append(list(argv))
         tool = Path(argv[0]).name
+        if tool == "klist":
+            if "-s" in argv:
+                return RunResult(0, "")
+            return RunResult(0, "Ticket cache: FILE:captured.ccache\n"
+                             "Default principal: dc$@EXAMPLE.TEST\n\n"
+                             "krbtgt/EXAMPLE.TEST@EXAMPLE.TEST\n")
         if tool == "impacket-dacledit":
             return RunResult(0, "ACCESS ALLOWED ACE\nTrustee: operator  Rights: GenericAll\n")
         if tool == "bloodyAD":
