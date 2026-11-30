@@ -2,10 +2,12 @@
 
 `python -m purplesploit.validation.handoff_inventory --ioc25 --matrix` emits
 all 625 ordered pairs from the fixed IOC25 inventory. The reviewed data file
-records eighteen pairs with a live operator handoff and a reviewable evidence
+records nineteen pairs with a live operator handoff and a reviewable evidence
 document. This is a claim about those observed target and identity conditions,
-not a universal rule for any environment. The remaining 607 pairs are
-`unknown`; none is silently promoted from the broader registry's static
+not a universal rule for any environment. Twenty-five pairs are
+`incompatible` under the current proof-only GPO executor because it yields no
+typed access product. The remaining 581 pairs are `unknown`; none is silently
+promoted from the broader registry's static
 `candidate` signal.
 
 The reviewed pairs are:
@@ -17,6 +19,7 @@ The reviewed pairs are:
 | GENERIC-ALL | SHARE-LOOT | retained CIFS service ticket used on the issuing SMB host |
 | CONSTRAINED-DELEG-PT | SHARE-LOOT | issued CIFS service ticket used in a separate share scan and execution on that host |
 | RBCD | SHARE-LOOT | issued CIFS service ticket used in a separate share scan and execution on that host |
+| NTLM-RELAY | PASS-THE-HASH | separate SMB relay proposal yielded a host-local administrator hash, fresh scan and separate hash login; both independently scored proved |
 | GENERIC-ALL | GENERIC-ALL | two distinct ACL targets, separate scan and execution at each hop |
 | SHADOW-CREDS | GENERIC-ALL | isolated private hash handoff, separate scans and runs, both receipts scored proved |
 | ADCS-ESC1 | DCSYNC | reviewed NFS four-hop path |
@@ -32,9 +35,9 @@ The reviewed pairs are:
 | LSA-DUMP | GMSA-READ | member machine hash to DC LDAP, separate CLI commands |
 
 The current GPO-ABUSE executor returns a terminal proof without a reusable
-typed product. Its outgoing rows remain `unknown` with
-`terminal_no_typed_product`; this records an implementation gap without
-declaring that a future retained SYSTEM-access handoff is impossible. Other
+typed product. Its outgoing rows are `incompatible` with
+`terminal_no_typed_product` under the current executor contract. A future
+retained SYSTEM-access implementation would require a new review. Other
 `unknown` rows need a target-aware compatibility decision and, where the
 preconditions permit a handoff, a generic runtime test and live proof.
 

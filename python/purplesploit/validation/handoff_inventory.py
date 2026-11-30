@@ -60,7 +60,7 @@ def ioc25_reviewed_pairs() -> dict:
                               "evidence": compatible[key]})
             elif source in terminal:
                 pairs.append({"source": source, "successor": successor,
-                              "status": "unknown", "basis": "terminal_no_typed_product"})
+                              "status": "incompatible", "basis": "terminal_no_typed_product"})
             else:
                 pairs.append({"source": source, "successor": successor,
                               "status": "unknown", "basis": "handoff_not_yet_reviewed"})
