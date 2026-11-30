@@ -8,12 +8,14 @@ import argparse
 import json
 import shlex
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
 from .config import ValidationConfig
 from .credential_store import CredentialStore
-from .identity import credential_scope, CredentialScopeError
+from .identity import (credential_scope, CredentialScopeError,
+                       resolve_credential, derive_config)
 from .orchestrator import (ValidationOrchestrator, ConfirmationProvider, Choice,
                            AutoConfirm)
 from .executors import is_implemented, get_executor, IMPLEMENTED
@@ -127,7 +129,19 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
             kwargs[cfg_name] = val
     if getattr(args, "no_loot", False):
         kwargs["loot_enabled"] = False
-    return ValidationConfig(**kwargs)
+    config = ValidationConfig(**kwargs)
+    cleanup_selector = getattr(args, "cleanup_as_cred", None)
+    if cleanup_selector:
+        credential = resolve_credential(CredentialStore.from_config(config), cleanup_selector)
+        if credential["secret_type"] == "ccache":
+            raise CredentialScopeError("cleanup_cred_requires_password_or_key")
+        cleanup = derive_config(config, credential)
+        config = replace(config, cleanup_username=cleanup.username,
+                         cleanup_domain=cleanup.domain,
+                         cleanup_password=cleanup.password,
+                         cleanup_nt_hash=cleanup.nt_hash,
+                         cleanup_aes_key=cleanup.aes_key)
+    return config
 
 
 def build_inventory_config(args: argparse.Namespace) -> ValidationConfig:
@@ -180,6 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-collect-creds", action="store_true", help="disable recovered credential collection")
     p.add_argument("--as-cred", metavar="SELECTOR",
                    help="act as a stored credential: principal, principal@domain, or zero-based store index")
+    p.add_argument("--cleanup-as-cred", metavar="SELECTOR",
+                   help="use a separate stored password/hash/key only to verify CERTIFRIED "
+                        "computer cleanup; never used for the attack steps")
     p.add_argument("--aranum-bin", default="aranum")
     p.add_argument("--nmap", help="nmap output file for 'aranum run -i'")
     p.add_argument("--findings-json", help="pre-existing aranum findings.json (skip enum)")
@@ -446,6 +463,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             parser.error("--proposal binds the target and parameters; omit --target/--param")
         if not args.as_cred:
             parser.error("--proposal requires --as-cred")
+    if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn"}
+                                 or (args.command == "run" and args.technique != "CERTIFRIED")
+                                 or (args.command == "autopwn" and not args.execute)):
+        parser.error("--cleanup-as-cred is for CERTIFRIED run/chain or autopwn --execute")
     if args.command == "autopwn":
         if args.proof_only and args.retain_access:
             parser.error("--proof-only and --retain-access conflict")
@@ -516,8 +537,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         json.dump(report, sys.stdout, indent=2)
         sys.stdout.write('\n')
         return status
-    config = (build_inventory_config(args) if args.command == "adcs-inventory"
-              else build_config(args))
+    try:
+        config = (build_inventory_config(args) if args.command == "adcs-inventory"
+                  else build_config(args))
+    except CredentialScopeError as exc:
+        json.dump({"errors": [str(exc)]}, sys.stdout)
+        sys.stdout.write("\n")
+        return 2
     if args.as_cred is not None:
         try:
             with credential_scope(config, args.as_cred) as (active, credential):

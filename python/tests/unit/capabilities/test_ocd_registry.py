@@ -124,6 +124,6 @@ def test_subject_recipe_verification_does_not_inflate_broad_scope():
     by_key = {(row.category, row.subject): row for row in ocd.subject_coverage()}
     certifried = by_key[("know_vuln_auth", "Certifried (CVE-2022-26923)")]
     assert certifried.module_scope == "PARTIAL"
-    assert certifried.recipe_verified is False
+    assert certifried.recipe_verified is True
     assert by_key[("adcs", "Misconfigured Certificate Authority")].module_scope == "PARTIAL"
     assert by_key[("no_creds", "Poisoning")].module_scope == "UNMAPPED"

@@ -11,6 +11,7 @@ present OR a transport-failed read must NOT verify.
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
 
 from purplesploit.validation.config import ValidationConfig
@@ -170,6 +171,35 @@ def test_certifried_no_secret_in_receipt(tmp_path):
     assert "Kh@l3esi2024!" not in blob                       # operator password never stored
     assert _FAKE_NT_HASH not in blob                         # recovered NT hash never stored
     assert "certifried.pfx" not in blob and "certifried.ccache" not in blob  # key material paths
+
+
+def test_certifried_reads_live_certipy_saving_cache_marker(tmp_path):
+    live = "[*] Saving credential cache to 'meereen.ccache'\n"
+    assert get_executor("CERTIFRIED")._parse_ccache(live, tmp_path) == str(
+        tmp_path / "meereen.ccache")
+
+
+def test_certifried_reads_live_certipy_saving_pfx_marker(tmp_path):
+    live = "[*] Saving certificate and private key to 'meereen.pfx'\n"
+    assert get_executor("CERTIFRIED")._parse_pfx(live, tmp_path, "created") == str(
+        tmp_path / "meereen.pfx")
+
+
+def test_certifried_cleanup_identity_is_used_only_after_pkinit(tmp_path):
+    secret = secrets.token_hex(12)
+    cfg = _cfg(host_aliases=_ALIAS, cleanup_username="cleanup-admin",
+               cleanup_domain="essos.local", cleanup_password=secret)
+    _issued(tmp_path)
+    runner = _CertipyRunner(_script())
+    receipt = _run(cfg, tmp_path, runner)
+    create, request, auth, delete, read = runner.calls
+    assert create[create.index("-u") + 1] == "khal@essos.local"
+    assert request[request.index("-u") + 1] == f"{_NEW}$@essos.local"
+    assert "-pfx" in auth
+    assert delete[delete.index("-u") + 1] == "cleanup-admin@essos.local"
+    assert read[read.index("-u") + 1] == "cleanup-admin"
+    assert receipt["complete"] is True
+    assert secret not in json.dumps(receipt)
 
 
 # ================================================================= H2 non-vacuous rollback
