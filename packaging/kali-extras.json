@@ -75,6 +75,7 @@
     "impacket-wmiexec",
     "bloodhound-python",
     "hashcat",
+    "john",
     "klist",
     "ldapsearch",
     "nmap",
