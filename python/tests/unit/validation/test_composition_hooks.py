@@ -262,6 +262,7 @@ def test_esc8_standalone_still_destroys_inline(tmp_path):
 def test_certifried_composed_defers_and_teardown_deletes_computer(tmp_path):
     cfg = _cfg(host_aliases={_DC: {"host_id": "srv03"}})
     (tmp_path / "x.pfx").write_bytes(b"PFX")
+    (tmp_path / "dc01.ccache").write_bytes(b"CC")
     runner = _EnvRunner({"certipy-ad": RunResult(0, stdout=(
         "[*] Successfully created account\n"
         "[*] Saved certificate and private key to 'x.pfx'\n" + _auth_stdout()))})

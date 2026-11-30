@@ -505,7 +505,10 @@ class _CoverageRunner(CommandRunner):
         cc = ("ccache_base64", "Administrator", base64.b64encode(self.ticket).decode())
         if self.technique in _TICKETS or self.case == "GENERIC-ALL:rbcd":
             return [cc]
-        if self.technique in {"ESC8", "ESC11", "CERTIFRIED"}:
+        if self.technique == "CERTIFRIED":
+            return [("pfx_base64", "operator_tmp$", base64.b64encode(self.pfx).decode()),
+                    ("ccache_base64", "dc$", cc[2]), ("nt_hash", "dc$", self.nt)]
+        if self.technique in {"ESC8", "ESC11"}:
             return [("pfx_base64", "dc$", base64.b64encode(self.pfx).decode()),
                     ("ccache_base64", "dc$", cc[2]), ("nt_hash", "dc$", self.nt)]
         dumps = [("nt_hash", "EXAMPLE\\krbtgt", self.nt),
@@ -553,8 +556,9 @@ class _CoverageRunner(CommandRunner):
             if argv[1] == "auth":
                 (Path(cwd) / "dc.ccache").write_bytes(self.ticket)
                 principal = "Administrator" if self.technique == "ADCS-ESC1" else "dc$"
+                prefix = "[*] " if self.technique == "CERTIFRIED" else ""
                 return RunResult(0, "Got TGT\nSaved credential cache to 'dc.ccache'\n"
-                                 f"Got hash for '{principal}': {'00' * 16}:{self.nt}")
+                                 f"{prefix}Got hash for '{principal}': {'00' * 16}:{self.nt}")
         if tool == "impacket-addcomputer":
             return RunResult(0, "Successfully deleted computer account" if "-delete" in argv
                              else "Successfully added computer account")

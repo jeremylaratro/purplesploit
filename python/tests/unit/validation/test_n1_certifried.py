@@ -241,3 +241,46 @@ def test_certifried_req_fails_cleans_up_and_not_proved(tmp_path):
     assert any(c[1] == "account" and c[2] == "delete"
                for c in runner.calls if Path(c[0]).name == "certipy-ad")
     assert not any(c[1] == "auth" for c in runner.calls if Path(c[0]).name == "certipy-ad")
+
+
+def test_failed_pkinit_cannot_complete_after_certificate_issuance(tmp_path):
+    _issued(tmp_path)
+    script = _script(auth=RunResult(1, stdout="[-] not authenticated; Got TGT denied"))
+    receipt = _run(_cfg(), tmp_path, _CertipyRunner(script))
+    assert receipt["complete"] is False
+    assert receipt["terminal_fact"]["ok"] is False
+    assert "cert_auth_failed" in receipt["errors"]
+    assert receipt["mutation"]["rollback"]["verified"] is True
+
+
+def test_composed_failed_pkinit_has_no_dc_tgt_and_tears_down(tmp_path):
+    _issued(tmp_path)
+    runner = _CertipyRunner(_script(auth=RunResult(0, stdout="[-] not authenticated")))
+    ctx = _ctx(_cfg(), runner, tmp_path)
+    ctx.composed = True
+    edge = get_executor("CERTIFRIED")
+    result = edge.run_composable(ctx, _certifried_finding(),
+                                 overrides={"dc_fqdn": _DC_FQDN})
+    assert result.complete is False
+    assert all(cap.state != "DC_TGT" for cap in result.capabilities)
+    assert result.teardown_obligation is not None
+    assert edge.teardown(ctx, result.teardown_obligation)["verified"] is True
+
+
+def test_pkinit_positive_words_on_nonzero_exit_are_not_proof(tmp_path):
+    _issued(tmp_path)
+    script = _script(auth=RunResult(1, stdout="[*] Got TGT\n"))
+    receipt = _run(_cfg(), tmp_path, _CertipyRunner(script))
+    assert receipt["complete"] is False
+    assert receipt["terminal_fact"]["ok"] is False
+
+
+def test_authentication_as_created_computer_cannot_claim_dc(tmp_path):
+    _issued(tmp_path)
+    auth = RunResult(0, stdout=("[*] Got TGT\n"
+                                f"[*] Got hash for '{_NEW}$': {_FAKE_NT_HASH}\n"))
+    receipt = _run(_cfg(), tmp_path, _CertipyRunner(_script(auth=auth)))
+    assert receipt["complete"] is False
+    assert receipt["terminal_fact"]["ok"] is False
+    assert "cert_auth_failed" in receipt["errors"]
+    assert receipt["mutation"]["rollback"]["verified"] is True
