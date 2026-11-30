@@ -1,7 +1,11 @@
 """Fenced ESC1 candidate projection from Certipy and BloodHound observations."""
+from dataclasses import replace
+
 from purplesploit.core.attack_graph import AttackGraph, EdgeType, NodeType
 from purplesploit.validation import adcs_candidates, autopwn, bloodhound_candidates
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.inputs import PUBLIC_ENTITY
+from purplesploit.validation.findings import NormalizedFinding
 from purplesploit.validation.executors.base import (
     AuthorizedLabProvider, ExecutorContext, RunResult,
 )
@@ -209,6 +213,26 @@ def test_esc4_projection_requires_observed_writable_published_template(tmp_path,
     assert verdicts[0].candidate_params == {
         "template": "WRITABLE", "ca": "LAB-CA", "ca_host": "ca.lab.example",
         "target_host": "ca.lab.example", "impersonate": "da", "ldap_scheme": "ldap"}
+    manual_cfg = replace(cfg, allow_destructive=False)
+    manual_ctx = ExecutorContext(
+        manual_cfg, runner=object(), authorizer=AuthorizedLabProvider(True),
+        output_dir=tmp_path)
+    manual = adcs_candidates.project_esc4_verdicts(
+        manual_ctx, _graph(), manual_cfg, fence, {}, admission, require_auto=False)
+    assert len(manual) == 1 and not manual[0].eligible_for_autoexploit
+    assert set(manual[0].candidate_params) <= PUBLIC_ENTITY
+    finding = NormalizedFinding(
+        source={}, finding_id="esc4-bound", host="ca.lab.example",
+        technique="ADCS-ESC4", technique_class="adcs",
+        entity={"template": "WRITABLE", "ca": "LAB-CA",
+                "ca_host": "ca.lab.example"})
+    probe = adcs_candidates.probes.ADCSESC4Probe()
+    assert probe.check(manual_ctx, finding).viable is True
+    assert probe.check(manual_ctx, finding).unknown is False
+    finding.entity["ca"] = "OTHER-CA"
+    assert probe.check(manual_ctx, finding).viable is False
+    finding.entity.clear()
+    assert probe.check(manual_ctx, finding).unknown is True
     parse = adcs_candidates.parse_esc_templates
     assert parse(FIND_ESC4, "ESC4") == [("WRITABLE", "LAB-CA", "ca.lab.example")]
     assert parse(FIND_ESC4.replace("ESC4 : User", "OTHER : User"), "ESC4") == []

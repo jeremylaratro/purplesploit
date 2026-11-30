@@ -395,6 +395,23 @@ class ValidationOrchestrator:
                 from .bloodhound_candidates import acl_candidate_findings
                 observed.extend(acl_candidate_findings(
                     graph, self.config, hosts or (), params))
+                if "ADCS-ESC4" not in params:
+                    from .adcs_candidates import project_esc4_verdicts
+                    from .autopwn import Admission, PlanStopped
+                    try:
+                        esc4 = project_esc4_verdicts(
+                            self.context, graph, self.config, fence, params,
+                            Admission(max_time=max(60, self.config.tool_timeout_s * 2)),
+                            require_auto=False)
+                    except PlanStopped:
+                        esc4 = []
+                    for index, candidate in enumerate(esc4):
+                        observed.append(NormalizedFinding(
+                            source={}, finding_id=f"discover-ADCS-ESC4-{index}",
+                            host=candidate.host, technique="ADCS-ESC4",
+                            technique_class=get_executor("ADCS-ESC4").technique_class,
+                            entity=candidate.entity,
+                            _overrides=candidate.candidate_params))
                 graph_status = "complete"
         cands = discovery.candidate_findings(
             self.config, hosts, **({"params": params} if params else {}))
