@@ -44,7 +44,10 @@ def collect_identity_graph(cfg, runner, fence, timeout):
         if not cfg.use_kerberos_cache or not os.environ.get("KRB5CCNAME"):
             return None
         auth = ["-k", "-no-pass"]
-    argv = ["bloodhound-python", "-c", "ACL,Group,ObjectProps", "--zip",
+    # Container adds OU/GPO objects and their ACLs through LDAP.  Without it,
+    # BloodHound.py omits the GPO records entirely and policy-write discovery
+    # cannot see a directly held ACE.
+    argv = ["bloodhound-python", "-c", "ACL,Group,ObjectProps,Container", "--zip",
             "--disable-autogc", "-w", "1", "-d", cfg.domain,
             "-u", cfg.username, *auth, "-ns", nameserver, "-dc", dc,
             "-op", "collection"]

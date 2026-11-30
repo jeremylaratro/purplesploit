@@ -1643,7 +1643,8 @@ class GpoAbuseProbe(PreconditionProbe):
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         cfg = ctx.config
-        gpo_guid = (finding.entity or {}).get("gpo_guid") or ""
+        gpo_guid = ((getattr(finding, "_overrides", {}) or {}).get("gpo_guid")
+                    or (finding.entity or {}).get("gpo_guid") or "")
         trustee = cfg.username or ""
         gpo_dn = _gpo_object_dn(gpo_guid, cfg.domain)
         res = ctx.runner.run(dacledit_read_argv(cfg, gpo_dn, cfg.dc_ip),
