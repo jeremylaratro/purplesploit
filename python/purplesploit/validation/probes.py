@@ -749,6 +749,19 @@ class ADCSESC9Probe(_ADCSRequestProbe):
     esc = "ESC9"
 
 
+class ADCSESC9AccountRewriteProbe(_ADCSRequestProbe):
+    """Template marker does not establish A-to-B control or weak KDC mapping."""
+    technique = "ADCS-ESC9-ACCOUNT-REWRITE"
+    esc = "ESC9"
+
+    def check(self, ctx, finding):
+        result = super().check(ctx, finding)
+        if not result.viable:
+            return result
+        return ProbeResult(True, "A-to-B UPN write right and KDC mapping unconfirmed",
+                           result.evidence, unknown=True)
+
+
 class ADCSESC16Probe(_ADCSRequestProbe):
     technique = "ADCS-ESC16"
     esc = "ESC16"
@@ -1707,7 +1720,8 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
     ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC7PendingProbe,
     ADCSESC7OfficerProbe,
-    ADCSESC9Probe, ADCSESC10Probe, ADCSESC10AccountRewriteProbe,
+    ADCSESC9Probe, ADCSESC9AccountRewriteProbe,
+    ADCSESC10Probe, ADCSESC10AccountRewriteProbe,
     ADCSESC13Probe,
     ADCSESC15Probe,
     ADCSESC15ClientAuthProbe,
@@ -1825,7 +1839,8 @@ __all__ = [
     "NTDSDumpProbe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
     "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC7PendingProbe",
-    "ADCSESC9Probe", "ADCSESC10Probe", "ADCSESC10AccountRewriteProbe",
+    "ADCSESC9Probe", "ADCSESC9AccountRewriteProbe",
+    "ADCSESC10Probe", "ADCSESC10AccountRewriteProbe",
     "ADCSESC13Probe",
     "ADCSESC15Probe",
     "ADCSESC15ClientAuthProbe",

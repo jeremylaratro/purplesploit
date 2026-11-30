@@ -37,6 +37,7 @@ from .adcs_esc7 import ADCSESC7Executor
 from .adcs_esc7_pending import ADCSESC7PendingExecutor
 from .adcs_esc7_officer import ADCSESC7OfficerExecutor
 from .adcs_weak_mapping import ADCSESC9Executor, ADCSESC16Executor
+from .adcs_esc9_rewrite import ADCSESC9AccountRewriteExecutor
 from .adcs_esc10 import ADCSESC10Executor
 from .adcs_esc10_rewrite import ADCSESC10AccountRewriteExecutor
 from .adcs_esc15 import ADCSESC15Executor
@@ -87,7 +88,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     # ADCS T2 A2 -- template and CA changes (recipe-known; not yet lab-proven).
     ADCSESC4Executor, ADCSESC5Executor, ADCSESC7Executor, ADCSESC7PendingExecutor,
     ADCSESC7OfficerExecutor,
-    ADCSESC9Executor, ADCSESC16Executor,
+    ADCSESC9Executor, ADCSESC9AccountRewriteExecutor, ADCSESC16Executor,
     ADCSESC10Executor, ADCSESC10AccountRewriteExecutor,
     ADCSESC13Executor, ADCSESC15Executor,
     ADCSESC15ClientAuthExecutor,
@@ -151,7 +152,7 @@ __all__ = [
     "ConstrainedDelegExecutor", "OpenSharesExecutor", "ShadowCredsExecutor",
     "ADCSESC1Executor", "ADCSESC2Executor", "ADCSESC3Executor", "ADCSESC6Executor",
     "ADCSESC4Executor", "ADCSESC5Executor", "ADCSESC7Executor", "ADCSESC7PendingExecutor",
-    "ADCSESC9Executor", "ADCSESC16Executor",
+    "ADCSESC9Executor", "ADCSESC9AccountRewriteExecutor", "ADCSESC16Executor",
     "ADCSESC10Executor", "ADCSESC10AccountRewriteExecutor",
     "ADCSESC13Executor", "ADCSESC15Executor",
     "ADCSESC15ClientAuthExecutor",
