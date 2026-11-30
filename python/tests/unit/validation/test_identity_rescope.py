@@ -74,6 +74,16 @@ def test_derive_config_strips_matching_qualification_for_tool_auth(tmp_path, pri
     assert active.nt_hash == SECRET
 
 
+def test_netbios_realm_from_recovered_machine_keeps_engagement_dns_domain(tmp_path):
+    base = _base(tmp_path)
+    entry = {"principal": "EXAMPLE\\MEMBER$", "domain": "EXAMPLE",
+             "secret_type": "nthash", "value": SECRET}
+    active = derive_config(base, entry)
+    assert active.username == "MEMBER$"
+    assert active.domain == "example.test"
+    assert active.nt_hash == SECRET
+
+
 @pytest.mark.parametrize("selector", ["HOST$", "host$@OTHER.TEST", "0"])
 def test_machine_name_qualified_name_and_index(tmp_path, selector):
     base = _base(tmp_path)

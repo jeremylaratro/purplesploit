@@ -76,7 +76,14 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
         raise CredentialScopeError("as_cred_unsupported_secret_type")
     local_host = (credential.get("auth_host") or ""
                   if credential.get("auth_scope", "domain") == "local" else "")
-    domain = (base.domain if local_host else credential["domain"] or base.domain)
+    selected_domain = credential["domain"] or base.domain
+    # NetExec can report a domain account with the NetBIOS short realm while
+    # the engagement uses its DNS domain. Keep the configured DNS identity for
+    # this exact alias so downstream LDAP targets and proof facets stay bound.
+    same_short_realm = ("." in base.domain and
+                        selected_domain.casefold() ==
+                        base.domain.split(".", 1)[0].casefold())
+    domain = base.domain if local_host or same_short_realm else selected_domain
     username = credential["principal"]
     # Reveals retain the original UPN/DOMAIN\SAM identity for provenance and
     # store selection. Tool auth builders require the bare account because they
@@ -85,7 +92,8 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
         username = username.rsplit("\\", 1)[1]
     elif username.casefold().endswith("@" + domain.casefold()):
         username = username[:-(len(domain) + 1)]
-    elif "\\" in username and username.split("\\", 1)[0].casefold() == domain.casefold():
+    elif ("\\" in username and username.split("\\", 1)[0].casefold()
+          in {domain.casefold(), selected_domain.casefold()}):
         username = username.split("\\", 1)[1]
     fields["local_auth_host"] = local_host or None
     fields["local_auth_realm"] = credential["domain"] if local_host else None

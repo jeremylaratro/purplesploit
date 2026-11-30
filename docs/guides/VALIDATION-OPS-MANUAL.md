@@ -387,8 +387,9 @@ stays in a temporary workspace.
 
 Reads a gMSA managed-password NT hash through NetExec LDAP under an identity
 authorized by `msDS-GroupMSAMembership`. The hash stays in the private credential
-channel and can become the next chain identity. A separate read-only probe checks
-the active identity's entitlement; it never places the hash in a public result.
+channel and can become the next chain identity only after a separate LDAP login
+confirms it. A separate read-only probe checks the active identity's entitlement;
+it never places the hash in a public result. NetExec's workspace is temporary.
 
 - **Run:** `--target` selects `dc_host` (default `--dc-ip`); optional
   `--param gmsa_account=<name>` restricts the account.
@@ -397,8 +398,10 @@ the active identity's entitlement; it never places the hash in a public result.
     --domain <d> --dc-ip <ip> --user <entitled_user> --password <p> \
     --param gmsa_account=<name>
   ```
-- **Chain edge:** `pre={S0_user_creds}` → `eff={S_looted_creds}` plus a typed
-  NT-hash credential for the recovered account.
+- **Chain edge:** `pre={S0_user_creds,S_nt_hash_creds}` →
+  `eff={S_looted_creds,S_nt_hash_creds,S_gmsa_creds}` only for a separately
+  authenticated managed-password hash. An LSA-recovered machine hash can feed
+  this LDAP read when its account has the required gMSA permission.
 - **GOAD proof:** `braavos$` read `gmsaDragon$` on `dc03`; the recovered hash
   authenticated over LDAP. This read-only proof started with an already entitled
   machine identity.
