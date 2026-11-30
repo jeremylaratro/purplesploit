@@ -20,6 +20,7 @@ from .executors import is_implemented, get_executor, IMPLEMENTED
 from .executors.base import (AuthorizedLabProvider, ExecutorContext, SubprocessRunner,
                              ValidationPlan, SecretReveal)
 from .inputs import finding_from_inputs, InputError
+from .proposals import ProposalError, accept as accept_proposal
 from .engine import da_in_minutes, default_edges
 from . import states, proof
 from .orchestrator import ValidationOutcome
@@ -241,12 +242,17 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", parents=[shared], help="dispatch one technique")
     run.add_argument("technique", choices=sorted(IMPLEMENTED), type=str.upper)
     run.add_argument("--param", action="append", default=[], metavar="KEY=VALUE")
+    run.add_argument("--proposal", metavar="ID",
+                     help="accept a stored scan proposal after a fresh prerequisite check")
     discover = commands.add_parser("discover", parents=[shared],
                                    help="probe EVERY technique from the creds+scope; report "
                                         "viability (read-only), optionally auto-exploit the eligible set")
     discover.add_argument("--exploit", action="store_true",
                           help="auto-exploit the eligible techniques (verified + viable + complete + "
                                "non-mutating unless --allow-destructive); discovery alone is read-only")
+    discover.add_argument("--proposals", action="store_true",
+                          help="save reviewable, copyable run commands for viable verified candidates; "
+                               "requires --as-cred and a private output directory")
     inventory = commands.add_parser(
         "adcs-inventory",
         help="read-only Certipy CA/template inventory; save normalized JSON")
@@ -430,6 +436,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.command == "creds":
         return _creds(args)
+    if args.command == "discover" and args.proposals:
+        if args.exploit:
+            parser.error("--proposals is read-only and conflicts with --exploit")
+        if not args.as_cred:
+            parser.error("--proposals requires --as-cred")
+    if args.command == "run" and args.proposal:
+        if args.target or args.param:
+            parser.error("--proposal binds the target and parameters; omit --target/--param")
+        if not args.as_cred:
+            parser.error("--proposal requires --as-cred")
     if args.command == "autopwn":
         if args.proof_only and args.retain_access:
             parser.error("--proof-only and --retain-access conflict")
@@ -554,7 +570,8 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
             status = _score_exit(report.get("score", {}))
         elif args.command == "discover":
             report = orch.discover(list(args.target or []), exploit=args.exploit,
-                                   allow_destructive=args.allow_destructive)
+                                   allow_destructive=args.allow_destructive,
+                                   proposal_selector=args.as_cred if args.proposals else None)
             status = (_score_exit(report.get("score", {})) if report.get("exploited")
                       else 0)   # read-only discovery always exits 0; exploit exits on the score
 
@@ -563,8 +580,12 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
                 raise InputError("one_target_required")
             edge = get_executor(args.technique)
             params = _pairs(args.param)
-            finding = finding_from_inputs(orch.context, edge,
-                                          (args.target or [None])[0], params)
+            if args.proposal:
+                finding = accept_proposal(orch.context, proposal_id=args.proposal,
+                                          selector=args.as_cred, technique=args.technique)
+            else:
+                finding = finding_from_inputs(orch.context, edge,
+                                              (args.target or [None])[0], params)
             report = edge.run(orch.context, finding, params)
             path = proof.write_receipt(report, config.output_dir / "receipts" / (edge.technique + ".json"))
             score = orch.score([ValidationOutcome(edge.technique, finding.finding_id, path, report)])
@@ -595,7 +616,7 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
             config.output_dir.mkdir(parents=True, exist_ok=True)
             (config.output_dir / "chain-report.json").write_text(json.dumps(report, indent=2) + "\n")
             status = 0 if chain.reached else 1
-    except InputError as exc:
+    except (InputError, ProposalError) as exc:
         # InputError messages are constructed only from fixed codes/spec names.
         report, status = {"errors": [str(exc)]}, 2
     except Exception as exc:

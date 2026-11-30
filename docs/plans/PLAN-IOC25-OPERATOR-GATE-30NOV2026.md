@@ -43,9 +43,15 @@ Existing `discover`, `run`, and `--as-cred` also support separate manual
 commands. The interactive console's `validate` command now dispatches those
 same CLI paths and redacts its history entry. `creds add` prompts privately for
 an initial password or NT hash.
-**Open:** the new per-edge approval behavior needs live operator proof and a
-stable proposal ID with an exact copyable execution command if the operator
-wants scan and run as separate invocations. Both reviewed step-by-step and gated automatic
+`discover --proposals --as-cred SELECTOR` now saves a private 0600 proposal for
+each determined viable, complete, verified candidate and prints a stable ID plus
+an exact `run TECHNIQUE --proposal ID` command. The run reconstructs the bound
+host under the same stored identity, rechecks recipe/parameters, and repeats the
+read-only probe; changed evidence or context stops execution. The proposal
+contains only public binding fields and an evidence digest. Unverified and
+unknown candidates remain in discovery but receive no executable proposal.
+**Open:** the new per-edge approval behavior and separate-invocation proposal
+flow both need live operator proof. Both reviewed step-by-step and gated automatic
 hopping must pass the IOC evidence matrix.
 
 One current reviewed CLI invocation (replace all values with the engagement's):

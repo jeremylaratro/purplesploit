@@ -1,0 +1,166 @@
+"""Private, public-field-only handoff from a read-only scan to one reviewed run."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import stat
+from pathlib import Path
+
+from . import discovery
+from .executors import get_executor
+from .probes import probe_finding
+
+_ID = re.compile(r"^[0-9a-f]{20}$")
+
+
+class ProposalError(ValueError):
+    """A fixed-code error safe for a public CLI response."""
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _digest(value):
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+def _path(output_dir: Path, proposal_id: str) -> Path:
+    if not _ID.fullmatch(proposal_id):
+        raise ProposalError("invalid_proposal_id")
+    return output_dir / "proposals" / f"{proposal_id}.json"
+
+
+def offer(ctx, verdicts, *, selector: str, hosts: list[str]) -> list[dict]:
+    """Offer only determined, complete, verified candidates from the scan."""
+    if not selector:
+        raise ProposalError("proposal_requires_stored_identity")
+    findings = discovery.candidate_findings(ctx.config, hosts)
+    if len(findings) != len(verdicts):
+        raise ProposalError("proposal_scan_mismatch")
+    out = []
+    for finding, verdict in zip(findings, verdicts):
+        if not (
+            verdict.viable
+            and not verdict.unknown
+            and verdict.implemented
+            and verdict.verified_recipe
+            and not verdict.missing_params
+        ):
+            continue
+        # Do not persist probe evidence or arbitrary operator parameters. The
+        # digest binds acceptance to the public evidence shown in discovery.
+        body = {
+            "schema": "purplesploit.proposal.v1",
+            "domain": ctx.config.domain,
+            "dc_ip": ctx.config.dc_ip,
+            "principal": ctx.config.username,
+            "selector": selector,
+            "technique": finding.technique,
+            "host": finding.host,
+            "evidence_sha256": _digest(verdict.evidence),
+        }
+        proposal_id = _digest(body)[:20]
+        path = _path(ctx.config.output_dir, proposal_id)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory = path.parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o077:
+            raise ProposalError("proposal_store_unsafe")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            existing = load(ctx.config.output_dir, proposal_id)
+            if existing != body:
+                raise ProposalError("proposal_collision")
+        else:
+            with os.fdopen(fd, "w") as stream:
+                stream.write(_canonical(body) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        command = shlex.join(
+            [
+                "purplesploit",
+                "validate",
+                "run",
+                finding.technique,
+                "--domain",
+                ctx.config.domain,
+                "--dc-ip",
+                ctx.config.dc_ip,
+                "--output",
+                str(ctx.config.output_dir),
+                "--as-cred",
+                selector,
+                "--proposal",
+                proposal_id,
+            ]
+        )
+        out.append(
+            {
+                "id": proposal_id,
+                "technique": finding.technique,
+                "host": finding.host,
+                "command": command,
+            }
+        )
+    return out
+
+
+def load(output_dir: Path, proposal_id: str) -> dict:
+    path = _path(output_dir, proposal_id)
+    try:
+        directory = path.parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o077:
+            raise ProposalError("proposal_store_unsafe")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077:
+            os.close(fd)
+            raise ProposalError("proposal_store_unsafe")
+        if meta.st_size > 8192:
+            os.close(fd)
+            raise ProposalError("proposal_store_unsafe")
+        with os.fdopen(fd) as stream:
+            body = json.load(stream)
+    except ProposalError:
+        raise
+    except (OSError, ValueError, TypeError):
+        raise ProposalError("proposal_unavailable") from None
+    if not isinstance(body, dict) or _digest(body)[:20] != proposal_id:
+        raise ProposalError("proposal_invalid")
+    return body
+
+
+def accept(ctx, *, proposal_id: str, selector: str, technique: str):
+    """Recreate the scan binding and fail closed on identity/evidence drift."""
+    body = load(ctx.config.output_dir, proposal_id)
+    if (
+        body.get("schema") != "purplesploit.proposal.v1"
+        or body.get("domain") != ctx.config.domain
+        or body.get("dc_ip") != ctx.config.dc_ip
+        or body.get("principal") != ctx.config.username
+        or body.get("selector") != selector
+        or body.get("technique") != technique
+        or not isinstance(body.get("host"), str)
+    ):
+        raise ProposalError("proposal_context_changed")
+    finding = discovery.candidate_findings(ctx.config, [body["host"]])
+    matching = next((item for item in finding if item.technique == technique), None)
+    if matching is None or matching.host != body["host"]:
+        raise ProposalError("proposal_binding_changed")
+    edge = get_executor(technique)
+    if not edge.verified_recipe or discovery._missing_required(ctx, edge, matching):
+        raise ProposalError("proposal_recipe_unavailable")
+    probe = probe_finding(discovery._probe_ctx(ctx, discovery._PROBE_TIMEOUT_CAP), matching)
+    if (
+        probe is None
+        or not probe.viable
+        or probe.unknown
+        or _digest(probe.evidence) != body.get("evidence_sha256")
+    ):
+        raise ProposalError("proposal_stale")
+    return matching
