@@ -298,13 +298,32 @@ def build_verdicts(ctx, hosts, allow_destructive: bool = False,
     probe -- an unreadable prerequisite falls through (fail-safe)."""
     allow = bool(getattr(ctx.config, "allow_destructive", False) or allow_destructive)
     pctx = _probe_ctx(ctx, probe_timeout)
-    r = recon(pctx)                                          # shared, once
     if route_by_params:
         cands = candidate_findings(ctx.config, hosts, params=params, route_by_params=True)
     elif params:
         cands = candidate_findings(ctx.config, hosts, params=params)
     else:
         cands = candidate_findings(ctx.config, hosts)
+    local_host = ctx.config.local_auth_host
+    if local_host:
+        # A selected member-local credential cannot perform shared AD recon or
+        # generic technique probes. Only explicitly compatible host-local
+        # probes on its issuing member may receive the secret.
+        allowed = [i for i, finding in enumerate(cands)
+                   if get_executor(finding.technique).accepts_local_auth
+                   and finding.host.casefold().rstrip(".") == local_host.casefold().rstrip(".")]
+        probed = probes_mod.run_probes(pctx, [cands[i] for i in allowed])
+        by_index = dict(zip(allowed, probed))
+        return [_make_verdict(
+            ctx, finding,
+            viable=(by_index[i].viable if i in by_index and by_index[i] else False),
+            unknown=(by_index[i].unknown if i in by_index and by_index[i] else False),
+            reason=(by_index[i].reason if i in by_index and by_index[i]
+                    else "host-local credential unsupported for this target"),
+            evidence=(by_index[i].evidence if i in by_index and by_index[i] else {}),
+            allow=allow, overrides=(params or {}).get(finding.technique))
+            for i, finding in enumerate(cands)]
+    r = recon(pctx)                                          # shared, once
     verdicts: list[Optional[TechniqueVerdict]] = [None] * len(cands)
     to_probe: list[int] = []
     for i, finding in enumerate(cands):

@@ -246,6 +246,46 @@ def test_execute_rescans_from_selected_stored_identity(tmp_path):
     assert "private-pivot-auth" not in json.dumps(report) + audit_text(tmp_path)
 
 
+def test_selected_local_identity_scans_only_its_member_without_ad_graph(tmp_path, monkeypatch):
+    cfg = exec_cfg(tmp_path)
+    CredentialStore.from_config(cfg).upsert([Credential(
+        state=states.cred_for("MEMBER\\localadmin"), channel=CAP_PASSWORD,
+        value="private-local-auth", principal="MEMBER\\localadmin", domain="MEMBER",
+        secret_type="password", source_technique="LAPS",
+        auth_scope="local", auth_host=HOST)])
+    monkeypatch.setattr(autopwn, "collect_identity_graph", forbid)
+    scans = []
+
+    def scan(ctx, hosts):
+        scans.append((ctx.config.domain, ctx.config.local_auth_host, tuple(hosts)))
+        return []
+
+    runner = ExecRunner()
+    report = autopwn.execute(
+        cfg, scope=[DC, HOST], start_selector="0", discover=scan, runner=runner,
+        bloodhound_rescan=True, dangerous=True, warn_fn=lambda _: None)
+    assert report["status"] == "empty_frontier"
+    assert scans == [("lab.example", HOST, (HOST,))]
+    assert runner.calls == []
+    assert "private-local-auth" not in json.dumps(report) + audit_text(tmp_path)
+
+
+def test_local_start_rejects_domain_scope_enumeration_before_network(tmp_path):
+    cfg = exec_cfg(tmp_path)
+    CredentialStore.from_config(cfg).upsert([Credential(
+        state=states.cred_for("MEMBER\\localadmin"), channel=CAP_PASSWORD,
+        value="private-local-auth", principal="MEMBER\\localadmin", domain="MEMBER",
+        secret_type="password", source_technique="LAPS",
+        auth_scope="local", auth_host=HOST)])
+    runner = ExecRunner()
+    report = autopwn.execute(
+        cfg, scope=[DC, HOST], scope_enumerate=["lab.example"],
+        start_selector="0", discover=forbid, runner=runner,
+        dangerous=True, warn_fn=lambda _: None)
+    assert report["status"] == "local_scope_enumeration_unsupported"
+    assert runner.calls == []
+
+
 def test_declined_execute_does_not_read_selected_credential(tmp_path, monkeypatch):
     monkeypatch.setattr(CredentialStore, "load", forbid)
     report = autopwn.execute(

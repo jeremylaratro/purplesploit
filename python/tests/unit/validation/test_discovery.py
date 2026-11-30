@@ -109,6 +109,26 @@ def test_eligibility_gate(tmp_path, monkeypatch):
     assert v["SAM-DUMP"].eligible_for_autoexploit is True and v["SAM-DUMP"].mutating is False
 
 
+def test_host_local_discovery_skips_ad_recon_and_wrong_host_probes(tmp_path, monkeypatch):
+    host = "member.example.test"
+    cfg = _cfg(tmp_path, local_auth_host=host)
+    ctx = _ctx(cfg, tmp_path)
+    monkeypatch.setattr(discovery, "recon", lambda ctx: (_ for _ in ()).throw(
+        AssertionError("AD recon received a local credential")))
+    seen = []
+
+    def probe(ctx, findings, max_workers=8):
+        seen.extend((f.technique, f.host) for f in findings)
+        return [ProbeResult(viable=True, reason="local admin") for _ in findings]
+
+    monkeypatch.setattr(discovery.probes_mod, "run_probes", probe)
+    verdicts = discovery.build_verdicts(ctx, [host, "other.example.test"])
+    assert seen == [("SAM-DUMP", host)]
+    assert [(v.technique, v.host) for v in verdicts if v.eligible_for_autoexploit] == [
+        ("SAM-DUMP", host)]
+    assert all(not v.eligible_for_autoexploit for v in verdicts if v.host != host)
+
+
 def test_mutating_eligible_only_with_allow_destructive(tmp_path, monkeypatch):
     monkeypatch.setattr(discovery.probes_mod, "run_probes",
                         _fake_probes({"WRITE-DACL": ProbeResult(viable=True, reason="ok")},

@@ -626,6 +626,9 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
     bh_graph = None
 
     def in_fence_hosts(active_cfg):
+        if active_cfg.local_auth_host:
+            host = active_cfg.local_auth_host
+            return [host] if fence.contains(host) else []
         return sorted({h for h in (fence.hosts | fence.enumerated_hosts |
                        set(active_cfg.extra_targets)) if fence.contains(h)})
 
@@ -680,6 +683,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                     credential_scope(base_cfg, start_selector))
                 start_principal = base_cfg.username or ""
                 current["principal"] = start_principal
+            if base_cfg.local_auth_host and enum_domains:
+                raise PlanStopped("local_scope_enumeration_unsupported")
             # Resolve --scope-enumerate against the (fenced) DC, then persist the
             # header so the exact scope + accept-mode are recorded before any hop.
             boot_ctx = make_ctx(base_cfg)
@@ -726,7 +731,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             continue
                         event("identity_resumed" if identity.resume else
                               "identity_entered", in_scope=True)
-                        if bloodhound_rescan and goal == states.S_DA:
+                        if (bloodhound_rescan and goal == states.S_DA
+                                and not active_cfg.local_auth_host):
                             try:
                                 admission.check()
                                 remaining = min(active_cfg.tool_timeout_s,
@@ -744,7 +750,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 raise
                             except Exception:
                                 event("path_data_unavailable")
-                        if auto_discover and bh_graph is not None and goal == states.S_DA:
+                        if (auto_discover and bh_graph is not None and goal == states.S_DA
+                                and not active_cfg.local_auth_host):
                             direct = project_da_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission)
                             if direct:
@@ -762,7 +769,8 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                                 # If it fails cleanly, try other frontier identities.
                                 continue
                         verdicts = list(discover(ctx, in_fence_hosts(active_cfg)) or [])
-                        if auto_discover and bh_graph is not None and goal == states.S_DA:
+                        if (auto_discover and bh_graph is not None and goal == states.S_DA
+                                and not active_cfg.local_auth_host):
                             projected = project_esc1_verdicts(
                                 ctx, bh_graph, active_cfg, fence, params, admission)
                             projected.extend(project_esc2_verdicts(
@@ -776,13 +784,15 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                             if projected:
                                 event("path_candidates_projected")
                                 verdicts.extend(projected)
-                        if bh_graph is not None and goal == states.S_DA:
+                        if (bh_graph is not None and goal == states.S_DA
+                                and not active_cfg.local_auth_host):
                             projected = project_acl_verdicts(ctx, bh_graph, active_cfg,
                                                               params, admission)
                             if projected:
                                 event("path_candidates_projected")
                                 verdicts.extend(projected)
-                        if bh_graph is not None and goal == states.S_DA:
+                        if (bh_graph is not None and goal == states.S_DA
+                                and not active_cfg.local_auth_host):
                             ranked = BloodHoundRanker(bh_graph, active_cfg.domain).rank(
                                 verdicts, params)
                             if ranked != verdicts:
