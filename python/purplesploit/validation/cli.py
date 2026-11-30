@@ -195,8 +195,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--as-cred", metavar="SELECTOR",
                    help="act as a stored credential: principal, principal@domain, or zero-based store index")
     p.add_argument("--cleanup-as-cred", metavar="SELECTOR",
-                   help="use a separate stored password/hash/key only to verify CERTIFRIED "
-                        "computer cleanup; never used for the attack steps")
+                   help="use a separate stored password/hash/key for verified "
+                        "CERTIFRIED or NTLM-RELAY LDAP cleanup; never used for attack steps")
     p.add_argument("--aranum-bin", default="aranum")
     p.add_argument("--nmap", help="nmap output file for 'aranum run -i'")
     p.add_argument("--findings-json", help="pre-existing aranum findings.json (skip enum)")
@@ -464,9 +464,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not args.as_cred:
             parser.error("--proposal requires --as-cred")
     if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn"}
-                                 or (args.command == "run" and args.technique != "CERTIFRIED")
+                                 or (args.command == "run" and args.technique not in
+                                     {"CERTIFRIED", "NTLM-RELAY"})
                                  or (args.command == "autopwn" and not args.execute)):
-        parser.error("--cleanup-as-cred is for CERTIFRIED run/chain or autopwn --execute")
+        parser.error("--cleanup-as-cred is for CERTIFRIED or NTLM-RELAY run, "
+                     "chain, or autopwn --execute")
     if args.command == "autopwn":
         if args.proof_only and args.retain_access:
             parser.error("--proof-only and --retain-access conflict")

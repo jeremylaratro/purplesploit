@@ -38,6 +38,14 @@ from .recommend import resolve_params
 from purplesploit.interop.bloodhound import import_bloodhound
 
 
+def _resolved_mutating(executor, ctx, finding, overrides=None):
+    """Use the selected recipe variant for operator warnings and retention gates."""
+    try:
+        return bool(executor.mutating_for(executor._params(ctx, finding, overrides)))
+    except (KeyError, TypeError, ValueError):
+        return True  # unknown recipe state must not bypass a mutation gate
+
+
 def host_name(value):
     """Lexical fence only: no DNS, aliases, suffix tricks, URLs or tool options."""
     if not isinstance(value, str):
@@ -1025,7 +1033,8 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
         if approve is not None:
             decision = approve([{"technique": edge.technique,
                                  "target": finding.host,
-                                 "mutating": bool(edge.mutating),
+                                 "mutating": _resolved_mutating(edge, edge_ctx, finding,
+                                                                 finding._overrides),
                                  "effects": edge.eff}], display=False)
             if decision != "yes":
                 declined.add(verdict_keys[edge])
@@ -1050,7 +1059,8 @@ def _run_composed_paths(ctx, active_cfg, fence, admission, goal, params,
         if approve is not None:
             approve([
                 {"technique": edge.technique, "target": bindings[edge].host,
-                 "mutating": bool(edge.mutating), "effects": edge.eff}
+                 "mutating": _resolved_mutating(edge, ctx, bindings[edge],
+                                                 bindings[edge]._overrides), "effects": edge.eff}
                 for edge in candidate], prompt=False)
         executed.clear()
         collected = []
@@ -1152,16 +1162,17 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
         if not (executor.can_gain_identity(ctx) or executor.can_refresh_identity(ctx)
                 or reaches_goal):
             continue
-        if active_cfg.retain_access and executor.mutating and not executor.retention_supported:
-            event("retention_unsupported", technique=technique, target=host,
-                  in_scope=True)
-            continue
         finding = NormalizedFinding(source={}, finding_id="autopwn-" + str(technique),
                                     host=host, technique=technique,
                                     technique_class=executor.technique_class,
                                     entity=getattr(verdict, "entity", {}) or {})
         overrides = {**(params.get(technique) or {}),
                      **(getattr(verdict, "candidate_params", None) or {})}
+        mutating = _resolved_mutating(executor, ctx, finding, overrides)
+        if active_cfg.retain_access and mutating and not executor.retention_supported:
+            event("retention_unsupported", technique=technique, target=host,
+                  in_scope=True)
+            continue
         specs = executor.param_specs(ctx, finding)
         vals = {s.name: overrides.get(s.name, s.recommended) for s in specs}
         # Fence EVERY resolved destination at dispatch; out-of-fence -> never run.
@@ -1174,7 +1185,7 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
             continue
         if approve is not None:
             decision = approve([{"technique": technique, "target": host,
-                                 "mutating": bool(executor.mutating),
+                                 "mutating": mutating,
                                  "effects": executor.eff}])
             if decision == "stop":
                 raise _LoopHalt("operator_stopped")
@@ -1203,7 +1214,7 @@ def _run_identity_hops(ctx, active_cfg, fence, admission, goal, params,
                 (cap.secret or goal == states.S_DOMAIN_HASHES)
                 for cap in collected)
         entry = {"technique": technique, "target": host, "principal": principal,
-                     "mutating": bool(executor.mutating), "rollback": rollback,
+                     "mutating": mutating, "rollback": rollback,
                      "complete": complete, "reached_goal": reaches_goal and complete}
         receipt_ref = _persist_receipt(ctx.output_dir, len(path) + 1, receipt)
         if receipt_ref:

@@ -165,7 +165,7 @@ class TechniqueVerdict:
 
 
 def _eligible(executor, recipe_verified: bool, viable: bool, unknown: bool,
-              missing: list, allow_destructive: bool) -> bool:
+              missing: list, allow_destructive: bool, mutating: bool = False) -> bool:
     """The auto-exploit gate (plan review): only a determined-viable, complete, verified,
     non-mutating (unless allowed) technique is auto-fired."""
     if not is_implemented(executor.technique):
@@ -176,7 +176,7 @@ def _eligible(executor, recipe_verified: bool, viable: bool, unknown: bool,
         return False
     if missing:                                          # review #3: complete target only
         return False
-    if (executor.mutating or getattr(executor, "destructive", False)) and not allow_destructive:
+    if (mutating or getattr(executor, "destructive", False)) and not allow_destructive:
         return False                                     # review #1: no AD mutation without opt-in
     return True
 
@@ -278,16 +278,20 @@ def _make_verdict(ctx, finding, viable, unknown, reason, evidence, allow,
     ex = get_executor(finding.technique)
     missing = _missing_required(ctx, ex, finding, overrides)
     try:
-        recipe_verified = ex.verified_recipe_for(ex._params(ctx, finding, overrides))
+        resolved = ex._params(ctx, finding, overrides)
+        recipe_verified = ex.verified_recipe_for(resolved)
+        mutating = ex.mutating_for(resolved)
     except (KeyError, TypeError, ValueError):
         recipe_verified = False
+        mutating = ex.mutating
     return TechniqueVerdict(
         technique=finding.technique, technique_class=finding.technique_class, host=finding.host,
         viable=viable, unknown=unknown, reason=reason, evidence=evidence,
         implemented=is_implemented(finding.technique), verified_recipe=recipe_verified,
-        mutating=ex.mutating, destructive=getattr(ex, "destructive", False),
+        mutating=mutating, destructive=getattr(ex, "destructive", False),
         missing_params=missing,
-        eligible_for_autoexploit=_eligible(ex, recipe_verified, viable, unknown, missing, allow))
+        eligible_for_autoexploit=_eligible(ex, recipe_verified, viable, unknown,
+                                          missing, allow, mutating))
 
 
 def build_verdicts(ctx, hosts, allow_destructive: bool = False,

@@ -524,6 +524,10 @@ class ValidationExecutor(ABC):
         """Whether this resolved recipe variant has independent proof."""
         return self.verified_recipe
 
+    def mutating_for(self, params: dict[str, ParamValue]) -> bool:
+        """Whether this resolved recipe writes state (variant-specific when needed)."""
+        return self.mutating
+
     def can_gain_identity(self, ctx: ExecutorContext) -> bool:
         """Whether this execution can leave a reusable authentication identity."""
         return self.recovers_credentials
@@ -628,7 +632,7 @@ class ValidationExecutor(ABC):
         return ValidationPlan(
             technique=self.technique, technique_class=self.technique_class,
             target=self.target_identity(ctx, finding, params),
-            mutating=self.mutating, terminal_kind=self.terminal_kind,
+            mutating=self.mutating_for(params), terminal_kind=self.terminal_kind,
             params=params, steps_preview=self.steps_preview(ctx, finding, params),
             verified_recipe=self.verified_recipe_for(params), recipe_ref=self.recipe_ref,
             finding_summary=finding.summary(),
@@ -650,7 +654,8 @@ class ValidationExecutor(ABC):
                         "complete": False, "errors": ["local_credential_unsupported"]}
             ctx._last_artifact = artifact
             return artifact
-        if ctx.config.retain_access and self.mutating and not self.retention_supported:
+        if (ctx.config.retain_access and self.mutating_for(params)
+                and not self.retention_supported):
             artifact = {"steps": [], "gate": {"classifier": "not_required", "op": None},
                         "mutation": {"applied": False}, "terminal_fact": None,
                         "complete": False, "errors": ["retention_unsupported"]}

