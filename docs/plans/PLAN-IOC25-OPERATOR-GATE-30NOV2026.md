@@ -86,6 +86,11 @@ nonroot tool install remains a packaging gap.
 The DCSYNC and NTDS-DUMP read-only probes now recognize NetExec's multi-line
 `memberOf` result rows. A live administrator scan offered each as a separate
 proposal, and separate runs of both scored proved in the independent harness.
+Direct same-domain group GenericAll/GenericWrite edges now bind `ADD-MEMBER`
+group proposals. A disposable ACL fixture passed fresh scan, direct probe,
+separate proposal execution, membership readback, verified rollback, and
+independent fixture cleanup; ordinary tested identities had no natural group
+edge in this lab.
 The LSA-DUMP → GMSA-READ producer/consumer pair also passed distinct manual
 scan, proposal, run, and rescan invocations, including a final rescan as the
 recovered gMSA identity; both receipts scored proved.
