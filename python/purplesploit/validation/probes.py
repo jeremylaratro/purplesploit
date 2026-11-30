@@ -1443,6 +1443,21 @@ class ADCSESC14Probe(PreconditionProbe):
         )
 
 
+class ADCSESC14BProbe(PreconditionProbe):
+    technique = "ADCS-ESC14-B"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        cfg = ctx.config
+        has_auth = bool(cfg.username and (cfg.password or cfg.nt_hash))
+        has_ca_host = bool(finding.host or (finding.entity or {}).get("ca_host"))
+        return ProbeResult(
+            viable=has_auth and has_ca_host,
+            unknown=True,
+            reason="requires an existing RFC822 target mapping and a compatible template/KDC",
+            evidence={"has_auth": has_auth, "has_ca_host": has_ca_host},
+        )
+
+
 class CAKeyBackupProbe(PreconditionProbe):
     technique = "CA-KEY-BACKUP"
 
@@ -1736,7 +1751,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     ForceChangePasswordProbe, GenericAllProbe, GpoAbuseProbe,
     # T4 (26NOV2026) -- Kerberos ticket forging (key-availability probes).
     GoldenTicketProbe, CAKeyBackupProbe, GoldenCertProbe, SilverTicketProbe, DiamondTicketProbe, SapphireTicketProbe,
-    ADCSESC14Probe,
+    ADCSESC14Probe, ADCSESC14BProbe,
     # SHARELOOT S1 (27NOV2026) -- read-only SMB share discovery + crawl.
     ShareLootProbe,
     # T6 (27NOV2026) -- delegation extras (config-only applicability checks).
@@ -1850,4 +1865,5 @@ __all__ = [
     "WriteDaclProbe", "WriteOwnerProbe", "AddMemberProbe", "TargetedKerberoastProbe",
     "ForceChangePasswordProbe", "GenericAllProbe", "GpoAbuseProbe",
     "GoldenTicketProbe", "SilverTicketProbe", "DiamondTicketProbe", "SapphireTicketProbe",
+    "ADCSESC14BProbe",
 ]

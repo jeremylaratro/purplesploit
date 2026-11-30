@@ -378,7 +378,7 @@ def test_registry_covers_all_implemented_techniques():
         "GENERIC-ALL", "GPO-ABUSE",                              # T3: ACL edges (all 7)
         "GOLDEN-TICKET", "GOLDEN-CERT", "SILVER-TICKET",         # T4: forging
         "CA-KEY-BACKUP",                                        # CA signing-key producer
-        "ADCS-ESC14",                                           # explicit certificate mapping
+        "ADCS-ESC14", "ADCS-ESC14-B",                           # explicit certificate mapping
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
         "SHARE-LOOT", "GMSA-READ", "SAM-DUMP", "LSA-DUMP",     # credential reads
         "PASS-THE-HASH",                                         # NT-hash login

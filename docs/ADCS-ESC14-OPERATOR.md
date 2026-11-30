@@ -44,6 +44,9 @@ purplesploit validate run DCSYNC \
   --output ./validation-run --yes
 ```
 
+Scenario B, which uses a pre-existing RFC822 mapping and a temporary victim
+mail change, has its own [operator command](ADCS-ESC14-B-OPERATOR.md).
+
 For a gated automatic scan → execute → rescan loop, give the same selectors to
 `autopwn` and fence every destination. The engine can consume the ESC14 ticket
 and continue under the target identity when discovery finds a compatible next
