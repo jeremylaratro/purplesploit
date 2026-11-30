@@ -737,6 +737,41 @@ class ADCSESC4Probe(_ADCSRequestProbe):
     technique = "ADCS-ESC4"
     esc = "ESC4"
 
+    def check(self, ctx, finding):
+        from .adcs_candidates import parse_esc_templates
+
+        entity = finding.entity or {}
+        template = str(entity.get("template") or "")
+        ca = str(entity.get("ca") or "")
+        ca_host = str(entity.get("ca_host") or "").rstrip(".")
+        evidence = {"template": template or None, "ca": ca or None,
+                    "ca_host": ca_host or None, "esc": self.esc}
+        res = _certipy_find(ctx, vulnerable=True)
+        text = _text(res)
+        if _tool_errored(res) or res.returncode != 0 or not text.strip():
+            return ProbeResult(True, "ESC4 inventory unreadable -> review",
+                               evidence, unknown=True)
+        if _RE_CA_NONE.search(text):
+            return ProbeResult(False, "no Certificate Authority found -> skip",
+                               {**evidence, "confirmed": False})
+        observed = parse_esc_templates(text, "ESC4")
+        if not (template and ca and ca_host):
+            return ProbeResult(True, "ESC4 template/issuer binding incomplete -> review",
+                               evidence, unknown=True)
+        confirmed = any(
+            item[0].casefold() == template.casefold()
+            and item[1].casefold() == ca.casefold()
+            and item[2].casefold() == ca_host.casefold()
+            for item in observed)
+        if confirmed:
+            return ProbeResult(True, "observed writable ESC4 template and issuing CA match",
+                               {**evidence, "confirmed": True})
+        if observed or _RE_NO_VULN.search(text):
+            return ProbeResult(False, "ESC4 template/issuer binding no longer matches",
+                               {**evidence, "confirmed": False})
+        return ProbeResult(True, "ESC4 inventory inconclusive -> review",
+                           evidence, unknown=True)
+
 
 class ADCSESC5Probe(PreconditionProbe):
     """Read the selected PKI object's DACL; no PKI object is changed."""

@@ -86,6 +86,10 @@ live proposal run recovered a password, authenticated as the target, verified
 SPN removal, and supported a separate scan as the gained identity. Its new
 target is absent from the existing harness truth facet, and the clean Kali
 nonroot tool install remains a packaging gap.
+Fresh BloodHound data and an exact writable-template/issuing-CA inventory now
+also offer manual `ADCS-ESC4` proposals. A separate scan/run/rescan/run path
+proved `ADCS-ESC4 → DCSYNC` with independent scoring of both receipts,
+template restoration, and a private credential handoff.
 The graph also offers Shadow Credentials on an observed GenericAll user edge
 after an independent DACL and PKINIT probe. An isolated live operator session
 proved `SHADOW-CREDS → GENERIC-ALL` through separate scan/run/rescan commands;

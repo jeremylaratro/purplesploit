@@ -235,7 +235,7 @@ def parse_esc7_officer(text, account, template_name=None):
 
 
 def _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
-                              technique, esc, limit=8):
+                              technique, esc, limit=8, require_auto=True):
     """Produce only fully observed, in-fence template-request candidates."""
     if not cfg.username or graph is None:
         return []
@@ -313,10 +313,11 @@ def _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
                 entity=entity)
             verdict = discovery._make_verdict(
                 ctx, finding, True, False, "observed_" + esc.casefold() + "_template_and_ca",
-                {esc.casefold() + "_confirmed": True}, True, {**operator, **bound})
+                {esc.casefold() + "_confirmed": True}, require_auto,
+                {**operator, **bound})
             verdict.candidate_params = bound
             verdict.entity = entity
-            if verdict.eligible_for_autoexploit:
+            if not require_auto or verdict.eligible_for_autoexploit:
                 out.append(verdict)
     return out
 
@@ -336,9 +337,10 @@ def project_esc3_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
                                      "ADCS-ESC3", "ESC3", limit)
 
 
-def project_esc4_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):
+def project_esc4_verdicts(ctx, graph, cfg, fence, params, admission, limit=8,
+                          require_auto=True):
     return _project_request_verdicts(ctx, graph, cfg, fence, params, admission,
-                                     "ADCS-ESC4", "ESC4", limit)
+                                     "ADCS-ESC4", "ESC4", limit, require_auto)
 
 
 def project_esc7_officer_verdicts(ctx, graph, cfg, fence, params, admission, limit=8):

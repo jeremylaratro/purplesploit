@@ -327,7 +327,13 @@ class _FindRunner(CommandRunner):
 @pytest.mark.parametrize("mode", ["positive", "negative", "unknown", "error"])
 def test_esc4_precondition_probes(tmp_path, mode):
     ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC4", _ESC4Runner())
-    text = {"positive": "Certificate Templates\nESC4-Template\n[!] ESC4",
+    text = {"positive": ("Certificate Authorities\n"
+                         "  0\n    CA Name : EXAMPLE-CA\n"
+                         "    DNS Name : ca.example.test\n"
+                         "Certificate Templates\n"
+                         "  0\n    Template Name : ESC4-Template\n"
+                         "    Certificate Authorities : EXAMPLE-CA\n"
+                         "      ESC4 : User has dangerous permissions.\n"),
             "negative": "Certipy\nFound 0 certificate authorities",
             "unknown": "Certificate Templates\nOther-Template ESC1",
             "error": "Certificate Templates\nESC4-Template\nESC4"}[mode]
