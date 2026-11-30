@@ -177,10 +177,13 @@ def test_laps_unknown_on_read_error(tmp_path):
 
 # ================================================================= CONSTRAINED-DELEG-PT
 def _deleg_finding(host="winterfell.north.sevenkingdoms.local"):
-    return map_finding({
+    finding = map_finding({
         "finding_id": "AR-d1", "host": host, "category": "delegation", "severity": "high",
         "line": f"msDS-AllowedToDelegateTo cifs/{host} (constrained delegation) on {host}",
     })
+    finding.entity.update({"deleg_principal": "jon.snow", "target_spn": f"cifs/{host}",
+                           "target_host": host})
+    return finding
 
 
 def test_deleg_viable_full_protocol_transition(tmp_path):
@@ -196,15 +199,35 @@ def test_deleg_viable_full_protocol_transition(tmp_path):
     assert "full S4U" in pr.reason
 
 
-def test_deleg_viable_with_caveat_no_protocol_transition(tmp_path):
+def test_deleg_viable_when_bound_cifs_spn_is_second_ldap_value(tmp_path):
+    out = ("sAMAccountName: jon.snow\n"
+           "msDS-AllowedToDelegateTo: HTTP/winterfell.north.sevenkingdoms.local\n"
+           "msDS-AllowedToDelegateTo: cifs/winterfell.north.sevenkingdoms.local\n"
+           "userAccountControl: 16777728\n")
+    pr = get_probe("CONSTRAINED-DELEG-PT").check(
+        _ctx(_cfg(), _Runner(RunResult(0, stdout=out)), tmp_path), _deleg_finding())
+    assert pr.viable is True and pr.unknown is False
+
+
+def test_deleg_not_viable_without_protocol_transition(tmp_path):
     out = ("sAMAccountName: jon.snow\n"
            "msDS-AllowedToDelegateTo: cifs/winterfell.north.sevenkingdoms.local\n"
            "userAccountControl: 512\n")                       # a2d set but no PT bit
     pr = get_probe("CONSTRAINED-DELEG-PT").check(
         _ctx(_cfg(), _Runner(RunResult(0, stdout=out)), tmp_path), _deleg_finding())
-    assert pr.viable is True and pr.unknown is False          # still viable (with caveat)
+    assert pr.viable is False and pr.unknown is False
     assert pr.evidence["protocol_transition"] is False
-    assert "RBCD/coercion pivot" in pr.reason
+    assert "protocol transition absent" in pr.reason
+
+
+def test_deleg_not_viable_when_bound_spn_differs_from_ldap(tmp_path):
+    out = ("sAMAccountName: jon.snow\n"
+           "msDS-AllowedToDelegateTo: cifs/other.lab.example\n"
+           "userAccountControl: 16777728\n")
+    pr = get_probe("CONSTRAINED-DELEG-PT").check(
+        _ctx(_cfg(), _Runner(RunResult(0, stdout=out)), tmp_path), _deleg_finding())
+    assert pr.viable is False and pr.unknown is False
+    assert "does not match LDAP" in pr.reason
 
 
 def test_deleg_not_viable_no_allowed_to_delegate_to(tmp_path):

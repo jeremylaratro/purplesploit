@@ -348,7 +348,8 @@ class ValidationOrchestrator:
                     entity={}, _overrides=candidate["params"]))
         if (proposal_selector and not self.config.local_auth_host
                 and not self.config.service_auth_host):
-            from .ldap_candidates import account_candidates, computer_candidates
+            from .ldap_candidates import (account_candidates, computer_candidates,
+                                          constrained_delegation_candidates)
             for index, candidate in enumerate(account_candidates(
                     self.context, hosts or [self.config.dc_ip])):
                 tech = candidate["technique"]
@@ -368,6 +369,15 @@ class ValidationOrchestrator:
                         host=candidate["host"], technique="LAPS",
                         technique_class=get_executor("LAPS").technique_class,
                         entity={"computer_name": candidate["params"]["computer_name"]},
+                        _overrides=candidate["params"]))
+            if "CONSTRAINED-DELEG-PT" not in params:
+                for index, candidate in enumerate(constrained_delegation_candidates(
+                        self.context, hosts or [self.config.dc_ip])):
+                    observed.append(NormalizedFinding(
+                        source={}, finding_id=f"discover-CONSTRAINED-DELEG-PT-{index}",
+                        host=candidate["host"], technique="CONSTRAINED-DELEG-PT",
+                        technique_class=get_executor("CONSTRAINED-DELEG-PT").technique_class,
+                        entity={"host": candidate["host"], **candidate["params"]},
                         _overrides=candidate["params"]))
         if proposal_selector and (bloodhound_source or bloodhound_rescan):
             graph_status = "unavailable"

@@ -104,3 +104,42 @@ def computer_candidates(ctx, hosts, *, resolve=None):
     return [{"technique": "LAPS", "host": host,
              "params": {"target_host": host, "computer_name": short}}
             for host, short in sorted(found)]
+
+
+def constrained_delegation_candidates(ctx, hosts, *, resolve=None):
+    """Bind the operator's observed CIFS delegation SPNs to scoped hosts.
+
+    The executor proves SMB access, so an HTTP-only SPN is not a viable
+    standalone candidate. A bare scoped IP is never substituted for the SPN.
+    """
+    cfg = ctx.config
+    principal = cfg.username or ""
+    dc = (cfg.dc_ip or "").rstrip(".").casefold()
+    scope = [host for host in hosts if host]
+    if (not cfg.has_credentials() or not _ACCOUNT.fullmatch(principal)
+            or dc not in {host.rstrip(".").casefold() for host in scope}):
+        return []
+    resolve = resolve or _addresses
+    safe = re.sub(r"([\\()*\x00])", lambda m: f"\\{ord(m[1]):02x}", principal)
+    try:
+        result = probes._ldap_query(
+            ctx, f"(sAMAccountName={safe})",
+            ["sAMAccountName", "msDS-AllowedToDelegateTo", "userAccountControl"])
+    except Exception:
+        return []
+    out = set()
+    for row in _rows(result):
+        account = probes._extract_attr(row, "sAMAccountName")
+        uac = probes._parse_int(probes._extract_attr(row, "userAccountControl"))
+        if (not account or account.casefold() != principal.casefold()
+                or uac is None or not uac & probes.UAC_TRUSTED_TO_AUTH_FOR_DELEGATION):
+            continue
+        for spn in probes._delegation_cifs_spns(row):
+            host = spn.split("/", 1)[1].rstrip(".")
+            addresses = resolve(host)
+            if addresses and any(addresses & resolve(scoped) for scoped in scope):
+                out.add((host, spn))
+    return [{"technique": "CONSTRAINED-DELEG-PT", "host": host,
+             "params": {"deleg_principal": principal, "target_spn": spn,
+                        "target_host": host}}
+            for host, spn in sorted(out)]
