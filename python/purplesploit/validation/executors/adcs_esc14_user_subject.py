@@ -74,7 +74,8 @@ class _ADCSESC14UserSubjectExecutor(_ADCSESC14SubjectExecutor):
             return False, None
         parent = dn.split(",", 1)[1]
         domain_dn = ",".join("DC=" + part for part in ctx.config.domain.split("."))
-        if not parent.casefold().endswith(domain_dn.casefold()):
+        folded_parent, folded_domain = parent.casefold(), domain_dn.casefold()
+        if folded_parent != folded_domain and not folded_parent.endswith("," + folded_domain):
             return False, None
         return True, {"cn": cn, "name": name, "dn": dn,
                       "parent": parent, "guid": guid}
