@@ -30,7 +30,7 @@ from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.findings import map_finding
 from purplesploit.validation.executors import get_executor, is_implemented
 from purplesploit.validation.executors.base import (
-    ExecutorContext, CommandRunner, RunResult, AuthorizedLabProvider,
+    ExecutorContext, CommandRunner, RunResult, AuthorizedLabProvider, Credential,
 )
 from purplesploit.validation.executors.process_manager import (
     ProcessManager, ProcHandle, SubprocessProcessManager, poll_for_capture,
@@ -291,7 +291,9 @@ def _relay_finding(host="srv02.north.sevenkingdoms.local"):
 def _write_loot(tmp_path, name="10.0.0.22_samhashes.sam"):
     loot = Path(tmp_path) / "loot"
     loot.mkdir(parents=True, exist_ok=True)
-    (loot / name).write_text("Administrator:500:aad3b...:31d6c...:::\n", encoding="utf-8")
+    (loot / name).write_text(
+        "Administrator:500:" + "a" * 32 + ":" + "b" * 32 + ":::\n",
+        encoding="utf-8")
     return loot / name
 
 
@@ -620,6 +622,7 @@ def test_relay_classifies_no_auth_landed(tmp_path, mode):
     "Authenticating against {protocol}://srv02 as NORTH/DC01$ SUCCEED",
     "authenticating AGAINST {protocol}://srv02 as NORTH/DC01$ SUCCEED",
     "SMBD-Thread-3: Connection from 10.0.0.11",
+    "[*] (SMB): Authenticating connection from NORTH/DC01$@10.0.0.11 against {protocol}://srv02 SUCCEED [1]",
 ])
 def test_relay_classifies_action_denied(tmp_path, mode, marker):
     protocol = "ldap" if mode == "ldap_rbcd" else "smb"
@@ -631,6 +634,19 @@ def test_relay_classifies_action_denied(tmp_path, mode, marker):
     _assert_relay_outcome(receipt, "action_denied")
     assert receipt["mutation"]["applied"] is False
     assert [c[0] for c in runner.calls] == ["coercer"]  # no write -> no rollback
+
+
+def test_relay_rejected_auth_is_not_a_relayed_session(tmp_path):
+    pm = _FakePM(reads=[
+        "[*] (SMB): Received connection from 10.0.0.11, attacking target smb://srv02\n"
+        "[-] (SMB): Authenticating against smb://srv02 as NORTH/SRV02$ FAILED"
+    ])
+    receipt = get_executor("NTLM-RELAY").run(
+        _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm),
+        _relay_finding(), overrides={"mode": "smb_sam"})
+    _assert_relay_outcome(receipt, "relay_auth_failed")
+    assert receipt["terminal_fact"]["predicate"] == (
+        "authentication reached the relay target but was rejected")
 
 
 @pytest.mark.parametrize("mode", ["smb_sam", "ldap_rbcd"])
@@ -648,6 +664,28 @@ def test_relay_classifies_action_succeeded(tmp_path, mode):
         "rbcd_access" if mode == "ldap_rbcd" else "replication_dump")
     assert receipt["mutation"]["applied"] is (mode == "ldap_rbcd")
     assert receipt["mutation"]["rollback"]["verified"] is (mode == "ldap_rbcd")
+
+
+def test_relay_accepts_complete_sam_record_from_private_listener_stream(tmp_path):
+    nt = "b" * 32
+    pm = _FakePM(reads=[
+        "[*] (SMB): Authenticating connection from NORTH/DC01$@10.0.0.11 "
+        "against smb://srv02 SUCCEED [1]\n"
+        "[*] smb://NORTH/DC01$@srv02 [1] -> Dumping local SAM hashes "
+        "(uid:rid:lmhash:nthash)\n"
+        "Administrator:500:" + "a" * 32 + ":" + nt + ":::\n"
+    ])
+    ctx = _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path, pm)
+    result = get_executor("NTLM-RELAY").run_composable(
+        ctx, _relay_finding(), overrides={"mode": "smb_sam"})
+    receipt = result.receipt
+    _assert_relay_outcome(receipt, "action_succeeded")
+    assert not list((tmp_path / "loot").glob("*"))
+    assert any(r.value == nt for r in ctx._last_artifact["_reveal"])
+    credentials = [c for c in result.capabilities if isinstance(c, Credential)]
+    assert any(c.value == nt and c.auth_scope == "local" and c.auth_host == "srv02.north.sevenkingdoms.local"
+               for c in credentials)
+    assert nt not in json.dumps(receipt)
 
 
 @pytest.mark.parametrize("mode", ["smb_sam", "ldap_rbcd"])
@@ -691,7 +729,7 @@ def test_relay_secret_payload_never_enters_receipt_or_token(tmp_path, mode, clas
             "inconclusive": "SMBD-Thread-3: Authenticating",
         }[classification]
         if classification == "action_succeeded" and mode == "smb_sam":
-            _write_loot(out_dir).write_text(payload, encoding="utf-8")
+            _write_loot(out_dir)
         trigger = RunResult(None, stdout=payload, stderr=payload, timed_out=True, error=payload) \
             if classification == "coerce_not_fired" else RunResult(1, stdout=payload, stderr=payload)
         runner = _relay_runner(trigger)
