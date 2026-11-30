@@ -13,7 +13,9 @@ Build on the same Kali CPU architecture and Python minor version as the
 target. The requirements file must list **every** wheel in the dependency
 closure as one `name==version --hash=sha256:<digest>` line. Put those wheels
 in a directory outside the source tree. Supply a source path and license file
-for each binary command in the inventory. Supply the Aranum source directory.
+for each binary command in the inventory, including the ProjectDiscovery
+`httpx` binary. Supply the Aranum source directory. The Python `httpx` console
+command is a different tool and does not satisfy this binary input.
 `bloodyAD` must be present as a console script in the locked wheel set;
 `pyNfsClient` and a pinned Impacket build must be present as distributions.
 The inventory creates Kali-style `impacket-*` aliases in the venv for the
@@ -32,9 +34,11 @@ python3 scripts/build-kali-release.py \
   --binary kerbrute=/release-input/bin/kerbrute \
   --binary ligolo-proxy=/release-input/bin/ligolo-proxy \
   --binary ligolo-agent=/release-input/bin/ligolo-agent \
+  --binary httpx=/release-input/bin/httpx \
   --license kerbrute=/release-input/licenses/kerbrute.LICENSE \
   --license ligolo-proxy=/release-input/licenses/ligolo.LICENSE \
   --license ligolo-agent=/release-input/licenses/ligolo.LICENSE \
+  --license httpx=/release-input/licenses/httpx.LICENSE \
   --output /release-output/purplesploit-7.0.1-kali.tar.gz
 ```
 
