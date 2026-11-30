@@ -83,3 +83,21 @@ def test_manual_acl_candidates_bind_each_direct_user_target_inside_dc_scope():
         g, cfg, ["192.0.2.10"], {"GENERIC-ALL": {"target": "chosen"}})
     assert len(selected) == 2
     assert all(item.technique == "TARGETED-KERBEROAST" for item in selected)
+
+
+def test_manual_group_acl_candidate_binds_self_membership_target():
+    g = AttackGraph()
+    actor = g.add_node(NodeType.USER, "ALICE@LAB.EXAMPLE")
+    writable = g.add_node(NodeType.GROUP, "HELPDESK@LAB.EXAMPLE")
+    unrelated = g.add_node(NodeType.GROUP, "EXTERNAL@OTHER.EXAMPLE")
+    read_only = g.add_node(NodeType.GROUP, "READERS@LAB.EXAMPLE")
+    for target, right in ((writable, "GenericWrite"),
+                          (unrelated, "GenericAll"),
+                          (read_only, "ReadProperty")):
+        g.add_edge(actor.id, target.id, EdgeType.ACL_RIGHT,
+                   properties={"acl_entries": [{"right": right}]})
+    cfg = SimpleNamespace(domain="lab.example", dc_ip="192.0.2.10", username="alice")
+    found = acl_candidate_findings(g, cfg, ["192.0.2.10"])
+    assert [(item.technique, item.entity, item._overrides) for item in found] == [
+        ("ADD-MEMBER", {"group": "HELPDESK"}, {"group": "HELPDESK"})]
+    assert acl_candidate_findings(g, cfg, ["192.0.2.11"]) == []

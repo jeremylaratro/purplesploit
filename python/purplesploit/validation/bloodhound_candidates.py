@@ -15,6 +15,7 @@ _RIGHT_CANDIDATES = (
     ({"addkeycredentiallink"}, "SHADOW-CREDS", "account"),
     ({"forcechangepassword"}, "FORCE-CHANGE-PASSWORD", "victim"),
 )
+_GROUP_MEMBERSHIP_RIGHTS = frozenset({"genericall", "genericwrite"})
 
 
 def project_da_verdicts(ctx, graph, cfg, fence, params, admission):
@@ -65,9 +66,14 @@ def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
         executor = get_executor(technique)
         if executor is None:
             continue
-        entity = {"target": account} if technique == "GENERIC-ALL" else (
-                 {"principal": account} if technique in {
-                     "FORCE-CHANGE-PASSWORD", "TARGETED-KERBEROAST"} else {})
+        if technique == "GENERIC-ALL":
+            entity = {"target": account}
+        elif technique in {"FORCE-CHANGE-PASSWORD", "TARGETED-KERBEROAST"}:
+            entity = {"principal": account}
+        elif technique == "ADD-MEMBER":
+            entity = {"group": account}
+        else:
+            entity = {}
         bound = {selector: account}
         overrides = {**(params.get(technique) or {}), **bound}
         finding = NormalizedFinding(source={}, finding_id="bloodhound-acl-" + technique,
@@ -97,7 +103,7 @@ def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
 
 
 def _acl_rows(graph, cfg):
-    """Stable graph-derived user targets shared by manual and automatic scans."""
+    """Stable graph-derived user and group targets for reviewed scans."""
     ranker = BloodHoundRanker(graph, cfg.domain)
     actor = ranker.by_account.get(_account(cfg.username))
     if actor is None:
@@ -107,18 +113,23 @@ def _acl_rows(graph, cfg):
     for edge in graph.edges.values():
         if edge.edge_type != EdgeType.ACL_RIGHT or edge.source_id != actor:
             continue
-        target = ranker.users.get(edge.target_id)
-        if target is None or target.node_type != NodeType.USER or target.id == actor:
+        target = graph.nodes.get(edge.target_id)
+        if (target is None or target.id == actor
+                or target.node_type not in {NodeType.USER, NodeType.GROUP}
+                or not target.label.casefold().endswith("@" + cfg.domain.casefold())):
             continue
         account = target.label.split("@", 1)[0]
         rights = {str(entry.get("right", "")).casefold()
                   for entry in edge.properties.get("acl_entries", ())
                   if isinstance(entry, dict)}
-        for supported, technique, selector in _RIGHT_CANDIDATES:
+        candidates = (_RIGHT_CANDIDATES if target.node_type == NodeType.USER else
+                      ((_GROUP_MEMBERSHIP_RIGHTS, "ADD-MEMBER", "group"),))
+        for supported, technique, selector in candidates:
             if not (rights & supported) or (technique, account.casefold()) in seen:
                 continue
             seen.add((technique, account.casefold()))
-            distance = ranker.distance(account)
+            distance = (ranker.distance(account) if target.node_type == NodeType.USER
+                        else None)
             rows.append((distance is None, distance or 0, technique, account, selector))
     rows.sort()
     return rows
