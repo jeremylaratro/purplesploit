@@ -111,6 +111,8 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
         cred_store_dir=getattr(args, "cred_store_dir", None),
         cred_store_file=getattr(args, "cred_store_file", None),
         collect_creds=not getattr(args, "no_collect_creds", False),
+        spray_users_file=getattr(args, "spray_users_file", None),
+        spray_password_file=getattr(args, "spray_password_file", None),
     )
     # SHARE-LOOT knobs: pass through ONLY when the operator set them, so the
     # ValidationConfig defaults stay the single source of truth otherwise.
@@ -168,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--password")
     p.add_argument("--hash", help="NTLM hash (LM:NT or :NT)")
     p.add_argument("--aes-key")
+    p.add_argument("--spray-users-file", help="private 0600 file with up to 25 account names")
+    p.add_argument("--spray-password-file", help="private 0600 file with one candidate password")
     p.add_argument("--target", action="append", help="extra target host (repeatable)")
     p.add_argument("--output", default="./validation-run")
     p.add_argument("--cred-store-dir", help="private credential store directory (default <output>/cred-store)")

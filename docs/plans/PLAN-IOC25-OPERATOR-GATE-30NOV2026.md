@@ -104,14 +104,14 @@ alone does not close it.
 | IOC-5 proof | Live fixture matrix for all 25, scorer, failure and interruption cases | Every row has reviewable evidence and the gate status can close automatically |
 | IOC-6 package and release | Versioned Kali extras inventory, hash-pinned offline wheelhouse, venv tarball, clean-box qualification, release tag | All non-Kali tools present; exact artifact proves both operator modes; release only after completion gates |
 
-Prioritize the missing validation executor (`PASSWORD-SPRAY`), the four
+The `PASSWORD-SPRAY` executor is registered with a bounded, private-input
+workflow and an owned-lab CLI plus independent login proof. Prioritize the four
 currently recipe-unverified members (`LAPS`, `GPO-ABUSE`,
 `UNCONSTRAINED-DELEG`, `NTLM-RELAY`), and the reviewed-route operator gap.
 The other 20 still require the complete IOC proof matrix.
-The existing general spray manager is a starting point, but its successful
-attempt/result serialization can include a password. The validation adapter
-must keep values in the private credential store and use a public receipt
-allowlist, with account lockout controls and a fresh authentication check.
+The existing general spray manager's successful attempt/result serialization can
+include a password. The validation executor uses a public receipt allowlist,
+private inputs, an attempt ledger, lockout stop, and fresh authentication check.
 
 ## Selection rationale and references
 
