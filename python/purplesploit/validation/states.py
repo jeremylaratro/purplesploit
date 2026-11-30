@@ -91,6 +91,9 @@ S_LOOTED_CREDS = "S_looted_creds"
 # Distinct from local SAM hashes so a chain can target the later LSA read.
 S_LSA_CREDS = "S_lsa_creds"
 
+# A managed-password NT hash that authenticated independently after a gMSA read.
+S_GMSA_CREDS = "S_gmsa_creds"
+
 # A recovered NT hash that a downstream pass-the-hash edge may consume.
 # This is capability-backed: the hash itself must be threaded at runtime.
 S_NT_HASH_CREDS = "S_nt_hash_creds"
@@ -109,13 +112,14 @@ BASE_STATES: frozenset = frozenset({
     S0_USER_CREDS, DC_TGT, DA_CREDS, KRBTGT, S_DA,
     S_COERCED_AUTH, S_COMPUTER_CONTROL, S_RBCD_WRITE, S_IMPERSONATION_TGT,
     S_ACL_CONTROL, S_ACL_CRED, S_PERSISTENCE, S_LOOTED_CREDS, S_LSA_CREDS,
+    S_GMSA_CREDS,
     S_DPAPI_BACKUP_KEY, S_CA_SIGNING_KEY, S_DOMAIN_HASHES, S_NT_HASH_CREDS,
 })
 
 # Capability-backed base-state goals: reaching one requires the produced
 # capability to be in the store (the engine must not accept a declared eff alone).
 CAPABILITY_BACKED_BASE_STATES: frozenset = frozenset({
-    S_PERSISTENCE, S_LOOTED_CREDS, S_LSA_CREDS, S_DPAPI_BACKUP_KEY,
+    S_PERSISTENCE, S_LOOTED_CREDS, S_LSA_CREDS, S_GMSA_CREDS, S_DPAPI_BACKUP_KEY,
     S_CA_SIGNING_KEY, S_DOMAIN_HASHES,
     S_NT_HASH_CREDS,
 })
@@ -203,7 +207,7 @@ __all__ = [
     "S0_USER_CREDS", "DC_TGT", "DA_CREDS", "KRBTGT", "S_DA",
     "S_COERCED_AUTH", "S_COMPUTER_CONTROL", "S_RBCD_WRITE", "S_IMPERSONATION_TGT",
     "S_ACL_CONTROL", "S_ACL_CRED", "S_PERSISTENCE", "S_LOOTED_CREDS",
-    "S_LSA_CREDS",
+    "S_LSA_CREDS", "S_GMSA_CREDS",
     "BASE_STATES", "CAPABILITY_BACKED_BASE_STATES",
     "cert_for", "local_admin_for", "cred_for", "cred_principal",
     "control_for", "is_state", "all_states",

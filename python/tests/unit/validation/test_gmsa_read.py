@@ -3,6 +3,7 @@ import json
 
 from purplesploit.validation import states
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.engine.chain_engine import ChainEngine
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
     CAP_NT_HASH, AuthorizedLabProvider, ExecutorContext, RunResult,
@@ -19,13 +20,15 @@ OUTPUT = ("LDAP  dc.lab.example  389  [*] Getting GMSA Passwords\n"
 
 
 class Runner:
-    def __init__(self, result=None):
+    def __init__(self, result=None, auth=None):
         self.result = result or RunResult(0, stdout=OUTPUT)
+        self.auth = auth or RunResult(0, stdout=(
+            f"LDAP {HOST} 389 DC [+] lab.example\\gmsaDragon$:{HASH}"))
         self.calls = []
 
     def run(self, argv, **kwargs):
         self.calls.append((list(argv), kwargs))
-        return self.result
+        return self.result if "--gmsa" in argv else self.auth
 
 
 def context(tmp_path, runner=None, **config):
@@ -48,8 +51,9 @@ def test_recovered_hash_is_private_and_chainable(tmp_path):
     ctx = context(tmp_path, runner)
     result = edge.run_composable(ctx, finding("gmsaDragon"))
     assert result.complete and result.receipt["terminal_fact"]["ok"]
-    assert len(result.capabilities) == 1
-    cap = result.capabilities[0]
+    assert result.receipt["terminal_fact"]["verified_count"] == 1
+    cap = next(cap for cap in result.capabilities
+               if cap.state == states.cred_for("gmsaDragon$@lab.example"))
     assert cap.state == states.cred_for("gmsaDragon$@lab.example")
     assert cap.channel == CAP_NT_HASH and cap.value == HASH
     assert cap.is_machine and cap.auth_usable
@@ -57,6 +61,8 @@ def test_recovered_hash_is_private_and_chainable(tmp_path):
     assert HASH not in public and AUTH_HASH not in public
     assert AUTH_HASH not in json.dumps(ctx._last_artifact["steps"])
     assert runner.calls[0][0][-1] == "--gmsa"
+    assert runner.calls[1][0][-2:] == ["-H", HASH]
+    assert len({call[1]["env"]["NXC_PATH"] for call in runner.calls}) == 1
     assert result.receipt["mutation"]["applied"] is False
 
 
@@ -90,3 +96,48 @@ def test_missing_auth_does_not_launch_tool(tmp_path):
         context(tmp_path, runner, username=None, nt_hash=None), finding())
     assert not receipt["complete"] and "missing_auth" in receipt["errors"]
     assert runner.calls == []
+
+
+def test_unverified_gmsa_hash_cannot_be_used_for_a_following_hop(tmp_path):
+    runner = Runner(auth=RunResult(0, stdout=f"LDAP {HOST} 389 DC [-] bad credentials"))
+    result = get_executor("GMSA-READ").run_composable(context(tmp_path, runner), finding())
+    assert not result.complete
+    assert "gmsa_hash_not_authenticated" in result.receipt["errors"]
+    assert result.receipt["terminal_fact"]["verified_count"] == 0
+    assert not any(cap.state == states.S_GMSA_CREDS for cap in result.capabilities)
+    assert all(not cap.auth_usable for cap in result.capabilities
+               if hasattr(cap, "auth_usable"))
+
+
+def test_lsa_machine_hash_threads_into_gmsa_read(tmp_path):
+    from .test_lsa_dump import HOST as MEMBER, HASH as MACHINE_HASH, OUTPUT as LSA_OUTPUT
+
+    class ChainRunner(Runner):
+        def run(self, argv, **kwargs):
+            self.calls.append((list(argv), kwargs))
+            if "--lsa" in argv:
+                return RunResult(0, stdout=LSA_OUTPUT)
+            if "--gmsa" in argv:
+                assert argv[argv.index("-H") + 1] == MACHINE_HASH
+                assert argv[argv.index("-u") + 1] == "MEMBER$"
+                return RunResult(0, stdout=OUTPUT)
+            if argv[1] == "ldap":
+                return self.auth
+            if "MEMBER$" in argv:
+                return RunResult(0, stdout=f"SMB {MEMBER} 445 MEMBER [+] LAB\\MEMBER$:{MACHINE_HASH}")
+            return RunResult(0, stdout=f"SMB {MEMBER} 445 MEMBER [+] lab.example\\sql_svc:service-secret")
+
+    runner = ChainRunner()
+    ctx = context(tmp_path, runner)
+    edges = [get_executor("LSA-DUMP"), get_executor("GMSA-READ")]
+    engine = ChainEngine(edges, goal=states.S_GMSA_CREDS)
+    report = engine.run(
+        ctx, lambda edge: NormalizedFinding(
+            source={}, finding_id=edge.technique,
+            host=MEMBER if edge.technique == "LSA-DUMP" else HOST,
+            technique=edge.technique, technique_class=edge.technique_class,
+            entity={}), candidate_paths=[edges])
+    assert report.reached and report.clean
+    assert report.path == ["LSA-DUMP", "GMSA-READ"]
+    assert all(value not in json.dumps(report.to_dict())
+               for value in (MACHINE_HASH, HASH, "service-secret"))

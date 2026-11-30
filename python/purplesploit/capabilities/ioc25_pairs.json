@@ -50,6 +50,11 @@
       "source": "SAM-DUMP",
       "successor": "LSA-DUMP",
       "evidence": "docs/reviews/IOC25-SAM-LSA-CHAIN-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "LSA-DUMP",
+      "successor": "GMSA-READ",
+      "evidence": "docs/reviews/IOC25-LSA-GMSA-CHAIN-LIVE-30NOV2026.md"
     }
   ],
   "terminal_without_product": ["GPO-ABUSE"]
