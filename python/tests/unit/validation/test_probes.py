@@ -388,7 +388,8 @@ def test_registry_covers_all_implemented_techniques():
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras
         "SIGNING-RELAY",
         "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC6",                                         # SMB/LDAP signing-posture exposure
-        "ADCS-ESC4", "ADCS-ESC5", "ADCS-ESC7", "ADCS-ESC7-PENDING",
+        "ADCS-ESC4", "ADCS-ESC5", "ADCS-ESC5-CA-COMPUTER",
+        "ADCS-ESC7", "ADCS-ESC7-PENDING",
         "ADCS-ESC7-OFFICER",
         "ADCS-ESC9", "ADCS-ESC9-ACCOUNT-REWRITE", "ADCS-ESC10",
         "ADCS-ESC10-ACCOUNT-REWRITE",
