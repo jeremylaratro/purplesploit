@@ -705,6 +705,46 @@ class ADCSESC5Probe(PreconditionProbe):
                            evidence={"dacl_read": True, "write_dacl": control})
 
 
+class ADCSESC5CAComputerProbe(PreconditionProbe):
+    """Read the published CA computer and its DACL without changing either."""
+    technique = "ADCS-ESC5-CA-COMPUTER"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        from .executors.adcs_esc5 import _has_right
+        from .executors.adcs_esc5_ca_computer import ADCSESC5CAComputerExecutor
+        from .recommend import ParamValidationError, values
+        ex = ADCSESC5CAComputerExecutor()
+        if not ex._auth(ctx.config):
+            return ProbeResult(viable=False, reason="operator credentials unavailable",
+                               evidence={"has_creds": False})
+        try:
+            params = ex._params(ctx, finding)
+        except ParamValidationError:
+            return ProbeResult(viable=False, reason="invalid CA computer selector",
+                               evidence={"ca_selector_valid": False})
+        v = values(params)
+        dn, error = ex._resolve_computer(ctx, v["ca_host"], v["ca"], [])
+        if error:
+            return ProbeResult(viable=False, unknown=True,
+                               reason="published CA computer binding unconfirmed",
+                               evidence={"ca_computer_bound": False})
+        read_ok, acl = ex._read(ctx, dn, [], "ca_computer_dacl_probe")
+        if not read_ok:
+            return ProbeResult(viable=False, unknown=True,
+                               reason="CA computer DACL unreadable",
+                               evidence={"ca_computer_bound": True, "dacl_read": False})
+        control = _has_right(acl, ctx.config.username or "", ("WRITE_DACL", "GENERIC_ALL"))
+        new_ace_absent = not _has_right(acl, v["trustee"], ("GENERIC_ALL",))
+        return ProbeResult(viable=control and new_ace_absent,
+                           reason=("operator controls CA computer DACL and new ACE is absent"
+                                   if control and new_ace_absent else
+                                   "new ACE already present" if not new_ace_absent else
+                                   "operator lacks CA computer DACL control"),
+                           evidence={"ca_computer_bound": True, "dacl_read": True,
+                                     "write_dacl": control,
+                                     "new_ace_absent": new_ace_absent})
+
+
 class ADCSESC7Probe(_ADCSRequestProbe):
     """CA-wide (ManageCA/ManageCertificates ACL), like ESC6 -- a missing
     vulnerable template does NOT disprove a CA ACL issue."""
@@ -1800,7 +1840,8 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     RbcdProbe, OpenSharesProbe, ShadowCredsProbe, ADCSESC1Probe,
     ADCSESC2Probe, ADCSESC3Probe, ADCSESC6Probe,
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
-    ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC7PendingProbe,
+    ADCSESC4Probe, ADCSESC5Probe, ADCSESC5CAComputerProbe,
+    ADCSESC7Probe, ADCSESC7PendingProbe,
     ADCSESC7OfficerProbe,
     ADCSESC9Probe, ADCSESC9AccountRewriteProbe,
     ADCSESC10Probe, ADCSESC10AccountRewriteProbe,
@@ -1922,7 +1963,8 @@ __all__ = [
     "DPAPIBackupKeyProbe",
     "NTDSDumpProbe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
-    "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC7PendingProbe",
+    "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC5CAComputerProbe",
+    "ADCSESC7Probe", "ADCSESC7PendingProbe",
     "ADCSESC9Probe", "ADCSESC9AccountRewriteProbe",
     "ADCSESC10Probe", "ADCSESC10AccountRewriteProbe",
     "ADCSESC13Probe",

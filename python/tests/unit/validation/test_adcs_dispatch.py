@@ -10,7 +10,8 @@ from purplesploit.validation.inputs import finding_from_inputs
 
 
 @pytest.mark.parametrize("technique", [
-    "ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4", "ADCS-ESC5", "ADCS-ESC6",
+    "ADCS-ESC1", "ADCS-ESC2", "ADCS-ESC3", "ADCS-ESC4", "ADCS-ESC5",
+    "ADCS-ESC5-CA-COMPUTER", "ADCS-ESC6",
     "ADCS-ESC7", "ADCS-ESC7-PENDING", "ADCS-ESC9", "ADCS-ESC9-ACCOUNT-REWRITE",
     "ADCS-ESC10",
     "ADCS-ESC10-ACCOUNT-REWRITE", "ADCS-ESC13",

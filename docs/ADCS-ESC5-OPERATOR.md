@@ -20,8 +20,8 @@ purplesploit validate run ADCS-ESC5 \
 By default, the receipt is complete only when the new ACE was observed and its
 removal was verified. A dirty rollback stops automatic composition. This path proves ACL
 control of the selected PKI object; it does not itself issue a certificate or
-change trust material. The CA server computer and RPC/DCOM paths are separate
-ESC5 capabilities.
+change trust material. The [CA computer route](ADCS-ESC5-CA-COMPUTER-OPERATOR.md)
+is a separate module; RPC/DCOM control remains an ESC5 gap.
 
 Add `--retain-access` when the grant should remain after proof. The receipt
 then reports `retained=true` and identifies the object and trustee. If the
