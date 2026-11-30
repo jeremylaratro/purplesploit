@@ -4,10 +4,12 @@ from pathlib import Path
 
 from purplesploit.validation import states
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.identity import credential_scope
 from purplesploit.validation.engine.chain_engine import ChainEngine
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
-    AuthorizedLabProvider, ExecutorContext, RunResult,
+    AuthorizedLabProvider, Credential, ExecutorContext, RunResult, CAP_NT_HASH,
 )
 from purplesploit.validation.findings import NormalizedFinding
 from purplesploit.validation.probes import PROBE_REGISTRY
@@ -89,3 +91,25 @@ def test_sam_hash_threads_into_pass_the_hash_chain(tmp_path):
     assert any("--sam" in call for call in chain_ctx.runner.calls)
     assert any("--local-auth" in call and "-H" in call
                and "--sam" not in call for call in chain_ctx.runner.calls)
+
+
+def test_stored_local_hash_reauthenticates_only_on_issuing_host(tmp_path):
+    base = context(tmp_path).config
+    CredentialStore.from_config(base).upsert([Credential(
+        state=states.cred_for("MEMBER\\Administrator"), channel=CAP_NT_HASH,
+        value=HASH, principal="MEMBER\\Administrator", domain="MEMBER",
+        secret_type="nthash", source_technique="SAM-DUMP",
+        auth_scope="local", auth_host=HOST)])
+    runner = Runner()
+    with credential_scope(base, "0") as (active, _):
+        assert active.domain == "lab.example" and active.local_auth_realm == "MEMBER"
+        ctx = ExecutorContext(active, runner, AuthorizedLabProvider(True), tmp_path)
+        result = get_executor("PASS-THE-HASH").run_composable(ctx, finding())
+        assert result.complete and result.receipt["terminal_fact"]["local_admin"]
+        assert result.receipt["target"]["domain"] == "lab.example"
+        assert "--local-auth" in runner.calls[0] and "-d" not in runner.calls[0]
+        wrong = get_executor("PASS-THE-HASH").run_composable(
+            ctx, finding(), {"target_host": "192.0.2.24"})
+        assert not wrong.complete
+        assert "local_credential_host_mismatch" in wrong.receipt["errors"]
+    assert len(runner.calls) == 1

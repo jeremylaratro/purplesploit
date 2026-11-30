@@ -51,7 +51,7 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
         scope = credential.get("auth_scope", "domain")
         host = credential.get("auth_host", "")
         if (scope not in ("domain", "local") or not isinstance(host, str)
-                or (scope == "local" and not host)
+                or (scope == "local" and (not host or not credential["domain"]))
                 or (scope == "domain" and host)):
             raise CredentialScopeError("as_cred_invalid_scope")
         if not credential["principal"] or not credential["value"]:
@@ -67,7 +67,7 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
     """Keep scope and execution settings, replacing only the auth identity."""
     fields = {"password": None, "nt_hash": None, "aes_key": None,
               "use_kerberos_cache": credential["secret_type"] == "ccache",
-              "local_auth_host": None}
+              "local_auth_host": None, "local_auth_realm": None}
     kind = credential["secret_type"]
     field = {"password": "password", "nthash": "nt_hash", "aeskey": "aes_key"}.get(kind)
     if field:
@@ -88,6 +88,7 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
     elif "\\" in username and username.split("\\", 1)[0].casefold() == domain.casefold():
         username = username.split("\\", 1)[1]
     fields["local_auth_host"] = local_host or None
+    fields["local_auth_realm"] = credential["domain"] if local_host else None
     return replace(base, username=username, domain=domain, **fields)
 
 
