@@ -6,6 +6,8 @@ the authentication material remain runtime-only; a failed read is inconclusive.
 from __future__ import annotations
 
 import re
+import ipaddress
+import socket
 
 from . import probes
 
@@ -98,3 +100,51 @@ def run_inventory(ctx, *, vulnerable_only=False):
         bool(item["esc"]) for item in parsed["certificate_templates"])
     report["status"] = "complete"
     return report
+
+
+def single_esc1_binding(report, hosts, *, resolve=None):
+    """Bind one observed ESC1 template/issuer to an in-scope CA host.
+
+    Ambiguous or unresolvable inventories yield no binding. The caller can
+    still supply public selectors explicitly; no CA/template is guessed.
+    """
+    if report.get("status") != "complete":
+        return None
+    resolve = resolve or _addresses
+    scope = {_clean(host).rstrip('.').casefold() for host in hosts if host}
+    addresses = set().union(*(resolve(host) for host in scope)) if scope else set()
+    authorities = report.get("certificate_authorities") or []
+    templates = report.get("certificate_templates") or []
+    matches = set()
+    for ca in authorities:
+        name, dns = ca.get("name"), ca.get("dns_name")
+        if not name or not dns:
+            continue
+        normalized = dns.rstrip('.').casefold()
+        if normalized not in scope and not (resolve(normalized) & addresses):
+            continue
+        if sum(item.get("name", "").casefold() == name.casefold()
+               for item in authorities) != 1:
+            continue
+        for template in templates:
+            if ("ESC1" in template.get("esc", [])
+                    and any(issuer.casefold() == name.casefold()
+                            for issuer in template.get("certificate_authorities", []))
+                    and template.get("name")):
+                matches.add((template["name"], name, normalized))
+    if len(matches) != 1:
+        return None
+    template, ca, ca_host = matches.pop()
+    return {"template": template, "ca": ca, "ca_host": ca_host}
+
+
+def _addresses(host):
+    try:
+        return {str(ipaddress.ip_address(host))}
+    except ValueError:
+        pass
+    try:
+        return {item[4][0] for item in socket.getaddrinfo(host, None,
+                                                         type=socket.SOCK_STREAM)}
+    except (OSError, ValueError):
+        return set()

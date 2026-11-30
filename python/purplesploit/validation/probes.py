@@ -50,6 +50,7 @@ Stdlib only; no LLM.
 from __future__ import annotations
 
 import re
+import ipaddress
 import os
 import stat
 import tempfile
@@ -592,6 +593,40 @@ class ADCSESC1Probe(PreconditionProbe):
                         f"aranum ESC1 entity ({template or 'template'}) is passed through "
                         "-> attempting"),
                 evidence={"esc1_template": template or None})
+        bound = getattr(finding, "_overrides", {}) or {}
+        if bound.get("template") and bound.get("ca"):
+            from .adcs_inventory import parse_certipy_inventory
+            parsed = parse_certipy_inventory(text)
+            if not parsed["complete"]:
+                return ProbeResult(
+                    viable=True, unknown=True,
+                    reason="ESC1 CA/template relation could not be read",
+                    evidence={"esc1_template": template, "esc1_ca_confirmed": None})
+            ca_name = str(bound["ca"]).casefold()
+            ca_host = str(bound.get("ca_host") or "").rstrip('.').casefold()
+            try:
+                ipaddress.ip_address(ca_host)
+            except ValueError:
+                pass
+            else:
+                ca_host = ""  # Certipy lists a DNS name; the scoped IP is checked elsewhere.
+            ca_ok = any(
+                item.get("name", "").casefold() == ca_name
+                and (not ca_host or item.get("dns_name", "").rstrip('.').casefold() == ca_host)
+                for item in parsed["certificate_authorities"])
+            template_ok = any(
+                item.get("name", "").casefold() == str(bound["template"]).casefold()
+                and "ESC1" in item.get("esc", [])
+                and any(issuer.casefold() == ca_name
+                        for issuer in item.get("certificate_authorities", []))
+                for item in parsed["certificate_templates"])
+            confirmed = ca_ok and template_ok
+            return ProbeResult(
+                viable=confirmed,
+                reason=("observed ESC1 template and issuing CA match" if confirmed
+                        else "ESC1 template/issuer binding no longer matches"),
+                evidence={"esc1_template": template,
+                          "esc1_ca_confirmed": confirmed})
         esc1_here = bool(_RE_ESC1.search(text))
         tpl_here = (not template) or bool(re.search(re.escape(template), text, re.I))
         if esc1_here and tpl_here:

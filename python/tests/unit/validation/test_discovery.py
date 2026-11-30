@@ -115,6 +115,26 @@ def test_required_selector_check_reads_proposal_bound_values(tmp_path):
     assert discovery._missing_required(ctx, Edge(), finding, {"ca": ""}) == ["ca"]
 
 
+def test_reviewed_discover_autobinds_single_observed_esc1(tmp_path, monkeypatch):
+    from purplesploit.validation import adcs_inventory, proposals
+
+    observed = {"template": "UserTemplate", "ca": "LAB-CA",
+                "ca_host": "ca.lab.example"}
+    monkeypatch.setattr(adcs_inventory, "run_inventory", lambda *_args, **_kw:
+                        {"status": "complete"})
+    monkeypatch.setattr(adcs_inventory, "single_esc1_binding",
+                        lambda *_args: observed)
+    seen = {}
+    monkeypatch.setattr(discovery, "build_verdicts",
+                        lambda _ctx, _hosts, _allow=False, **kw:
+                        seen.update(kw) or [])
+    monkeypatch.setattr(discovery, "candidate_findings", lambda *_args, **_kw: [])
+    monkeypatch.setattr(proposals, "offer", lambda *_args, **_kw: [])
+    ValidationOrchestrator(_cfg(tmp_path)).discover(
+        ["ca.lab.example"], proposal_selector="analyst@example.test")
+    assert seen["params"]["ADCS-ESC1"] == observed
+
+
 def test_autopwn_candidates_follow_explicit_primary_hosts(tmp_path):
     hosts = ["192.168.56.11", "192.168.56.23", "192.168.118.184"]
     params = {
