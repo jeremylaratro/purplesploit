@@ -30,3 +30,19 @@ Evidence is under
 The private credential store is now empty. This proof establishes the CLI
 retention choice and populated baseline behavior on a disposable target. It
 does not add ESC14 Scenarios B–D or establish any new technique-pair coverage.
+
+After the parser fix merged as PR #234, run `esc14-retain-live-174846` repeated
+the fixture against product `main` at `317d8d3`. The fixture recorded its
+target identity independently before execution. The CLI again reported
+`complete=true`, `retained=true`, `dirty=false`; an external structured LDAP
+read found both the baseline and new mappings before cleanup. PFX and ccache
+were present in the mode-`0600` store. The disposable grant and accounts were
+removed and the store was cleared. Evidence is under
+`/srv/share/dev/vulnerability_research/vuln-research/plan003-goad-workup-24NOV2026/validation/esc14-retain-live-174846/`.
+
+The harness `adlab.score_proof` scored that receipt against the fixture's exact
+target truth: default policy returned `inconclusive` because access was
+intentionally retained, while `--allow-retained` returned `proved` (one proved,
+zero not proved, zero inconclusive). This truth facet is specific to the
+disposable fixture; it does not turn ESC14 Scenario A into a static GOAD truth
+claim for other accounts.
