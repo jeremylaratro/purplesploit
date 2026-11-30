@@ -804,6 +804,45 @@ def test_unconstrained_viable_when_trusted_for_deleg(tmp_path):
     assert res.viable is True and res.unknown is True and res.evidence["trusted_for_delegation"] is True
 
 
+def test_unconstrained_controlled_account_and_callback_are_verified(tmp_path, monkeypatch):
+    class BoundRunner(CommandRunner):
+        def __init__(self, spn="capture.example.test"):
+            self.calls = []
+            self.spn = spn
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            self.calls.append(list(argv))
+            if "(sAMAccountName=dc01$)" in argv:
+                return RunResult(0, stdout=(
+                    "sAMAccountName: dc01$\nuserAccountControl: 532480\n"))
+            if "(sAMAccountName=CAPTURE$)" in argv:
+                return RunResult(0, stdout=(
+                    "sAMAccountName: CAPTURE$\nuserAccountControl: 532480\n"
+                    f"servicePrincipalName: HOST/{self.spn}\n"))
+            return RunResult(1, stdout="")
+
+    finding = _mk("dc01.example.test")
+    finding._overrides = {"unconstrained_host": "capture.example.test",
+                          "listener_host": "192.0.2.20"}
+    cfg = _cfg(domain="example.test", dc_ip="192.0.2.10", dns_server="192.0.2.10",
+               username="CAPTURE$", password=None, nt_hash="ab" * 16)
+    monkeypatch.setattr(probes, "_callback_dns_addresses",
+                        lambda host, server: {"192.0.2.20"})
+    runner = BoundRunner()
+    result = probes.UnconstrainedDelegProbe().check(_ctx(cfg, runner, tmp_path), finding)
+    assert result.viable and not result.unknown
+    assert result.evidence["controlled_callback_confirmed"] is True
+    assert len(runner.calls) == 2
+    monkeypatch.setattr(probes, "_callback_dns_addresses",
+                        lambda host, server: {"192.0.2.30"})
+    wrong_dns = probes.UnconstrainedDelegProbe().check(
+        _ctx(cfg, BoundRunner(), tmp_path), finding)
+    assert wrong_dns.viable and wrong_dns.unknown
+    wrong_spn = probes.UnconstrainedDelegProbe().check(
+        _ctx(cfg, BoundRunner("capture.example.test.evil"), tmp_path), finding)
+    assert not wrong_spn.viable and not wrong_spn.unknown
+
+
 def test_unconstrained_not_viable_without_bit(tmp_path):
     out = ("LDAP ws 389 WS01 sAMAccountName: WS01$\n"
            "LDAP ws 389 WS01 userAccountControl: 4096")       # 0x1000 workstation, no 0x80000
