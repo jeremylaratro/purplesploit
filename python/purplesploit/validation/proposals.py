@@ -98,7 +98,20 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
         if (ctx.config.retain_access and getattr(verdict, "mutating", False)
                 and not get_executor(finding.technique).retention_supported):
             continue
-        if finding.technique == "RBCD" and not (
+        # The generic relay probe can see either transport. A reviewed run
+        # must bind one mode so SMB evidence cannot authorize an LDAP write.
+        if finding.technique == "NTLM-RELAY":
+            scope = {host.rstrip(".").casefold() for host in hosts if host}
+            if (bound.get("mode") not in {"smb_sam", "ldap_rbcd"}
+                    or bound.get("relay_target", "").rstrip(".").casefold()
+                    != finding.host.rstrip(".").casefold()
+                    or bound.get("victim_dc", "").rstrip(".").casefold()
+                    not in scope):
+                continue
+        requires_cleanup = (finding.technique == "RBCD" or
+                            finding.technique == "NTLM-RELAY" and
+                            bound.get("mode") == "ldap_rbcd")
+        if requires_cleanup and not (
                 cleanup_selector and ctx.config.cleanup_username
                 and ctx.config.cleanup_domain == ctx.config.domain):
             continue
@@ -120,7 +133,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             "private_inputs": _private_inputs(ctx.config, finding.technique),
             "evidence_sha256": _digest(verdict.evidence),
         }
-        if finding.technique == "RBCD":
+        if requires_cleanup:
             body["cleanup_selector"] = cleanup_selector
             body["cleanup_principal"] = ctx.config.cleanup_username
             body["cleanup_domain"] = ctx.config.cleanup_domain
@@ -165,7 +178,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             argv.extend(["--cred-store-dir", str(ctx.config.cred_store_dir)])
         if ctx.config.retain_access:
             argv.append("--retain-access")
-        if finding.technique == "RBCD":
+        if requires_cleanup:
             argv.extend(["--cleanup-as-cred", cleanup_selector])
         if ctx.config.kdc_host:
             argv.extend(["--kdc-host", ctx.config.kdc_host])
@@ -214,6 +227,10 @@ def load(output_dir: Path, proposal_id: str) -> dict:
 def accept(ctx, *, proposal_id: str, selector: str, technique: str):
     """Recreate the scan binding and fail closed on identity/evidence drift."""
     body = load(ctx.config.output_dir, proposal_id)
+    params = body.get("params")
+    requires_cleanup = (technique == "RBCD" or
+                        technique == "NTLM-RELAY" and
+                        isinstance(params, dict) and params.get("mode") == "ldap_rbcd")
     if (
         body.get("schema") != "purplesploit.proposal.v3"
         or body.get("domain") != ctx.config.domain
@@ -224,10 +241,10 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
         or body.get("retain_access") is not ctx.config.retain_access
         or body.get("public_context") != _public_context(ctx.config)
         or body.get("private_inputs") != _private_inputs(ctx.config, technique)
-        or (technique == "RBCD" and (
+        or requires_cleanup and (
             not body.get("cleanup_selector")
             or body.get("cleanup_principal") != ctx.config.cleanup_username
-            or body.get("cleanup_domain") != ctx.config.cleanup_domain))
+            or body.get("cleanup_domain") != ctx.config.cleanup_domain)
         or body.get("technique") != technique
         or not isinstance(body.get("host"), str)
         or not isinstance(body.get("params"), dict)

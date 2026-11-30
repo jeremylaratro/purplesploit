@@ -769,6 +769,27 @@ def test_relay_viable_when_smb_signing_off(tmp_path):
     assert res.viable is True and res.unknown is False and res.evidence["smb_signing"] is False
 
 
+def test_relay_proposal_probe_binds_target_and_selected_transport(tmp_path):
+    class _Dual(CommandRunner):
+        def __init__(self):
+            self.calls = []
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            self.calls.append(list(argv))
+            return (RunResult(0, stdout="signing:False") if argv[1] == "smb"
+                    else RunResult(0, stdout="LDAP surface unknown"))
+
+    runner = _Dual()
+    finding = _mk("wrong.example.test")
+    finding._overrides = {"relay_target": "relay.example.test", "mode": "ldap_rbcd"}
+    result = probes.NTLMRelayProbe().check(_ctx(_cfg(), runner, tmp_path), finding)
+    assert result.unknown and not result.evidence.get("ldap_relayable")
+    assert all(call[2] == "relay.example.test" for call in runner.calls)
+    finding._overrides["mode"] = "smb_sam"
+    result = probes.NTLMRelayProbe().check(_ctx(_cfg(), runner, tmp_path), finding)
+    assert result.viable and not result.unknown
+
+
 def test_relay_unknown_when_smb_enforced_and_no_ldap_surface(tmp_path):
     # HIGH-1: SMB signing enforced + no positive LDAP surface -> UNKNOWN, never a
     # skip (a DC LDAP / web-enroll relay may still work). Fail-safe.

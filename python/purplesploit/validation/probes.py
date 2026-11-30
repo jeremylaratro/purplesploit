@@ -1218,18 +1218,18 @@ class NTLMRelayProbe(PreconditionProbe):
     confirms the SMB (smb_sam) relay is viable; otherwise re-read ``nxc ldap`` for
     an un-enforced channel-binding/LDAP-signing surface (the ldap_rbcd path).
 
-    Review HIGH-1: this probe NEVER returns ``viable=False`` on signing alone.
-    SMB-signing-True does NOT rule the technique out -- the executor also relays
-    over LDAP (ntlm_relay ldap_rbcd), and DCs (which REQUIRE SMB signing) are the
-    prime LDAP/relay targets (lab evidence: DCs via LDAP). So a positive signal
-    (SMB off, or LDAP channel-binding/signing not enforced) -> ``viable``; anything
-    else (signing enforced / unread) -> ``unknown`` (attempt anyway), so a real
-    relay path is never wrongly skipped."""
+    The probe honors the selected relay mode. SMB signing-off is positive only
+    for ``smb_sam``; an LDAP signing/channel-binding signal is positive only
+    for ``ldap_rbcd``. An unread or enforced surface remains unknown, so a
+    failed read does not invent a negative result."""
     technique = "NTLM-RELAY"
 
     def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
         cfg = ctx.config
-        target = ((finding.entity or {}).get("relay_target") or finding.host
+        bound = getattr(finding, "_overrides", {}) or {}
+        mode = bound.get("mode") or (finding.entity or {}).get("mode") or ""
+        target = (bound.get("relay_target")
+                  or (finding.entity or {}).get("relay_target") or finding.host
                   or (finding.entity or {}).get("host") or "")
         smb = ctx.runner.run(["nxc", "smb", target, *_nxc_auth(cfg)],
                              timeout=cfg.tool_timeout_s) if target else None
@@ -1237,6 +1237,8 @@ class NTLMRelayProbe(PreconditionProbe):
         smb_signing: Optional[bool] = None
         if smb and not _tool_errored(smb):
             if _RE_SMB_SIGNING_OFF.search(smb_text):
+                smb_signing = False
+            if mode != "ldap_rbcd" and smb_signing is False:
                 return ProbeResult(
                     viable=True,
                     reason=(f"SMB signing not required on {target} (signing:False): "
@@ -1244,6 +1246,11 @@ class NTLMRelayProbe(PreconditionProbe):
                     evidence={"smb_signing": False})
             if _RE_SMB_SIGNING_ON.search(smb_text):
                 smb_signing = True
+        if mode == "smb_sam":
+            return ProbeResult(
+                viable=True, unknown=True,
+                reason=f"SMB relay surface not positively confirmed on {target or '(target)'}",
+                evidence={"smb_signing": smb_signing})
         # SMB signing enforced or unread -> the SMB path is blocked, but LDAP
         # (ldap_rbcd) or an HTTP web-enroll relay may still work. Check LDAP; a
         # relayable LDAP surface is viable, otherwise UNKNOWN (never a skip).

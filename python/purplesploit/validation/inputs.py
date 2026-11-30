@@ -74,7 +74,8 @@ PUBLIC_ENTITY = frozenset({
     "deleg_principal", "target_spn",
     "delegate_to",
     "computer_name", "new_computer", "unconstrained_host",
-    "method", "listener_host",
+    "method", "listener_host", "mode", "delegate_from", "callback_name",
+    "http_port",
 })
 
 
