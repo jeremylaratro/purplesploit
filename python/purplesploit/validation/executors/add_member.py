@@ -34,6 +34,7 @@ from ..recommend import ParamSpec, ParamValue, values
 from ..predicates import positive_absence
 from .. import proof
 from .. import states
+from .bloodyad import auth_argv as _bloodyad_auth_argv
 from .base import (ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv, Capability, CAP_CONTROL, ControlGrant)
 from .acl_common import (dacledit_read_argv, confirm_ace,
@@ -74,14 +75,6 @@ def _nxc_auth_flags(cfg) -> list[str]:
     return netresolve.nxc_auth_flags(cfg)
 
 
-def _bloodyad_auth_argv(cfg, dc: str) -> list[str]:
-    argv = ["bloodyAD", "-d", cfg.domain, "-u", cfg.username or ""]
-    if cfg.nt_hash:
-        argv += ["-H", cfg.nt_hash]
-    elif cfg.password is not None:
-        argv += ["-p", cfg.password]
-    argv += ["--host", dc]
-    return argv
 
 
 def _principal_short(name: str) -> str:

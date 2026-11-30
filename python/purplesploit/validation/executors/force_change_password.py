@@ -34,6 +34,7 @@ from typing import Any
 from ..recommend import ParamSpec, ParamValue, values
 from .. import proof
 from .. import states
+from .bloodyad import auth_argv as _bloodyad_auth_argv
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv)
 from .acl_common import dacledit_read_argv, confirm_ace, _RE_ACE_GENERIC_ALL, _RE_FORCE_CHANGE_PW_RIGHT
@@ -54,14 +55,6 @@ def _tool_errored(res: RunResult) -> bool:
     return bool(res.error) or res.timed_out or res.returncode is None
 
 
-def _bloodyad_auth_argv(cfg, dc: str) -> list[str]:
-    argv = ["bloodyAD", "-d", cfg.domain, "-u", cfg.username or ""]
-    if cfg.nt_hash:
-        argv += ["-H", cfg.nt_hash]
-    elif cfg.password is not None:
-        argv += ["-p", cfg.password]
-    argv += ["--host", dc]
-    return argv
 
 
 class ForceChangePasswordExecutor(ValidationExecutor):

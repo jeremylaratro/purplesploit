@@ -33,6 +33,7 @@ from .. import proof
 from ._reveal_common import service_ticket_material
 from ._cleanup_auth import impacket_cleanup_auth
 from ._ticket_smb import ticket_smb_access
+from .bloodyad import auth_argv as bloodyad_auth_argv
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv, ToolAttempt, first_successful)
 
@@ -158,12 +159,7 @@ class RBCDExecutor(ValidationExecutor):
         fallback (bloodyAD needs a ccache for -k); flagged for lab-pinning.
         """
         cfg = self.cfg
-        argv = ["bloodyAD", "-d", cfg.domain, "-u", cfg.username or ""]
-        if cfg.nt_hash:
-            argv += ["-H", cfg.nt_hash]
-        elif cfg.password is not None:
-            argv += ["-p", cfg.password]
-        argv += ["--host", dc, "add", "rbcd", f"{vsam}$", f"{new}$"]
+        argv = bloodyad_auth_argv(cfg, dc) + ["add", "rbcd", f"{vsam}$", f"{new}$"]
         return argv
 
     # ---------------------------------------------------------------- execute
