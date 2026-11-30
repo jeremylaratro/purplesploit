@@ -102,6 +102,7 @@ alone does not close it.
 | IOC-3 composition | Typed producer/consumer contract and compatibility matrix | Every compatible pair runs through scan → hop → rescan; incompatible pairs have explicit reasons |
 | IOC-4 depth | Three and four hop paths, cleanup and retention choices | CLI and TUI paths prove terminal access with no skipped rollback or identity change |
 | IOC-5 proof | Live fixture matrix for all 25, scorer, failure and interruption cases | Every row has reviewable evidence and the gate status can close automatically |
+| IOC-6 package and release | Versioned Kali extras inventory, hash-pinned offline wheelhouse, venv tarball, clean-box qualification, release tag | All non-Kali tools present; exact artifact proves both operator modes; release only after completion gates |
 
 Prioritize the missing validation executor (`PASSWORD-SPRAY`), the four
 currently recipe-unverified members (`LAPS`, `GPO-ABUSE`,
