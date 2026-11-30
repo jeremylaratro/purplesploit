@@ -174,3 +174,12 @@ def test_proposal_refuses_secret_or_unclassified_parameter(tmp_path, monkeypatch
     with pytest.raises(proposals.ProposalError, match="proposal_requires_public_selectors"):
         proposals.offer(_ctx(tmp_path), [_verdict()], selector="analyst@example.test",
                         hosts=["192.0.2.20"], params={"SHARE-LOOT": {"password": "secret"}})
+
+
+def test_copyable_command_preserves_external_credential_store(tmp_path, monkeypatch):
+    _patch_scan(monkeypatch)
+    ctx = _ctx(tmp_path)
+    ctx.config.cred_store_dir = tmp_path / "other-store"
+    offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
+                              hosts=["192.0.2.20"])[0]
+    assert "--cred-store-dir " + str(ctx.config.cred_store_dir) in offered["command"]

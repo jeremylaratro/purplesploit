@@ -89,8 +89,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
                 stream.write(_canonical(body) + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-        command = shlex.join(
-            [
+        argv = [
                 "purplesploit",
                 "validate",
                 "run",
@@ -108,7 +107,11 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
                 "--share-protocol",
                 ctx.config.share_protocol,
             ]
-        )
+        if ctx.config.cred_store_file:
+            argv.extend(["--cred-store-file", str(ctx.config.cred_store_file)])
+        elif ctx.config.cred_store_dir:
+            argv.extend(["--cred-store-dir", str(ctx.config.cred_store_dir)])
+        command = shlex.join(argv)
         out.append(
             {
                 "id": proposal_id,
