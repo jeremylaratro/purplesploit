@@ -17,12 +17,18 @@ reporting a complete standalone run. NTAuthCertificates remains the default.
 2. **Proof.** Require an independent baseline DACL read, explicit operator
    write control, and absence of the proposed trustee's GenericAll ACE. Add
    that ACE, independently read it back, then remove it and verify absence.
-3. **Success gate.** A standalone run is complete only after verified removal.
-   A composed chain may defer cleanup under the existing teardown obligation.
+3. **Success gate.** A standalone default run is complete only after verified
+   removal. With explicit `--retain-access`, keep only a positively read-back
+   grant and mark it retained. A composed chain may defer cleanup under the
+   existing teardown obligation; retention and deferred cleanup cannot combine.
 4. **Operator and lab check.** Test representative AIA, CDP, Enrollment
    Services, and Certificate Templates DNs. Exercise one additional existing
    Public Key Services object in the owned lab with temporary ACL rights;
    verify both proof and restoration. Do not change certificate contents.
+5. **Retained handoff.** Emit the target-bound ControlGrant for a retained
+   path. A fresh credential for the same trustee may trigger an automatic
+   rescan; an unrelated trustee must not refresh the current identity. Prove
+   intentional retention before fixture cleanup in the owned lab.
 
 ## Limits
 
