@@ -381,7 +381,7 @@ def test_registry_covers_all_implemented_techniques():
         "ADCS-ESC14", "ADCS-ESC14-B", "ADCS-ESC14-C", "ADCS-ESC14-D",  # explicit mapping
         "DIAMOND-TICKET", "SAPPHIRE-TICKET",
         "SHARE-LOOT", "GMSA-READ", "SAM-DUMP", "LSA-DUMP",     # credential reads
-        "PASS-THE-HASH",                                         # NT-hash login
+        "PASS-THE-HASH", "PASSWORD-SPRAY",                      # SMB login and bounded spray
         "TIMEROAST",                                             # targeted MS-SNTP hash
         "HOST-FILE-SEARCH",                                      # bounded WinRM file search
         "BRONZE-BIT", "S4U2SELF",                                # T6: delegation extras

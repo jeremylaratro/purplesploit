@@ -159,6 +159,11 @@ class ValidationConfig:
     loot_max_file_bytes: int = 2_000_000   # per-file fetch cap (stop mid-file at the cap)
     loot_max_fetch_bytes_total: int = 200_000_000  # aggregate fetch cap per run
 
+    # PASSWORD-SPRAY: explicit private, one-password input. No candidate value or
+    # file location is copied into a public plan or receipt.
+    spray_users_file: Optional[Path] = None
+    spray_password_file: Optional[Path] = None
+
     def __post_init__(self) -> None:
         if not self.domain:
             raise ValueError("domain is required")
@@ -173,6 +178,10 @@ class ValidationConfig:
             self.findings_json = Path(self.findings_json)
         if self.proof_truth is not None:
             self.proof_truth = Path(self.proof_truth)
+        if self.spray_users_file is not None:
+            self.spray_users_file = Path(self.spray_users_file)
+        if self.spray_password_file is not None:
+            self.spray_password_file = Path(self.spray_password_file)
         if not isinstance(self.extra_targets, list):
             raise ValueError("extra_targets must be a list")
         if self.share_protocol not in ("smb", "nfs"):
@@ -223,7 +232,8 @@ class ValidationConfig:
         """Config as a dict with secret fields masked -- safe to log/preview."""
         data = asdict(self)
         # Credential collection is operator-side state, not report content.
-        for key in ("cred_store_dir", "cred_store_file", "collect_creds"):
+        for key in ("cred_store_dir", "cred_store_file", "collect_creds",
+                    "spray_users_file", "spray_password_file"):
             data.pop(key)
         # Preserve the existing default report bytes when reveal is not enabled.
         if not self.show_flag:

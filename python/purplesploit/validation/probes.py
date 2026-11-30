@@ -50,6 +50,8 @@ Stdlib only; no LLM.
 from __future__ import annotations
 
 import re
+import os
+import stat
 import tempfile
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
@@ -1640,6 +1642,26 @@ class PassTheHashProbe(PreconditionProbe):
                            evidence={"has_target_and_hash": True})
 
 
+class PasswordSprayProbe(PreconditionProbe):
+    """Check explicit private inputs and target; never read a candidate password."""
+    technique = "PASSWORD-SPRAY"
+
+    def check(self, ctx: ExecutorContext, finding) -> ProbeResult:
+        files = (ctx.config.spray_users_file, ctx.config.spray_password_file)
+        if not (finding.host or ctx.config.dc_ip) or any(path is None for path in files):
+            return ProbeResult(viable=False, reason="target and private input files required")
+        try:
+            for path in files:
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o077):
+                    return ProbeResult(viable=False, reason="private input files must be owner-only")
+        except OSError:
+            return ProbeResult(viable=False, reason="private input files unavailable")
+        return ProbeResult(viable=True, reason="explicit private inputs and target available",
+                           evidence={"bounded_attempts": True})
+
+
 class BronzeBitProbe(PreconditionProbe):
     """BRONZE-BIT (CVE-2020-17049): the service account (operator default) should hold
     ``msDS-AllowedToDelegateTo``; the no-protocol-transition case is Bronze Bit's
@@ -1784,6 +1806,7 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     SAMDumpProbe,
     LSADumpProbe,
     PassTheHashProbe,
+    PasswordSprayProbe,
     TimeRoastProbe, OnHostSearchProbe,
 )
 

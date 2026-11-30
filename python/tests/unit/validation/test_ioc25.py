@@ -13,13 +13,13 @@ from purplesploit.validation.identity import resolve_credential
 def test_ioc25_is_25_distinct_techniques_with_smb_and_nfs():
     rows = ioc25_manifest()["techniques"]
     assert len(rows) == len({row["id"] for row in rows}) == 25
-    assert {row["id"] for row in rows if row["id"] not in REGISTRY} == {"PASSWORD-SPRAY"}
+    assert {row["id"] for row in rows if row["id"] not in REGISTRY} == set()
     assert next(row for row in rows if row["id"] == "SHARE-LOOT")["required_variants"] == ["smb", "nfs"]
 
 
 def test_ioc_status_does_not_confuse_recipe_with_gate_completion():
     status = ioc25_status()
-    assert status["registered"] == 24
+    assert status["registered"] == 25
     assert status["recipe_verified"] == sum(
         bool(REGISTRY[row["id"]].verified_recipe)
         for row in ioc25_manifest()["techniques"] if row["id"] in REGISTRY

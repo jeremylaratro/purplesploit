@@ -72,6 +72,7 @@ from .gmsa_read import GMSAReadExecutor
 from .sam_dump import SAMDumpExecutor
 from .lsa_dump import LSADumpExecutor
 from .pass_the_hash import PassTheHashExecutor
+from .password_spray import PasswordSprayExecutor
 from .timeroast import TimeRoastExecutor
 from .onhost_search import OnHostSearchExecutor
 from .ca_key_backup import CAKeyBackupExecutor
@@ -117,6 +118,7 @@ _FULL: tuple[type[ValidationExecutor], ...] = (
     SAMDumpExecutor,
     LSADumpExecutor,
     PassTheHashExecutor,
+    PasswordSprayExecutor,
     TimeRoastExecutor,
     OnHostSearchExecutor,
     CAKeyBackupExecutor,
