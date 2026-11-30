@@ -263,3 +263,19 @@ def test_spray_files_stay_private_and_run_hydrates_them(tmp_path, monkeypatch):
     with pytest.raises(proposals.ProposalError, match="proposal_context_changed"):
         proposals.accept(ctx, proposal_id=offered["id"],
                          selector="analyst@example.test", technique="PASSWORD-SPRAY")
+
+
+def test_distinct_observed_targets_get_distinct_reviewable_proposals(tmp_path):
+    from purplesploit.validation.findings import NormalizedFinding
+
+    findings = [NormalizedFinding(
+        source={}, finding_id=f"observed-{name}", host="ca.example.test",
+        technique="ADCS-ESC1", technique_class="adcs", entity={},
+        _overrides={"template": name, "ca": "Example-CA", "ca_host": "ca.example.test"})
+        for name in ("TemplateA", "TemplateB")]
+    offered = proposals.offer(_ctx(tmp_path), [_verdict(), _verdict()],
+                              selector="analyst@example.test", hosts=["ca.example.test"],
+                              findings=findings)
+    assert len({item["id"] for item in offered}) == 2
+    assert {item["selectors"]["template"] for item in offered} == {
+        "TemplateA", "TemplateB"}

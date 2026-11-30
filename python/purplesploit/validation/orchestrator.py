@@ -329,19 +329,44 @@ class ValidationOrchestrator:
         (unless ``allow_destructive``) techniques are auto-exploited."""
         from . import discovery
         params = dict(params or {})
+        observed = []
         if (proposal_selector and "ADCS-ESC1" not in params
                 and not self.config.local_auth_host
                 and not self.config.service_auth_host):
-            from .adcs_inventory import run_inventory, single_esc1_binding
+            from .adcs_inventory import run_inventory, esc1_candidates
             inventory = run_inventory(self.context, vulnerable_only=True)
-            bound = single_esc1_binding(inventory, hosts or [self.config.dc_ip])
-            if bound:
-                params["ADCS-ESC1"] = bound
-        verdicts = discovery.build_verdicts(
-            self.context, hosts, allow_destructive,
-            **({"params": params} if params else {}))
+            for index, candidate in enumerate(
+                    esc1_candidates(inventory, hosts or [self.config.dc_ip])):
+                observed.append(NormalizedFinding(
+                    source={}, finding_id=f"discover-ADCS-ESC1-{index}",
+                    host=candidate["host"], technique="ADCS-ESC1",
+                    technique_class=get_executor("ADCS-ESC1").technique_class,
+                    entity={}, _overrides=candidate["params"]))
+        if (proposal_selector and not self.config.local_auth_host
+                and not self.config.service_auth_host):
+            from .ldap_candidates import account_candidates
+            for index, candidate in enumerate(account_candidates(
+                    self.context, hosts or [self.config.dc_ip])):
+                tech = candidate["technique"]
+                if tech in params:
+                    continue
+                observed.append(NormalizedFinding(
+                    source={}, finding_id=f"discover-{tech}-{index}",
+                    host=candidate["host"], technique=tech,
+                    technique_class=get_executor(tech).technique_class,
+                    entity={"principal": candidate["params"]["principal"]},
+                    _overrides=candidate["params"]))
         cands = discovery.candidate_findings(
             self.config, hosts, **({"params": params} if params else {}))
+        if observed:
+            observed_hosts = {(item.host, item.technique) for item in observed}
+            cands = [item for item in cands
+                     if (item.host, item.technique) not in observed_hosts]
+            cands.extend(observed)
+        verdicts = discovery.build_verdicts(
+            self.context, hosts, allow_destructive,
+            **({"params": params} if params else {}),
+            **({"candidates": cands} if observed else {}))
         outcomes: list[ValidationOutcome] = []
         if exploit:
             self.receipts_dir.mkdir(parents=True, exist_ok=True)
@@ -358,7 +383,8 @@ class ValidationOrchestrator:
         score = self.score(outcomes) if outcomes else {"scored": False, "reason": "no auto-exploit"}
         from .proposals import offer
         proposals = (offer(self.context, verdicts, selector=proposal_selector,
-                           hosts=hosts, **({"params": params} if params else {}))
+                           hosts=hosts, **({"params": params} if params else {}),
+                           **({"findings": cands} if observed else {}))
                      if proposal_selector else [])
         return {
             "config": self.config.redacted(),

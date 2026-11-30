@@ -102,17 +102,13 @@ def run_inventory(ctx, *, vulnerable_only=False):
     return report
 
 
-def single_esc1_binding(report, hosts, *, resolve=None):
-    """Bind one observed ESC1 template/issuer to an in-scope CA host.
-
-    Ambiguous or unresolvable inventories yield no binding. The caller can
-    still supply public selectors explicitly; no CA/template is guessed.
-    """
+def esc1_candidates(report, hosts, *, resolve=None):
+    """Return every observed ESC1 template/issuer on an in-scope CA host."""
     if report.get("status") != "complete":
-        return None
+        return []
     resolve = resolve or _addresses
     scope = {_clean(host).rstrip('.').casefold() for host in hosts if host}
-    addresses = set().union(*(resolve(host) for host in scope)) if scope else set()
+    resolved = {host: resolve(host) for host in scope}
     authorities = report.get("certificate_authorities") or []
     templates = report.get("certificate_templates") or []
     matches = set()
@@ -121,7 +117,10 @@ def single_esc1_binding(report, hosts, *, resolve=None):
         if not name or not dns:
             continue
         normalized = dns.rstrip('.').casefold()
-        if normalized not in scope and not (resolve(normalized) & addresses):
+        ca_addresses = resolve(normalized)
+        in_scope = sorted(host for host in scope if host == normalized
+                          or (ca_addresses and ca_addresses & resolved[host]))
+        if not in_scope:
             continue
         if sum(item.get("name", "").casefold() == name.casefold()
                for item in authorities) != 1:
@@ -131,11 +130,18 @@ def single_esc1_binding(report, hosts, *, resolve=None):
                     and any(issuer.casefold() == name.casefold()
                             for issuer in template.get("certificate_authorities", []))
                     and template.get("name")):
-                matches.add((template["name"], name, normalized))
+                matches.add((template["name"], name, normalized, in_scope[0]))
+    return [{"host": selected_host,
+             "params": {"template": template, "ca": ca, "ca_host": ca_host}}
+            for template, ca, ca_host, selected_host in sorted(matches)]
+
+
+def single_esc1_binding(report, hosts, *, resolve=None):
+    """Compatibility helper for callers that require an unambiguous route."""
+    matches = esc1_candidates(report, hosts, resolve=resolve)
     if len(matches) != 1:
         return None
-    template, ca, ca_host = matches.pop()
-    return {"template": template, "ca": ca, "ca_host": ca_host}
+    return matches[0]["params"]
 
 
 def _addresses(host):
