@@ -77,6 +77,23 @@ python -m purplesploit.validation.cli <mode> [options]
 
 With no subcommand the parser defaults to `pipeline`.
 
+Inside the interactive PurpleSploit console, prefix the same command with
+`validate`. This calls the validation CLI directly, so its scope, approvals,
+receipts, proof-only cleanup, and retained-access choices are identical:
+
+```text
+validate ioc
+validate creds add --domain example.test --user analyst --output ./engagement
+validate autopwn --domain example.test --dc-ip dc.example.test \
+  --scope-domain example.test --scope dc.example.test --output ./engagement \
+  --as-cred analyst@example.test --execute --review-hops
+```
+
+The console stores `validate [redacted]` in command history because validation
+arguments can include private credential values and paths. The `validate`
+command keeps the console open after validation help, input errors, and failed
+runs.
+
 | Mode | Subcommand | What it does |
 |------|------------|--------------|
 | Enumeration pipeline | `pipeline` | enumerate findings (aranum) → plan → confirm → execute → score |

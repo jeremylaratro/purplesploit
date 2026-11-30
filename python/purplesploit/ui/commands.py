@@ -31,6 +31,10 @@ def redact_command_line(command_line: str) -> str:
     if not parts:
         return command_line
     command = parts[0].lower()
+    if command == "validate":
+        # This passthrough accepts credential-bearing CLI switches. Keep the
+        # entire invocation out of persistent console history.
+        return "validate [redacted]"
     if command in {"cred", "credential"} and any(":" in value for value in parts[1:]):
         return f"{parts[0]} [redacted]"
     if command == "set" and len(parts) > 2:
@@ -136,6 +140,7 @@ class CommandHandler:
             "deploy": self.cmd_deploy,            # Deploy payloads/tools to targets
             "defaults": self.cmd_defaults,        # Manage module default options
             "parse": self.cmd_parse,              # Parse nmap XML results
+            "validate": self.cmd_validate,        # Validation scan, hop, and autopwn CLI
 
             # Phase 2: Findings & Workflow commands
             "findings": self.cmd_findings,        # Manage security findings
@@ -273,7 +278,9 @@ class CommandHandler:
 [magenta]show services[/magenta]        List detected services"""
 
         # Utility Commands Panel
-        utility_help = """[blue]clear[/blue]                  Clear the screen
+        utility_help = """[blue]validate <command>[/blue]     Validation scan, reviewed hop, and autopwn
+[blue]validate --help[/blue]         Show validation CLI options
+[blue]clear[/blue]                  Clear the screen
 [blue]history[/blue]                Show command history
 [blue]stats[/blue]                  Show statistics
 [blue]defaults <cmd>[/blue]         Manage module default options
@@ -321,6 +328,25 @@ class CommandHandler:
         self.display.console.print("[dim cyan]💡 Tip: Most commands support interactive selection with fzf - look for 'select' options[/dim cyan]")
         self.display.console.print()
 
+        return True
+
+    def cmd_validate(self, args: List[str]) -> bool:
+        """Run the same validation CLI and gates from inside the console."""
+        from purplesploit.validation.cli import main as validation_main
+
+        try:
+            status = validation_main(args or ["--help"])
+        except SystemExit as exc:
+            # argparse uses SystemExit for --help and parse errors. Keep the
+            # interactive console alive after either outcome.
+            status = exc.code if isinstance(exc.code, int) else 2
+        except Exception:
+            # CLI arguments may contain private values; exception text must
+            # not become console history or a displayed traceback.
+            self.display.print_error("Validation command failed")
+            return True
+        if status:
+            self.display.print_warning("Validation command did not complete")
         return True
 
     def cmd_search(self, args: List[str]) -> bool:

@@ -40,7 +40,9 @@ composed path. It previews the whole path before the first prompt; a skip or
 stop after an earlier edge triggers that edge's verified teardown. A gained
 identity starts a new scan.
 Existing `discover`, `run`, and `--as-cred` also support separate manual
-commands. `creds add` prompts privately for an initial password or NT hash.
+commands. The interactive console's `validate` command now dispatches those
+same CLI paths and redacts its history entry. `creds add` prompts privately for
+an initial password or NT hash.
 **Open:** the new per-edge approval behavior needs live operator proof and a
 stable proposal ID with an exact copyable execution command if the operator
 wants scan and run as separate invocations. Both reviewed step-by-step and gated automatic
