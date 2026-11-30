@@ -33,7 +33,7 @@ from typing import Any
 
 from .. import netresolve, proof, states
 from ..recommend import ParamSpec, ParamValue, values, recommended_spn
-from ._reveal_common import key_material
+from ._reveal_common import service_ticket_material
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, redact_argv,
                    Capability, CAP_CCACHE)
 from . import _s4u_common as s4u
@@ -136,7 +136,8 @@ class BronzeBitExecutor(ValidationExecutor):
         res = ctx.runner.run(ctrl_argv, timeout=cfg.tool_timeout_s,
                              env={"KRB5CCNAME": None}, cwd=str(out_dir))
         control_ticket = s4u.parse_ticket(res.stdout or "", out_dir)
-        artifact["_reveal"].extend(key_material(self.technique, "ccache", impersonate, control_ticket))
+        artifact["_reveal"].extend(service_ticket_material(
+            self.technique, impersonate, control_ticket, altservice or spn))
         if control_ticket is not None:
             rec("getST_control", ctrl_argv, res, True,
                 note="ordinary delegation succeeds WITHOUT the CVE (not Bronze Bit)")
@@ -162,7 +163,8 @@ class BronzeBitExecutor(ValidationExecutor):
         res = ctx.runner.run(getst_argv, timeout=cfg.tool_timeout_s,
                              env={"KRB5CCNAME": None}, cwd=str(out_dir))
         ticket = s4u.parse_ticket(res.stdout or "", out_dir)
-        artifact["_reveal"].extend(key_material(self.technique, "ccache", impersonate, ticket))
+        artifact["_reveal"].extend(service_ticket_material(
+            self.technique, impersonate, ticket, altservice or spn))
         if ticket is None:
             # No forged ticket: CLASSIFY the target from the Kerberos error (the carrier).
             reason = s4u.classify_kerberos_failure((res.stdout or "") + "\n" + (res.stderr or "")) \

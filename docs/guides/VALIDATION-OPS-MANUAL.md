@@ -883,6 +883,12 @@ credential value is never serialized.
 python -m purplesploit.validation.cli run SHARE-LOOT \
   --domain <d> --dc-ip <ip> --target <host> --user <u> --password <p>
 
+# Reuse a retained CIFS service ticket from a previous technique
+python -m purplesploit.validation.cli creds list --output <engagement-dir>
+python -m purplesploit.validation.cli run SHARE-LOOT \
+  --domain <d> --dc-ip <ip> --dns-server <resolver> --target <ticket-host> \
+  --as-cred <store-index> --output <engagement-dir> --yes
+
 # NFS, several hosts, tuned bounds
 python -m purplesploit.validation.cli run SHARE-LOOT \
   --domain <d> --dc-ip <ip> --param hosts=10.0.0.5,10.0.0.6 \
@@ -899,6 +905,13 @@ Flags: `--share-protocol {smb,nfs}`, `--share-access-mode {crawl,mount}`, `--loo
 `--share-max-files`, `--share-crawl-deadline` (seconds). SHARE-LOOT is **not** mapped from
 aranum findings, so the `pipeline` mode never dispatches it — it is `run`-driven (or chained
 as a `pre={S0_user_creds}` edge).
+
+Stored service tickets expose their service class and host in credential-list
+metadata. A CIFS ticket can run the SMB reader on its issuing host; a ticket
+for another service, a different host, or NFS is rejected. Automatic hopping
+scans only that host under the ticket and does not run domain graph collection.
+The [live GenericAll/RBCD handoff](../reviews/IOC25-GENERICALL-SERVICE-TICKET-SHARE-LIVE-30NOV2026.md)
+shows the separate CLI commands and independent share score.
 
 Python-API invocation (equivalent; used by the live proofs):
 

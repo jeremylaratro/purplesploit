@@ -9,7 +9,9 @@ from .base import SecretReveal
 from .dcsync import _RE_DUMP_NT, _RE_DUMP_AES
 
 
-def key_material(technique: str, kind: str, principal: str, path) -> list[SecretReveal]:
+def key_material(technique: str, kind: str, principal: str, path, *,
+                 auth_scope: str = "domain", auth_host: str = "",
+                 auth_service: str = "") -> list[SecretReveal]:
     """Snapshot actual bearer bytes before destruction, as recoverable base64.
 
     A missing/unreadable file is no recovered material; never reveal a guessed
@@ -22,7 +24,20 @@ def key_material(technique: str, kind: str, principal: str, path) -> list[Secret
     except OSError:
         return []
     return ([SecretReveal(technique, kind + "_base64", principal,
-                          base64.b64encode(data).decode("ascii"))] if data else [])
+                          base64.b64encode(data).decode("ascii"),
+                          auth_scope=auth_scope, auth_host=auth_host,
+                          auth_service=auth_service)] if data else [])
+
+
+def service_ticket_material(technique: str, principal: str, path,
+                            spn: str) -> list[SecretReveal]:
+    """Capture a TGS with its actual service and host, never as a domain TGT."""
+    service, sep, host = spn.partition("/")
+    if not sep or not service or not host or "/" in host:
+        return []
+    return key_material(technique, "ccache", principal, path,
+                        auth_scope="service", auth_host=host,
+                        auth_service=service.casefold())
 
 
 def pkinit_hashes(technique: str, principal: str, output: str) -> list[SecretReveal]:

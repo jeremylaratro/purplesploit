@@ -146,6 +146,7 @@ def _impacket_reader(cfg, host: str, timeout: int) -> ShareReader:
     NT-hash auth from ``cfg``). Imported lazily so the module loads without
     impacket (tests inject a fake reader)."""
     remote_name = host
+    connect_host = host
     if getattr(cfg, "use_kerberos_cache", False):
         try:
             ipaddress.ip_address(host)
@@ -162,8 +163,22 @@ def _impacket_reader(cfg, host: str, timeout: int) -> ShareReader:
                 pass
             else:
                 raise ValueError("Kerberos SMB requires a resolvable host name")
+        if remote_name == host and cfg.dns_server:
+            try:
+                infos = socket.getaddrinfo(host, 445, type=socket.SOCK_STREAM)
+                connect_host = infos[0][4][0]
+            except OSError:
+                from dns import resolver
+                lookup = resolver.Resolver(configure=False)
+                lookup.nameservers = [cfg.dns_server]
+                lookup.timeout = min(timeout, 3)
+                lookup.lifetime = min(timeout, 3)
+                try:
+                    connect_host = str(lookup.resolve(host, "A")[0])
+                except Exception as exc:
+                    raise ValueError("Kerberos SMB requires a resolvable host name") from exc
     from impacket.smbconnection import SMBConnection
-    conn = SMBConnection(remote_name, host, sess_port=445, timeout=timeout)
+    conn = SMBConnection(remote_name, connect_host, sess_port=445, timeout=timeout)
     lm = nt = ""
     if getattr(cfg, "nt_hash", None):
         parts = cfg.nt_hash.split(":")
@@ -186,6 +201,7 @@ class ShareLootExecutor(ValidationExecutor):
     terminal_kind = "share_inventory"
     mutating = False
     verified_recipe = True                        # an authorized lab member host: ordinary SMB shares listed read-only
+    accepts_service_auth = True
     pre = frozenset({states.S0_USER_CREDS})
     eff = frozenset({states.S_LOOTED_CREDS})      # S4: may produce usable looted credentials
     recipe_ref = ("SHARE-LOOT = SMB (impacket listShares+listPath) or NFS (pyNfsClient "
@@ -278,6 +294,12 @@ class ShareLootExecutor(ValidationExecutor):
             return finish_artifact(steps, gate, None, False, errors)
 
         protocol = getattr(cfg, "share_protocol", "smb")
+        if cfg.service_auth_host and (protocol != "smb" or
+                                      (cfg.service_auth_class or "").casefold() != "cifs" or any(
+                host.casefold().rstrip(".") != cfg.service_auth_host.casefold().rstrip(".")
+                for host in hosts)):
+            errors.append("service_ticket_target_unsupported")
+            return finish_artifact(steps, gate, None, False, errors)
         discovery_log: list[dict] = []
         mount_any = False
         used_mount_reader = False

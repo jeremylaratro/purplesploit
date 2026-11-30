@@ -33,7 +33,7 @@ from typing import Any, Optional
 
 from ..recommend import ParamSpec, ParamValue, values, recommended_spn
 from .. import proof
-from ._reveal_common import key_material
+from ._reveal_common import service_ticket_material
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv)
 
@@ -172,7 +172,8 @@ class ConstrainedDelegExecutor(ValidationExecutor):
         res = ctx.runner.run(getst_argv, timeout=cfg.tool_timeout_s,
                              env={"KRB5CCNAME": None}, cwd=str(out_dir))
         ticket = self._parse_ticket(res.stdout or "", out_dir)
-        artifact["_reveal"].extend(key_material(self.technique, "ccache", impersonate, ticket))
+        artifact["_reveal"].extend(service_ticket_material(
+            self.technique, impersonate, ticket, spn))
         getst_ok = ticket is not None
         record("getST", getst_argv, res, getst_ok,
                 note="ticket saved" if getst_ok else "no ticket")

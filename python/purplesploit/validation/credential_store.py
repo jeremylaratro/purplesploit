@@ -14,7 +14,7 @@ from .executors.base import Capability, Credential, CAP_CCACHE, CAP_PFX
 
 
 _METADATA = ("principal", "domain", "secret_type", "source_technique",
-             "auth_usable", "auth_scope", "auth_host", "first_seen")
+             "auth_usable", "auth_scope", "auth_host", "auth_service", "first_seen")
 
 
 def _auth_usable(entry: dict) -> bool:
@@ -66,7 +66,8 @@ class CredentialStore:
             return
         entries = self.load()
         keyed = {(e["principal"], e["domain"], e["secret_type"],
-                  e.get("auth_scope", "domain"), e.get("auth_host", "")): e
+                  e.get("auth_scope", "domain"), e.get("auth_host", ""),
+                  e.get("auth_service", "")): e
                  for e in entries}
         for cap in credentials:
             value = cap.value
@@ -75,7 +76,7 @@ class CredentialStore:
                 # the actual bearer material before those snapshots disappear.
                 value = base64.b64encode(Path(value).read_bytes()).decode("ascii")
             key = (cap.principal, cap.domain, cap.secret_type,
-                   cap.auth_scope, cap.auth_host)
+                   cap.auth_scope, cap.auth_host, cap.auth_service)
             previous = keyed.get(key)
             keyed[key] = {
                 "principal": cap.principal,
@@ -86,6 +87,7 @@ class CredentialStore:
                 "auth_usable": cap.auth_usable,
                 "auth_scope": cap.auth_scope,
                 "auth_host": cap.auth_host,
+                "auth_service": cap.auth_service,
                 "value": value,
                 "first_seen": (previous["first_seen"] if previous else
                                datetime.now(timezone.utc).isoformat()),

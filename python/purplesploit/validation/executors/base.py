@@ -57,6 +57,7 @@ class SecretReveal:
     # cannot distinguish HOST\\user from OTHERDOMAIN\\user.
     auth_scope: str = "domain"
     auth_host: str = ""
+    auth_service: str = ""
 
 
 # Channels the chaining engine (C) knows how to route into a downstream edge.
@@ -132,6 +133,7 @@ class Credential(Capability):
     auth_usable: bool = True
     auth_scope: str = "domain"
     auth_host: str = ""
+    auth_service: str = ""
 
 
 # Flags whose following token is a secret and must be masked in any stored argv.
@@ -519,6 +521,8 @@ class ValidationExecutor(ABC):
     # A host-local credential is rejected centrally unless an executor opts in
     # and performs its own host match before constructing an authentication argv.
     accepts_local_auth: bool = False
+    # A service ticket may only enter an executor that checks its class and host.
+    accepts_service_auth: bool = False
 
     def verified_recipe_for(self, params: dict[str, ParamValue]) -> bool:
         """Whether this resolved recipe variant has independent proof."""
@@ -652,6 +656,15 @@ class ValidationExecutor(ABC):
             artifact = {"steps": [], "gate": {"classifier": "not_required", "op": None},
                         "mutation": {"applied": False}, "terminal_fact": None,
                         "complete": False, "errors": ["local_credential_unsupported"]}
+            ctx._last_artifact = artifact
+            return artifact
+        service_host = ctx.config.service_auth_host
+        if service_host and (not self.accepts_service_auth or
+                             (finding.host or "").casefold().rstrip(".") !=
+                             service_host.casefold().rstrip(".")):
+            artifact = {"steps": [], "gate": {"classifier": "not_required", "op": None},
+                        "mutation": {"applied": False}, "terminal_fact": None,
+                        "complete": False, "errors": ["service_ticket_target_unsupported"]}
             ctx._last_artifact = artifact
             return artifact
         if (ctx.config.retain_access and self.mutating_for(params)

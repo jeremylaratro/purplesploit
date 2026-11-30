@@ -50,8 +50,13 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
             raise CredentialScopeError("as_cred_unsupported_secret_type")
         scope = credential.get("auth_scope", "domain")
         host = credential.get("auth_host", "")
-        if (scope not in ("domain", "local") or not isinstance(host, str)
-                or (scope == "local" and (not host or not credential["domain"]))
+        service = credential.get("auth_service", "")
+        if (scope not in ("domain", "local", "service")
+                or not isinstance(host, str) or not isinstance(service, str)
+                or (scope in ("local", "service") and (not host or not credential["domain"]))
+                or (scope == "service" and (credential["secret_type"] != "ccache"
+                                               or not service or "/" in service))
+                or (scope != "service" and service)
                 or (scope == "domain" and host)):
             raise CredentialScopeError("as_cred_invalid_scope")
         if not credential["principal"] or not credential["value"]:
@@ -67,7 +72,8 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
     """Keep scope and execution settings, replacing only the auth identity."""
     fields = {"password": None, "nt_hash": None, "aes_key": None,
               "use_kerberos_cache": credential["secret_type"] == "ccache",
-              "local_auth_host": None, "local_auth_realm": None}
+              "local_auth_host": None, "local_auth_realm": None,
+              "service_auth_host": None, "service_auth_class": None}
     kind = credential["secret_type"]
     field = {"password": "password", "nthash": "nt_hash", "aeskey": "aes_key"}.get(kind)
     if field:
@@ -76,6 +82,8 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
         raise CredentialScopeError("as_cred_unsupported_secret_type")
     local_host = (credential.get("auth_host") or ""
                   if credential.get("auth_scope", "domain") == "local" else "")
+    service_host = (credential.get("auth_host") or ""
+                    if credential.get("auth_scope", "domain") == "service" else "")
     selected_domain = credential["domain"] or base.domain
     # NetExec can report a domain account with the NetBIOS short realm while
     # the engagement uses its DNS domain. Keep the configured DNS identity for
@@ -97,6 +105,10 @@ def derive_config(base: ValidationConfig, credential: dict) -> ValidationConfig:
         username = username.split("\\", 1)[1]
     fields["local_auth_host"] = local_host or None
     fields["local_auth_realm"] = credential["domain"] if local_host else None
+    fields["service_auth_host"] = service_host or None
+    fields["service_auth_class"] = credential.get("auth_service") if service_host else None
+    if service_host:
+        fields["extra_targets"] = [service_host]
     return replace(base, username=username, domain=domain, **fields)
 
 

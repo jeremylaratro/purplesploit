@@ -436,6 +436,19 @@ def _coverage_params(case):
     return params
 
 
+def _coverage_scope(case):
+    technique, _, pivot = case.partition(":")
+    if technique == "NTLM-RELAY":
+        return {"auth_scope": "local", "auth_host": _DC}
+    if technique in {"SILVER-TICKET", "BRONZE-BIT", "S4U2SELF",
+                     "CONSTRAINED-DELEG-PT", "RBCD"} or (
+                         technique == "GENERIC-ALL" and pivot == "rbcd"):
+        return {"auth_scope": "service",
+                "auth_host": "svc_sql" if technique == "GENERIC-ALL" else _DC,
+                "auth_service": "cifs"}
+    return {}
+
+
 class _CoveragePM(ProcessManager):
     def __init__(self, runner):
         self.runner = runner
@@ -653,9 +666,7 @@ def test_rollout_reveal_delivery_and_invariant(case, show, composed, proof_excep
             assert status == (0 if receipt.get("complete") else 1), receipt
             for _, _, secret in runner.secrets:
                 assert secret not in captured.out + captured.err
-        expected = [SecretReveal(technique, *row,
-                                 **({"auth_scope": "local", "auth_host": _DC}
-                                    if technique == "NTLM-RELAY" else {}))
+        expected = [SecretReveal(technique, *row, **_coverage_scope(case))
                     for row in runner.secrets] if show else []
         assert delivered == expected, receipt
         assert ("executor_exception" in receipt["errors"]) is proof_exception, receipt
@@ -678,7 +689,8 @@ def test_ticket_revealed_after_failed_proof_and_cleanup(technique, tmp_path, dis
     assert cli.main(args) == 1
     receipt = json.loads(capsys.readouterr().out)
     assert not receipt["complete"]
-    assert delivered == [SecretReveal(technique, *row) for row in runner.secrets]
+    assert delivered == [SecretReveal(technique, *row, **_coverage_scope(technique))
+                         for row in runner.secrets]
     _assert_clean(receipt, runner.secrets, tmp_path / "verification-receipt.json")
     if technique in _FORGERS:
         assert not list(tmp_path.glob(".forge-*/*.ccache"))

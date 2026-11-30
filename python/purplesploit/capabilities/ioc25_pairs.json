@@ -12,6 +12,11 @@
       "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"
     },
     {
+      "source": "GENERIC-ALL",
+      "successor": "SHARE-LOOT",
+      "evidence": "docs/reviews/IOC25-GENERICALL-SERVICE-TICKET-SHARE-LIVE-30NOV2026.md"
+    },
+    {
       "source": "ADCS-ESC1",
       "successor": "DCSYNC",
       "evidence": "docs/reviews/IOC25-REVIEWED-FOUR-HOP-LIVE-30NOV2026.md"

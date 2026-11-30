@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..recommend import ParamSpec, values
 from .. import proof, states
-from ._reveal_common import key_material
+from ._reveal_common import service_ticket_material
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, Capability, CAP_PRINCIPAL)
 from .forge_common import (signing_key, key_flag, valid_key, resolve_domain_sid,
                            forge_and_reauth)
@@ -113,7 +113,9 @@ class SilverTicketExecutor(ValidationExecutor):
         ok, fsteps, ferrors = forge_and_reauth(ctx, forge_argv, forged, host, out_dir,
                                                expect_principal=forged,
                                                on_ticket=lambda path: artifact["_reveal"].extend(
-                                                   key_material(self.technique, "ccache", forged, path)))
+                                                   service_ticket_material(
+                                                       self.technique, forged, path,
+                                                       f"cifs/{host}")))
         steps += fsteps
         errors += ferrors
 
