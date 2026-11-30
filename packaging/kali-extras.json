@@ -76,6 +76,7 @@
     "bloodhound-python",
     "hashcat",
     "klist",
+    "ldapsearch",
     "nmap",
     "dig",
     "dirsearch",

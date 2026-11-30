@@ -162,7 +162,7 @@ class DispatchParser(argparse.ArgumentParser):
         while i < len(args):
             token = args[i]
             if token in {"pipeline", "run", "chain", "discover", "autopwn",
-                         "adcs-inventory", "creds", "ioc"}:
+                         "adcs-inventory", "adcs-pki-inventory", "creds", "ioc"}:
                 args.insert(0, args.pop(i))
                 break
             if not token.startswith("-"):
@@ -286,6 +286,20 @@ def build_parser() -> argparse.ArgumentParser:
     inventory.add_argument("--timeout", type=int, default=300)
     inventory.add_argument("--vulnerable", action="store_true",
                            help="show only Certipy's vulnerable CA/templates")
+    pki_inventory = commands.add_parser(
+        "adcs-pki-inventory",
+        help="read-only forest PKI Configuration object inventory")
+    pki_inventory.add_argument("--domain", required=True)
+    pki_inventory.add_argument("--dc-ip", required=True)
+    pki_inventory.add_argument("--user")
+    pki_inventory.add_argument("--password")
+    pki_inventory.add_argument("--hash")
+    pki_inventory.add_argument("--as-cred", metavar="SELECTOR")
+    pki_inventory.add_argument("--output", default="./validation-run")
+    pki_inventory.add_argument("--cred-store-dir")
+    pki_inventory.add_argument("--cred-store-file")
+    pki_inventory.add_argument("--unauthorized", action="store_true")
+    pki_inventory.add_argument("--timeout", type=int, default=300)
     # Permit --execute to fail with the Phase 4b error even without auth/scope.
     import copy
     planner_shared = copy.deepcopy(shared)
@@ -540,7 +554,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         sys.stdout.write('\n')
         return status
     try:
-        config = (build_inventory_config(args) if args.command == "adcs-inventory"
+        config = (build_inventory_config(args) if args.command in
+                  {"adcs-inventory", "adcs-pki-inventory"}
                   else build_config(args))
     except CredentialScopeError as exc:
         json.dump({"errors": [str(exc)]}, sys.stdout)
@@ -553,7 +568,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 identity = f"{active.username}@{active.domain}"
                 source = credential["source_technique"]
                 print(f"now acting as {identity} [source: {source}]",
-                      file=sys.stderr if args.command == "adcs-inventory" else sys.stdout)
+                      file=sys.stderr if args.command in
+                      {"adcs-inventory", "adcs-pki-inventory"} else sys.stdout)
                 return _dispatch(args, active)
         except CredentialScopeError as exc:
             json.dump({"errors": [str(exc)]}, sys.stdout)
@@ -563,6 +579,20 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
+    if args.command == "adcs-pki-inventory":
+        from .adcs_pki_inventory import run_pki_inventory
+        ctx = ExecutorContext(
+            config, SubprocessRunner(default_timeout=config.tool_timeout_s),
+            AuthorizedLabProvider(config.authorized), config.output_dir)
+        report = run_pki_inventory(ctx)
+        try:
+            proof.write_receipt(report, config.output_dir / "adcs-pki-inventory.json")
+        except OSError:
+            report = {"schema": "purplesploit.adcs-pki-inventory.v1",
+                      "status": "inconclusive", "reason": "output_error"}
+        json.dump(report, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0 if report["status"] == "complete" else 2
     if args.command == "adcs-inventory":
         from .adcs_inventory import run_inventory
         ctx = ExecutorContext(
