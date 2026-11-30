@@ -365,8 +365,9 @@ credential recovery edge. A matching `\[+\]` login proves authentication;
 `Pwn3d!` additionally proves local administrator access on the selected host.
 The executor emits a typed, host-scoped admin credential only after that
 marker. A domain-account hash remains domain scoped; a local-account hash is
-restricted to the proved member. NetExec's credential database stays in a
-temporary workspace.
+restricted to the proved member. The local admin product can authorize a
+subsequent SAM or LSA read on that same member. NetExec's credential database
+stays in a temporary workspace.
 
 - **Run:** `--target` selects `target_host`; supply `--hash` and the account.
   ```bash

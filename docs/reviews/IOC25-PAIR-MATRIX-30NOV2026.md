@@ -2,9 +2,9 @@
 
 `python -m purplesploit.validation.handoff_inventory --ioc25 --matrix` emits
 all 625 ordered pairs from the fixed IOC25 inventory. The reviewed data file
-records eight pairs with a live operator handoff and a reviewable evidence
+records nine pairs with a live operator handoff and a reviewable evidence
 document. This is a claim about those observed target and identity conditions,
-not a universal rule for any environment. The remaining 617 pairs are
+not a universal rule for any environment. The remaining 616 pairs are
 `unknown`; none is silently promoted from the broader registry's static
 `candidate` signal.
 
@@ -20,6 +20,7 @@ The reviewed pairs are:
 | SAM-DUMP | PASS-THE-HASH | three separate operator commands |
 | UNCONSTRAINED-DELEG | PASS-THE-HASH | separate CLI commands and independent hash login |
 | PASS-THE-HASH | LSA-DUMP | host-bound admin hash, separate CLI commands, independent login |
+| PASS-THE-HASH | SAM-DUMP | host-bound admin hash, separate CLI commands, independent login |
 
 The current GPO-ABUSE executor returns a terminal proof without a reusable
 typed product. Its outgoing rows remain `unknown` with
