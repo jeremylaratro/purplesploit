@@ -1,0 +1,31 @@
+{
+  "schema": "purplesploit.ioc25.v1",
+  "selection": "Initial operational capability: common credential, object-control, delegation, certificate, relay, and replication paths. Selection is a priority judgment, not a prevalence ranking.",
+  "techniques": [
+    {"id": "SHARE-LOOT", "family": "secret-discovery", "required_variants": ["smb", "nfs"]},
+    {"id": "PASSWORD-SPRAY", "family": "credential-access"},
+    {"id": "ASREP", "family": "credential-access"},
+    {"id": "KERBEROAST", "family": "credential-access"},
+    {"id": "TARGETED-KERBEROAST", "family": "object-control"},
+    {"id": "PASS-THE-HASH", "family": "credential-use"},
+    {"id": "SAM-DUMP", "family": "credential-access"},
+    {"id": "LSA-DUMP", "family": "credential-access"},
+    {"id": "NTDS-DUMP", "family": "credential-access"},
+    {"id": "GMSA-READ", "family": "credential-access"},
+    {"id": "LAPS", "family": "credential-access"},
+    {"id": "GENERIC-ALL", "family": "object-control"},
+    {"id": "FORCE-CHANGE-PASSWORD", "family": "object-control"},
+    {"id": "ADD-MEMBER", "family": "object-control"},
+    {"id": "WRITE-DACL", "family": "object-control"},
+    {"id": "GPO-ABUSE", "family": "object-control"},
+    {"id": "SHADOW-CREDS", "family": "credential-use"},
+    {"id": "RBCD", "family": "delegation"},
+    {"id": "CONSTRAINED-DELEG-PT", "family": "delegation"},
+    {"id": "UNCONSTRAINED-DELEG", "family": "delegation"},
+    {"id": "ADCS-ESC1", "family": "certificate"},
+    {"id": "ADCS-ESC4", "family": "certificate"},
+    {"id": "ESC8", "family": "certificate-relay"},
+    {"id": "NTLM-RELAY", "family": "relay"},
+    {"id": "DCSYNC", "family": "replication"}
+  ]
+}

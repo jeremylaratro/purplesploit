@@ -1,0 +1,96 @@
+# Initial operational capability: 25 interchangeable AD techniques
+
+Status: **open**. This is a priority milestone inside the full Orange Cyberdefense
+coverage goal. The fixed inventory is `python/purplesploit/capabilities/ioc25.json`;
+`purplesploit validate ioc` reports registration and recipe verification without
+claiming the operational gate has passed. `ioc_certified=0` means no row has
+been audited against the new complete matrix yet; existing live proofs remain
+valid inputs to that audit. The 25 are a practical selection across
+credential discovery, object control, delegation, ADCS, relay, and replication.
+No measured prevalence ranking is claimed.
+
+## Operator acceptance path
+
+1. Set engagement domain, DC, host/domain scope, output directory, and a starting
+   credential through the CLI or TUI. Store secrets privately and select an
+   identity by store index or principal. A credential may be supplied during setup
+   without persisting it.
+2. Run a **read-only scan**. Combine direct LDAP/SMB/NFS/ADCS probes and optional
+   BloodHound data. Report only in-scope, viable technique candidates, evidence,
+   prerequisites, predicted identity or access product, and confidence. Unknown
+   conditions stay unknown. The scan never claims that a path was executed.
+3. Present a ranked route and an exact, copyable execution command. The operator
+   accepts the selected route. An accepted route is bound to its scope, source
+   identity, target, and evidence version; execution rechecks all prerequisites.
+4. Execute one selected technique, require an independent success predicate, and
+   record a typed product: password, NT hash, ticket, certificate, local admin
+   access, or a controlled object. A successful tool exit alone is insufficient.
+5. Apply the selected lifecycle: proof and verified cleanup, or retained access
+   with an explicit private store entry. If rollback is dirty or unverified,
+   halt the path. Keep newly gained credentials available during the current
+   execution even when proof-only cleanup is selected.
+6. Rescan as the gained identity. Show the next route and repeat. Stop on the
+   requested goal, exhaustion, budget, kill switch, or dirty state. Both CLI and
+   TUI must expose the same decisions and receipts.
+
+The existing `autopwn --execute` implements a gated automatic loop and has live
+three and four hop proofs. Existing `discover`, `run`, and `--as-cred` support
+manual individual hops. `creds add` prompts privately for an initial password
+or NT hash. **Gap:** there is no single reviewed route proposal and accept
+command spanning the scan and next execution. Both reviewed step-by-step and
+gated automatic hopping must reach the IOC exit check.
+
+## What counts as proved
+
+For **each** of the 25 unique executor IDs:
+
+- An ordinary operator CLI path runs the technique with supplied or discovered
+  parameters. If the TUI advertises the technique, its path has equivalent
+  semantics. Both SMB and NFS SHARE-LOOT variants are required.
+- A live run against an authorized fixture establishes the technique-specific
+  outcome through a second observation (fresh authentication, access check,
+  object readback, ticket use, or independent scorer). Fixture requirements,
+  receipt location, and limitations are recorded. No lab identity, address,
+  password, or path is embedded in product runtime.
+- Failure, wrong identity, stale evidence, out-of-scope target, interruption,
+  and partial mutation cases have meaningful tests. Writes have verified
+  rollback; retained access has explicit private artifacts and a later-use
+  check. Read-only or terminal techniques use the applicable subset.
+- The typed output is consumed by at least one compatible, **different**
+  technique or by the next authenticated scan. A technique that cannot yield
+  a reusable product is classified as an information or terminal node; no
+  fictitious credential edge is created.
+
+The gate closes only after all 25 rows meet these checks, all compatible
+producer/consumer types have pair tests, representative three and four hop
+paths pass with scan/execute/rescan boundaries, and the reviewed operator
+workflow runs end-to-end. A 25/25 registry count or `verified_recipe=True`
+alone does not close it.
+
+## Executable work packages
+
+| Package | Deliverable | Exit check |
+| --- | --- | --- |
+| IOC-0 inventory | Fixed 25 IDs, required SHARE-LOOT variants, honest CLI status | Manifest and CLI tests; no false completion claim |
+| IOC-1 setup and scan | Private starting credential entry, scope profile, read-only multi-source scan | Operator can supply inputs once and get evidence-backed candidates |
+| IOC-2 reviewed hop | Ranked route, stable proposal ID, exact command, recheck on acceptance | One operator-approved hop yields a typed, independently verified product |
+| IOC-2a automatic hopping | Reuse the same candidate, proof, and lifecycle contract in `autopwn --execute` | Gated automatic rescan follows only verified products and halts on dirty state |
+| IOC-3 composition | Typed producer/consumer contract and compatibility matrix | Every compatible pair runs through scan → hop → rescan; incompatible pairs have explicit reasons |
+| IOC-4 depth | Three and four hop paths, cleanup and retention choices | CLI and TUI paths prove terminal access with no skipped rollback or identity change |
+| IOC-5 proof | Live fixture matrix for all 25, scorer, failure and interruption cases | Every row has reviewable evidence and the gate status can close automatically |
+
+Prioritize the missing validation executor (`PASSWORD-SPRAY`), the four
+currently recipe-unverified members (`LAPS`, `GPO-ABUSE`,
+`UNCONSTRAINED-DELEG`, `NTLM-RELAY`), and the reviewed-route operator gap.
+The other 20 still require the complete IOC proof matrix.
+
+## Selection rationale and references
+
+The source taxonomy is the pinned Orange Cyberdefense mind map already stored
+in this repository. MITRE ATT&CK describes credential theft from files, SAM,
+LSA, and NTDS, Kerberos roasting, pass-the-hash, and replication as distinct
+behaviors; BloodHound models identity and object-control attack paths. These
+sources support breadth of the selection, not a numerical frequency claim.
+
+- [MITRE ATT&CK Enterprise technique index](https://attack.mitre.org/techniques/enterprise/)
+- [SpecterOps BloodHound ADCS attack paths](https://specterops.io/blog/2024/01/24/adcs-attack-paths-in-bloodhound-part-1/)

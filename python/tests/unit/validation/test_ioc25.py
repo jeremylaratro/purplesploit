@@ -1,0 +1,56 @@
+"""Keep the first operational-capability tranche exact and honest."""
+import json
+import os
+from contextlib import nullcontext
+
+from purplesploit.capabilities.ioc import ioc25_manifest, ioc25_status
+from purplesploit.validation.cli import main
+from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.executors import REGISTRY
+from purplesploit.validation.identity import resolve_credential
+
+
+def test_ioc25_is_25_distinct_techniques_with_smb_and_nfs():
+    rows = ioc25_manifest()["techniques"]
+    assert len(rows) == len({row["id"] for row in rows}) == 25
+    assert {row["id"] for row in rows if row["id"] not in REGISTRY} == {"PASSWORD-SPRAY"}
+    assert next(row for row in rows if row["id"] == "SHARE-LOOT")["required_variants"] == ["smb", "nfs"]
+
+
+def test_ioc_status_does_not_confuse_recipe_with_gate_completion():
+    status = ioc25_status()
+    assert status["registered"] == 24
+    assert status["recipe_verified"] == sum(
+        bool(REGISTRY[row["id"]].verified_recipe)
+        for row in ioc25_manifest()["techniques"] if row["id"] in REGISTRY
+    )
+    assert status["gate"] == "open"
+    assert status["ioc_certified"] == 0
+    assert all(not row["ioc_certified"] for row in status["techniques"])
+
+
+def test_ioc_command_needs_no_target_or_credentials(capsys):
+    assert main(["ioc"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["selected"] == 25
+    assert output["gate"] == "open"
+
+
+def test_operator_can_add_private_starting_credential_without_secret_in_output(
+        tmp_path, capsys, monkeypatch):
+    import builtins
+    import getpass
+
+    actual_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda path, *args, **kwargs:
+                        nullcontext(object()) if path == "/dev/tty" else
+                        actual_open(path, *args, **kwargs))
+    monkeypatch.setattr(getpass, "getpass", lambda *args, **kwargs: "private-value")
+    assert main(["creds", "add", "--output", str(tmp_path), "--domain", "example.test",
+                 "--user", "analyst", "--type", "password"]) == 0
+    output = capsys.readouterr().out
+    assert "private-value" not in output
+    assert json.loads(output)["added"]
+    store = CredentialStore(tmp_path / "cred-store" / "creds.json")
+    assert resolve_credential(store, "analyst@example.test")["value"] == "private-value"
+    assert os.stat(store.path).st_mode & 0o777 == 0o600

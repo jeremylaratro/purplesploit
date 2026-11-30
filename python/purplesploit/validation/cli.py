@@ -145,7 +145,7 @@ class DispatchParser(argparse.ArgumentParser):
         while i < len(args):
             token = args[i]
             if token in {"pipeline", "run", "chain", "discover", "autopwn",
-                         "adcs-inventory", "creds"}:
+                         "adcs-inventory", "creds", "ioc"}:
                 args.insert(0, args.pop(i))
                 break
             if not token.startswith("-"):
@@ -310,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     chain.add_argument("--map", action="append", default=[], metavar="TECH=TARGET")
     chain.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                        help="per-edge parameters, e.g. WRITE-DACL.trustee=operator")
-    creds = commands.add_parser("creds", help="list, export, or clear the private credential store")
+    creds = commands.add_parser("creds", help="add, list, export, or clear the private credential store")
     # Store commands need no target or authentication. Accept store/display
     # options on either side of the list/clear subcommand.
     def store_options(parser, suppress=False):
@@ -325,10 +325,16 @@ def build_parser() -> argparse.ArgumentParser:
     actions = creds.add_subparsers(dest="creds_action", required=True)
     store_options(actions.add_parser("list", help="show credential metadata"), suppress=True)
     store_options(actions.add_parser("clear", help="wipe stored credentials"), suppress=True)
+    add = actions.add_parser("add", help="prompt on the terminal for a starting credential")
+    store_options(add, suppress=True)
+    add.add_argument("--domain", required=True)
+    add.add_argument("--user", required=True)
+    add.add_argument("--type", choices=["password", "nthash"], default="password")
     export = actions.add_parser("export", help="write a retained PFX/cache to a new private file")
     store_options(export, suppress=True)
     export.add_argument("index", type=int, help="zero-based credential index from creds list")
     export.add_argument("--file", required=True, help="new output file; existing paths are refused")
+    commands.add_parser("ioc", help="show the fixed 25-technique IOC inventory and honest readiness")
     return root
 
 
@@ -353,7 +359,33 @@ def _creds(args) -> int:
     args.output_dir = Path(args.output)
     store = CredentialStore.from_config(args)
     try:
-        if args.creds_action == "clear":
+        if args.creds_action == "add":
+            import getpass
+            import re
+            from .executors.base import Credential, CAP_PASSWORD, CAP_NT_HASH
+            from . import states
+            principal, domain = args.user.strip(), args.domain.strip().lower()
+            if not principal or not domain or any(x in principal for x in "\\/@"):
+                raise ValueError("credential_identity_invalid")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", domain):
+                raise ValueError("credential_domain_invalid")
+            # getpass reads /dev/tty. Never accept a secret on argv, stdin, or
+            # in a report, where shell history or redirected output may expose it.
+            with open("/dev/tty", "r+") as terminal:
+                secret = getpass.getpass(f"{args.type} for {principal}@{domain}: ",
+                                         stream=terminal)
+            if not secret or (args.type == "nthash" and not re.fullmatch(
+                    r"(?:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{32}", secret)):
+                raise ValueError("credential_value_invalid")
+            store.upsert([Credential(
+                state=states.S0_USER_CREDS,
+                channel=CAP_PASSWORD if args.type == "password" else CAP_NT_HASH,
+                value=secret, principal=principal, domain=domain,
+                is_machine=principal.endswith("$"), secret_type=args.type,
+                source_technique="OPERATOR")])
+            report = {"added": True, "principal": principal,
+                      "domain": domain, "secret_type": args.type}
+        elif args.creds_action == "clear":
             store.clear()
             report = {"cleared": True}
         elif args.creds_action == "export":
@@ -382,6 +414,11 @@ def _creds(args) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "ioc":
+        from purplesploit.capabilities.ioc import ioc25_status
+        json.dump(ioc25_status(), sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0
     if args.command == "creds":
         return _creds(args)
     if args.command == "autopwn":
