@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from purplesploit.validation.executors import is_implemented
+from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors.base import CommandRunner, RunResult
 from .test_t2a1_adcs import _setup, _Deny
 
@@ -145,3 +147,55 @@ def test_esc10_denied_certificate_request_restores_upn(tmp_path):
     assert receipt["mutation"]["rollback"]["verified"] is True
     assert runner.upn == "operator@example.test"
     assert all(call[1] not in ("req", "auth") for call in runner.calls)
+
+
+def test_esc10_retains_only_proved_pfx_after_upn_restoration(tmp_path):
+    runner = _Runner()
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
+    ctx.config = replace(ctx.config, retain_access=True, output_dir=tmp_path)
+    result = ex.run_composable(ctx, finding)
+    receipt = result.receipt
+    assert result.complete and receipt["complete"] is True
+    assert receipt["mutation"]["retained"] is True
+    assert receipt["mutation"]["dirty"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert runner.upn == "operator@example.test"
+    assert (tmp_path / "administrator.pfx").is_file()
+    assert (tmp_path / "administrator.pfx").stat().st_mode & 0o777 == 0o600
+    entries = CredentialStore.from_config(ctx.config).load()
+    assert len(entries) == 1
+    assert entries[0]["principal"] == "Administrator@example.test"
+    assert entries[0]["secret_type"] == "pfx"
+    assert entries[0]["auth_usable"] is False
+    assert "private cert" not in json.dumps(receipt)
+    assert "pfx_base64" not in json.dumps(receipt)
+    assert len(result.capabilities) == 1
+    assert result.capabilities[0].channel == "pfx"
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"wrong_mapping": True},
+    {"fail_restore": True},
+])
+def test_esc10_retain_never_keeps_unproved_path(tmp_path, kwargs):
+    runner = _Runner(**kwargs)
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
+    ctx.config = replace(ctx.config, retain_access=True, output_dir=tmp_path)
+    receipt = ex.run(ctx, finding)
+    assert receipt["complete"] is False
+    assert not receipt["mutation"].get("retained")
+    assert CredentialStore.from_config(ctx.config).load() == []
+    assert not list(tmp_path.glob("*.pfx"))
+
+
+def test_esc10_retain_store_failure_cleans_up(tmp_path, monkeypatch):
+    runner = _Runner()
+    ex, ctx, finding, _ = _setup(tmp_path, "ADCS-ESC10", runner)
+    ctx.config = replace(ctx.config, retain_access=True, output_dir=tmp_path)
+    monkeypatch.setattr(ex, "_retained_pfx", lambda *args: (_ for _ in ()).throw(OSError()))
+    receipt = ex.run(ctx, finding)
+    assert receipt["complete"] is False
+    assert receipt["mutation"]["rollback"]["verified"] is True
+    assert "retention_persistence_failed" in receipt["errors"]
+    assert runner.upn == "operator@example.test"
+    assert not list(tmp_path.glob("*.pfx"))

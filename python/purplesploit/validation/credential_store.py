@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import os
 import secrets
@@ -93,3 +94,29 @@ class CredentialStore:
 
     def clear(self) -> None:
         self._save([])
+
+    def export_file(self, index: int, destination: Path) -> dict:
+        """Materialize one retained PFX/cache into a new operator-owned 0600 file."""
+        entries = self.load()
+        if index < 0 or index >= len(entries):
+            raise ValueError("credential_index_invalid")
+        entry = entries[index]
+        kind = entry.get("secret_type")
+        if kind not in ("pfx", "ccache"):
+            raise ValueError("credential_not_file")
+        try:
+            material = base64.b64decode(entry["value"], validate=True)
+        except (KeyError, ValueError, TypeError, binascii.Error) as exc:
+            raise ValueError("credential_material_invalid") from exc
+        if not material:
+            raise ValueError("credential_material_invalid")
+        destination = Path(destination)
+        fd = os.open(str(destination), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(material)
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
+        return {"exported": True, "file": str(destination), "secret_type": kind,
+                "principal": entry["principal"]}

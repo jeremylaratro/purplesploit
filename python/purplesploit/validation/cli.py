@@ -310,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     chain.add_argument("--map", action="append", default=[], metavar="TECH=TARGET")
     chain.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                        help="per-edge parameters, e.g. WRITE-DACL.trustee=operator")
-    creds = commands.add_parser("creds", help="list or clear the private credential store")
+    creds = commands.add_parser("creds", help="list, export, or clear the private credential store")
     # Store commands need no target or authentication. Accept store/display
     # options on either side of the list/clear subcommand.
     def store_options(parser, suppress=False):
@@ -325,6 +325,10 @@ def build_parser() -> argparse.ArgumentParser:
     actions = creds.add_subparsers(dest="creds_action", required=True)
     store_options(actions.add_parser("list", help="show credential metadata"), suppress=True)
     store_options(actions.add_parser("clear", help="wipe stored credentials"), suppress=True)
+    export = actions.add_parser("export", help="write a retained PFX/cache to a new private file")
+    store_options(export, suppress=True)
+    export.add_argument("index", type=int, help="zero-based credential index from creds list")
+    export.add_argument("--file", required=True, help="new output file; existing paths are refused")
     return root
 
 
@@ -352,6 +356,8 @@ def _creds(args) -> int:
         if args.creds_action == "clear":
             store.clear()
             report = {"cleared": True}
+        elif args.creds_action == "export":
+            report = store.export_file(args.index, Path(args.file))
         else:
             report = store.list()
             if args.show_flag:

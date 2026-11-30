@@ -136,6 +136,38 @@ def test_file_credential_survives_snapshot_removal(tmp_path, channel, kind):
     assert base64.b64decode(entry["value"]) == b"private bearer material"
 
 
+@pytest.mark.parametrize("channel,kind", [(CAP_CCACHE, "ccache"), (CAP_PFX, "pfx")])
+def test_creds_export_materializes_private_file_without_reveal(tmp_path, capsys, channel, kind):
+    snapshot = tmp_path / "snapshot"
+    snapshot.write_bytes(b"private bearer material")
+    store = _store(tmp_path)
+    store.upsert([_credential(channel=channel, secret_type=kind, value=str(snapshot))])
+    snapshot.unlink()
+    exported = tmp_path / f"retained.{kind}"
+    assert cli.main(["creds", "export", "0", "--output", str(tmp_path),
+                     "--file", str(exported)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == {"exported": True, "file": str(exported),
+                      "secret_type": kind, "principal": "svc_sql"}
+    assert exported.read_bytes() == b"private bearer material"
+    assert stat.S_IMODE(exported.stat().st_mode) == 0o600
+    assert cli.main(["creds", "export", "0", "--output", str(tmp_path),
+                     "--file", str(exported)]) == 2
+    assert exported.read_bytes() == b"private bearer material"
+    assert "private bearer material" not in capsys.readouterr().out
+
+
+def test_creds_export_rejects_non_file_and_invalid_index(tmp_path, capsys):
+    store = _store(tmp_path)
+    store.upsert([_credential()])
+    for index in ("0", "1", "-1"):
+        destination = tmp_path / f"out-{index}"
+        assert cli.main(["creds", "export", index, "--output", str(tmp_path),
+                         "--file", str(destination)]) == 2
+        assert not destination.exists()
+        assert json.loads(capsys.readouterr().out) == {"errors": ["credential_store_error"]}
+
+
 def test_store_config_paths_and_collection_defaults(tmp_path):
     cfg = ValidationConfig("example.test", "192.0.2.1", output_dir=tmp_path)
     assert cfg.collect_creds is True
