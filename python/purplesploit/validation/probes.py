@@ -775,6 +775,19 @@ class ADCSESC10Probe(_ADCSRequestProbe):
     esc = "ESC10"
 
 
+class ADCSESC10AccountRewriteProbe(_ADCSRequestProbe):
+    """CA marker alone cannot establish A's write right over B's UPN."""
+    technique = "ADCS-ESC10-ACCOUNT-REWRITE"
+    esc = "ESC10"
+
+    def check(self, ctx, finding):
+        result = super().check(ctx, finding)
+        if not result.viable:
+            return result
+        return ProbeResult(True, "A-to-B UPN write right and Schannel mapping unconfirmed",
+                           result.evidence, unknown=True)
+
+
 class Esc8Probe(PreconditionProbe):
     """ESC8 (N1): re-confirm a relayable Web-Enrollment surface via certipy find --
     a Web-Enrollment-enabled / ESC8 marker is ``viable``; certipy reporting no CA
@@ -1694,7 +1707,8 @@ _PROBES: tuple[type[PreconditionProbe], ...] = (
     # ADCS T2 A2 -- template/PKI-object/CA ACL abuse (recipe-known; not yet lab-proven).
     ADCSESC4Probe, ADCSESC5Probe, ADCSESC7Probe, ADCSESC7PendingProbe,
     ADCSESC7OfficerProbe,
-    ADCSESC9Probe, ADCSESC10Probe, ADCSESC13Probe,
+    ADCSESC9Probe, ADCSESC10Probe, ADCSESC10AccountRewriteProbe,
+    ADCSESC13Probe,
     ADCSESC15Probe,
     ADCSESC15ClientAuthProbe,
     ADCSESC16Probe,
@@ -1811,7 +1825,7 @@ __all__ = [
     "NTDSDumpProbe",
     "ADCSESC2Probe", "ADCSESC3Probe", "ADCSESC6Probe",
     "ADCSESC4Probe", "ADCSESC5Probe", "ADCSESC7Probe", "ADCSESC7PendingProbe",
-    "ADCSESC9Probe", "ADCSESC10Probe",
+    "ADCSESC9Probe", "ADCSESC10Probe", "ADCSESC10AccountRewriteProbe",
     "ADCSESC13Probe",
     "ADCSESC15Probe",
     "ADCSESC15ClientAuthProbe",
