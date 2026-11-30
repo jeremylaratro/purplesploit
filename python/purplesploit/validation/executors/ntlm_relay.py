@@ -1,6 +1,6 @@
 """NTLM-RELAY validation executor -- FULL (T1c-2), listener-based.
 
-Encodes the NTLM-RELAY recipe (claude-mem #66146 C2, recipe-known-not-run) as an
+Encodes the NTLM-RELAY recipe as an
 ntlmrelayx listener + coercion-trigger chain on the ADR-001
 :class:`ProcessManager` chassis. Two operator-selectable modes:
 
@@ -26,24 +26,19 @@ acceptable for the NTLM-RELAY facet. Only ``action_succeeded`` is positive;
 ``action_denied`` records a relayed session without a successful action. Failed
 coercion, no session, and partial signals retain distinct incomplete outcomes.
 
-``verified_recipe = False`` (recipe-known-not-run, #66146 C2): ships honest
-(skipped by ``AutoConfirm`` unless ``include_unverified``), all invocations +
-markers UNVERIFIED (flagged below).
+The SMB SAM mode has an owned-lab, independently scored CLI handoff proof.
+The LDAP RBCD mode remains unverified and ineligible for automatic execution.
 
-Secrets rule: the relayed SAM lives only as a loot FILE on disk; we assert its
-PRESENCE (never read its content into the receipt). No hash / SD content reaches
+Secrets rule: relayed SAM records are parsed from a loot file or private
+listener stream and stored with host-local scope. No hash / SD content reaches
 the receipt; the proof token is over public identifiers only.
 
 Scoring identity (the operator-supplied proof-truth facet): NTLM-RELAY keys on
 ``{host_id}`` for operator-supplied hosts. ``target_identity`` resolves the
 (overridable) ``relay_target`` host through ``config.host_aliases``.
 
-UNVERIFIED ASSUMPTIONS (pin in-lab, mirroring adcs_esc1.py):
-* the ntlmrelayx listener invocations (``-t smb://`` + ``-l``; ``-t ldap://`` +
-  ``--delegate-access``) and the coercion-trigger invocation;
-* the SAM loot filename (``*_samhashes.sam``) and the RBCD-write / flush / empty
-  read-back markers. If the real wording/paths differ the chain gets no positive
-  artifact/marker and honestly reports not-proved/inconclusive.
+UNVERIFIED ASSUMPTIONS for LDAP RBCD: its listener invocation, RBCD-write
+marker, flush, and empty read-back markers still require owned-lab proof.
 """
 from __future__ import annotations
 
@@ -63,8 +58,8 @@ from .coercion import COERCION_METHODS, coercion_trigger_argv
 
 
 RELAY_MODES = ("smb_sam", "ldap_rbcd")
-# Class-wide verified_recipe does not prove any individual mode.
-MODE_PROVEN = {"smb_sam": False, "ldap_rbcd": False}
+# Recipe readiness belongs to the selected mode, not the technique name.
+MODE_PROVEN = {"smb_sam": True, "ldap_rbcd": False}
 
 
 def external_listener_spec() -> ParamSpec:
@@ -171,12 +166,15 @@ class NTLMRelayExecutor(ValidationExecutor):
     technique_class = "relay"
     terminal_kind = "replication_dump"   # smb_sam default; ldap_rbcd -> rbcd_access
     mutating = False                     # smb_sam read-only; ldap_rbcd sets mutation.applied
-    verified_recipe = False   # recipe-known-not-run (#66146 C2)
+    verified_recipe = False   # no claim that every mode has been proved
     recipe_ref = ("#66146 C2 NTLM-RELAY = ntlmrelayx listener + coercion -> relay; "
                   "smb_sam: -t smb:// -l <loot> -> complete SAM records from "
                   "loot or private listener output (replication_dump, read); "
                   "ldap_rbcd: -t ldap:// --delegate-access -> RBCD write (rbcd_access, "
                   "MUTATING -> verified flush rollback) (recipe-known, NOT lab-proven)")
+
+    def verified_recipe_for(self, params: dict[str, ParamValue]) -> bool:
+        return MODE_PROVEN.get(values(params).get("mode"), False)
 
     # ---------------------------------------------------------------- params
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:

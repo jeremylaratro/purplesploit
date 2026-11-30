@@ -33,9 +33,11 @@ local-admin marker. The public receipts contain no password or hash, and the
 private credential store and loot directory were removed after the test.
 
 The independent `adlab.score_proof` harness scored both CLI receipts **proved**
-(2/2, recall 1.0, precision 1.0). `ldap_rbcd` mode remains unproved. The
-technique-wide IOC25 certification gate remains open until its mode-specific
-automatic eligibility and remaining relay behavior are reviewed.
+(2/2, recall 1.0, precision 1.0). Recipe readiness is bound to the resolved
+mode: a determined viable `smb_sam` candidate can be offered for reviewed or
+automatic execution; `ldap_rbcd` remains unproved and ineligible. The
+technique-wide IOC25 certification gate remains open until the remaining relay
+behavior and full technique matrix are reviewed.
 
 The lab-only driver, receipts, sanitized diagnostics, and independent scores
 are under `/srv/share/dev/vulnerability_research/vuln-research/plan003-goad-workup-24NOV2026/validation/ntlm-relay-smb-20261130/`.

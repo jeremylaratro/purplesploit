@@ -587,7 +587,8 @@ def _assert_relay_outcome(receipt, classification):
     assert receipt["terminal_fact"]["ok"] is succeeded
     assert receipt["complete"] is succeeded
     assert receipt["terminal_fact"]["proof_token"]
-    assert receipt["terminal_fact"]["mode_proven"] is False
+    assert receipt["terminal_fact"]["mode_proven"] is (
+        receipt["terminal_fact"]["mode"] == "smb_sam")
     assert receipt["errors"] == ([] if succeeded else [classification])
 
 
@@ -752,12 +753,32 @@ def test_relay_mode_proven_is_independent_of_class_flag(tmp_path, monkeypatch, p
     from purplesploit.validation.executors.ntlm_relay import MODE_PROVEN
     executor = get_executor("NTLM-RELAY")
     monkeypatch.setattr(executor, "verified_recipe", True)
+    for mode in ("smb_sam", "ldap_rbcd"):
+        monkeypatch.setitem(MODE_PROVEN, mode, False)
     monkeypatch.setitem(MODE_PROVEN, proven_mode, True)
     for mode in ("smb_sam", "ldap_rbcd"):
         receipt = executor.run(
             _ctx(_cfg(tool_timeout_s=0), _relay_runner(), tmp_path / mode, _FakePM()),
             _relay_finding(), overrides={"mode": mode})
         assert receipt["terminal_fact"]["mode_proven"] is (mode == proven_mode)
+        assert receipt["executor"]["verified_recipe"] is (mode == proven_mode)
+
+
+def test_relay_recipe_readiness_is_bound_to_selected_mode(tmp_path):
+    from purplesploit.validation import discovery
+
+    ctx = _ctx(_cfg(), _relay_runner(), tmp_path, _FakePM())
+    finding = _relay_finding()
+    executor = get_executor("NTLM-RELAY")
+    assert executor.verified_recipe is False  # class-wide gate stays conservative
+    for mode, expected in (("smb_sam", True), ("ldap_rbcd", False)):
+        plan = executor.plan(ctx, finding, {"mode": mode})
+        verdict = discovery._make_verdict(
+            ctx, finding, viable=True, unknown=False, reason="fixture",
+            evidence={}, allow=True, overrides={"mode": mode})
+        assert plan.verified_recipe is expected
+        assert verdict.verified_recipe is expected
+        assert verdict.eligible_for_autoexploit is expected
 
 
 @pytest.mark.parametrize("mode", ["smb_sam", "ldap_rbcd"])
