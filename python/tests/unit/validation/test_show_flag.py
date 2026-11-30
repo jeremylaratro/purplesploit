@@ -594,7 +594,8 @@ class _CoverageRunner(CommandRunner):
         if tool == "impacket-rbcd":
             action = argv[argv.index("-action") + 1]
             return RunResult(0, {"write": "Delegation rights modified successfully",
-                                 "flush": "Delegation rights flushed", "read": "Accounts allowed to act"}[action])
+                                 "flush": "Delegation rights flushed",
+                                 "read": "Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty"}[action])
         if tool in {"impacket-getST", "impacket-ticketer"}:
             if self.technique == "BRONZE-BIT" and "-force-forwardable" not in argv:
                 return RunResult(1, "KDC_ERR_BADOPTION")

@@ -131,3 +131,21 @@ def test_constrained_delegation_candidate_binds_exact_cifs_spn(monkeypatch):
                       "params": {"deleg_principal": "delegate.user",
                                  "target_spn": "CIFS/member.lab.example",
                                  "target_host": "member.lab.example"}}]
+
+
+def test_rbcd_computer_candidate_binds_scoped_dns_host(monkeypatch):
+    transcript = ("[+] Response for object: CN=MEMBER,DC=lab\n"
+                  "sAMAccountName MEMBER$\n"
+                  "dNSHostName member.lab.example\n"
+                  "[+] Response for object: CN=OTHER,DC=lab\n"
+                  "sAMAccountName OTHER$\n"
+                  "dNSHostName other.lab.example\n")
+    monkeypatch.setattr(ldap_candidates.probes, "_ldap_query", lambda *_args:
+                        RunResult(returncode=0, stdout=transcript))
+    resolve = lambda host: ({"192.0.2.10"} if host in {
+        "member.lab.example", "192.0.2.10"} else {"192.0.2.20"})
+    assert ldap_candidates.rbcd_computer_candidates(
+        _ctx(), ["192.0.2.10"], resolve=resolve) == [{
+            "technique": "RBCD", "host": "member.lab.example",
+            "params": {"delegate_to": "member.lab.example",
+                       "target_spn": "cifs/member.lab.example"}}]

@@ -541,12 +541,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             json.dump({"errors": [str(exc)]}, sys.stdout)
             sys.stdout.write("\n")
             return 2
-    if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn"}
+    if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn", "discover"}
+                                 or (args.command == "discover" and not args.proposals)
                                  or (args.command == "run" and args.technique not in
                                      {"CERTIFRIED", "NTLM-RELAY", "RBCD", "GENERIC-ALL"})
                                  or (args.command == "autopwn" and not args.execute)):
-        parser.error("--cleanup-as-cred is for CERTIFRIED, NTLM-RELAY, RBCD, "
-                     "or GENERIC-ALL run, "
+        parser.error("--cleanup-as-cred is for reviewed discover --proposals, "
+                     "CERTIFRIED/NTLM-RELAY/RBCD/GENERIC-ALL run, "
                      "chain, or autopwn --execute")
     if args.command == "autopwn":
         if args.proof_only and args.retain_access:
@@ -718,6 +719,7 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
             report = orch.discover(list(args.target or []), exploit=args.exploit,
                                    allow_destructive=args.allow_destructive,
                                    proposal_selector=args.as_cred if args.proposals else None,
+                                   cleanup_selector=args.cleanup_as_cred if args.proposals else None,
                                    bloodhound_source=args.bloodhound_zip,
                                    bloodhound_rescan=args.bloodhound_rescan,
                                    scope_domain=args.scope_domain,

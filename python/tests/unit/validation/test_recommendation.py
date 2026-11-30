@@ -142,7 +142,8 @@ class _StubRunner(CommandRunner):
     def run(self, argv, *, env=None, timeout=None, cwd=None) -> RunResult:
         self.calls.append(list(argv))
         key = self._key(argv)
-        return self.script.get(key, RunResult(returncode=0, stdout=""))
+        reply = self.script.get(key, RunResult(returncode=0, stdout=""))
+        return reply.pop(0) if isinstance(reply, list) else reply
 
     @staticmethod
     def _key(argv) -> str:
@@ -169,6 +170,14 @@ def _proved_script() -> dict:
         "impacket-rbcd:read": RunResult(0, stdout="[*] Accounts allowed to act: (none)"),
         "impacket-addcomputer:delete": RunResult(0, stdout="[*] Successfully deleted machine account joe_cmp_delegation$"),
     }
+
+
+def test_long_operator_name_gets_valid_stable_delegation_computer():
+    from purplesploit.validation.recommend import delegation_computer, validate_sam_name
+    name = delegation_computer("long.operator.name")
+    assert name == delegation_computer("long.operator.name")
+    assert len(name) <= 20 and validate_sam_name(name) is None
+    assert name != delegation_computer("other.operator.name")
 
 
 # ----------------------------------------------------------------- RBCD end-to-end
@@ -242,7 +251,9 @@ def test_rbcd_empty_sd_read_is_not_cleared(tmp_path):
     # vacuously -- without a positive read-header marker, `cleared` is False, so
     # the rollback is reported unverified rather than a clean SD it never saw.
     script = _proved_script()
-    script["impacket-rbcd:read"] = RunResult(returncode=1, stdout="[-] LDAP connection failed")
+    script["impacket-rbcd:read"] = [
+        RunResult(0, stdout="[*] Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty"),
+        RunResult(returncode=1, stdout="[-] LDAP connection failed")]
     cfg = _config()
     runner = _StubRunner(script)
     ctx = ExecutorContext(cfg, runner=runner, authorizer=AuthorizedLabProvider(True),
@@ -250,6 +261,21 @@ def test_rbcd_empty_sd_read_is_not_cleared(tmp_path):
     receipt = get_executor("RBCD").run(ctx, _rbcd_finding())
     assert receipt["mutation"]["rollback"]["verified"] is False
     assert "rollback_unverified" in receipt["errors"]
+
+
+def test_rbcd_populated_baseline_stops_before_any_mutation(tmp_path):
+    script = _proved_script()
+    script["impacket-rbcd:read"] = RunResult(
+        0, stdout="[*] Accounts allowed to act: existing_delegate$")
+    runner = _StubRunner(script)
+    receipt = get_executor("RBCD").run(
+        ExecutorContext(_config(), runner=runner,
+                        authorizer=AuthorizedLabProvider(True), output_dir=tmp_path),
+        _rbcd_finding())
+    assert receipt["complete"] is False
+    assert receipt["mutation"]["applied"] is False
+    assert "rbcd_baseline_populated_or_unreadable" in receipt["errors"]
+    assert [Path(call[0]).name for call in runner.calls] == ["impacket-rbcd"]
 
 
 # ------------------------------------------ D2 light tool fallback (rbcd_write)

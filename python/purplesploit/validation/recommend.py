@@ -34,8 +34,14 @@ def escalation_test_user(base: str) -> str:
 
 
 def delegation_computer(base: str) -> str:
-    """Recommended new computer for a delegation validation: ``<user>_cmp_delegation``."""
-    return f"{base}_cmp_delegation"
+    """Stable operator-derived computer name within AD's 20-character limit."""
+    name = f"{base}_cmp_delegation"
+    if len(name) <= 20 and not _SAM_INVALID.search(name):
+        return name
+    import hashlib
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._-") or "operator"
+    digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:6]
+    return f"{safe[:8]}_d{digest}"
 
 
 def recommended_spn(service: str, host: str) -> str:

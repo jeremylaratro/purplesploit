@@ -67,6 +67,7 @@ def _path(output_dir: Path, proposal_id: str) -> Path:
 
 
 def offer(ctx, verdicts, *, selector: str, hosts: list[str],
+          cleanup_selector: str | None = None,
           params: dict[str, dict[str, str]] | None = None,
           findings=None) -> list[dict]:
     """Offer only determined, complete, verified candidates from the scan."""
@@ -97,6 +98,10 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
         if (ctx.config.retain_access and getattr(verdict, "mutating", False)
                 and not get_executor(finding.technique).retention_supported):
             continue
+        if finding.technique == "RBCD" and not (
+                cleanup_selector and ctx.config.cleanup_username
+                and ctx.config.cleanup_domain == ctx.config.domain):
+            continue
         # Do not persist probe evidence or secret file contents. The private
         # proposal may carry operator-owned spray file paths; its printed
         # command never exposes those paths.
@@ -115,6 +120,10 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             "private_inputs": _private_inputs(ctx.config, finding.technique),
             "evidence_sha256": _digest(verdict.evidence),
         }
+        if finding.technique == "RBCD":
+            body["cleanup_selector"] = cleanup_selector
+            body["cleanup_principal"] = ctx.config.cleanup_username
+            body["cleanup_domain"] = ctx.config.cleanup_domain
         proposal_id = _digest(body)[:20]
         path = _path(ctx.config.output_dir, proposal_id)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -156,6 +165,8 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
             argv.extend(["--cred-store-dir", str(ctx.config.cred_store_dir)])
         if ctx.config.retain_access:
             argv.append("--retain-access")
+        if finding.technique == "RBCD":
+            argv.extend(["--cleanup-as-cred", cleanup_selector])
         if ctx.config.kdc_host:
             argv.extend(["--kdc-host", ctx.config.kdc_host])
         if ctx.config.dns_server:
@@ -213,6 +224,10 @@ def accept(ctx, *, proposal_id: str, selector: str, technique: str):
         or body.get("retain_access") is not ctx.config.retain_access
         or body.get("public_context") != _public_context(ctx.config)
         or body.get("private_inputs") != _private_inputs(ctx.config, technique)
+        or (technique == "RBCD" and (
+            not body.get("cleanup_selector")
+            or body.get("cleanup_principal") != ctx.config.cleanup_username
+            or body.get("cleanup_domain") != ctx.config.cleanup_domain))
         or body.get("technique") != technique
         or not isinstance(body.get("host"), str)
         or not isinstance(body.get("params"), dict)

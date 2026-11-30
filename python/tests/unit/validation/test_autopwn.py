@@ -745,7 +745,9 @@ def _asrep_hook(argv):
 def _rbcd_hook(verify):
     """Drive the real RBCD recipe; ``verify`` controls whether the rollback's
     read-back confirms (verified) or returns nothing (dirty)."""
+    reads = 0
     def hook(argv):
+        nonlocal reads
         tool = argv[0]
         if tool == "impacket-addcomputer":
             return RunResult(0, stdout="Successfully deleted computer account"
@@ -756,6 +758,9 @@ def _rbcd_hook(verify):
                 return RunResult(0, stdout="Delegation rights modified successfully")
             if action == "flush":
                 return RunResult(0, stdout="Delegation rights flushed")
+            reads += 1
+            if reads == 1:
+                return RunResult(0, stdout="Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty")
             return RunResult(0, stdout="Accounts allowed to act on behalf" if verify else "")
         if tool == "impacket-getST":
             return RunResult(0, stdout="Saving ticket in Administrator.ccache")
@@ -906,6 +911,8 @@ def test_existing_kill_file_stops_before_any_hop(tmp_path):
 
 def test_sigint_mid_hop_halts_after_hardened_rollback(tmp_path):
     def hook(argv):
+        if argv[0] == "impacket-rbcd" and "read" in argv:
+            return RunResult(0, stdout="Attribute msDS-AllowedToActOnBehalfOfOtherIdentity is empty")
         if argv[0] == "impacket-rbcd" and "write" in argv:
             raise KeyboardInterrupt("sigint during the delegation write")
         if argv[0] == "impacket-addcomputer":

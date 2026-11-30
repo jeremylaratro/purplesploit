@@ -322,6 +322,7 @@ class ValidationOrchestrator:
     # -- capability discovery (probe-all + opt-in auto-exploit) -----------
     def discover(self, hosts, exploit: bool = False, allow_destructive: bool = False,
                  proposal_selector: Optional[str] = None,
+                 cleanup_selector: Optional[str] = None,
                  params: Optional[dict[str, dict[str, str]]] = None,
                  bloodhound_source: Optional[str] = None,
                  bloodhound_rescan: bool = False,
@@ -349,7 +350,8 @@ class ValidationOrchestrator:
         if (proposal_selector and not self.config.local_auth_host
                 and not self.config.service_auth_host):
             from .ldap_candidates import (account_candidates, computer_candidates,
-                                          constrained_delegation_candidates)
+                                          constrained_delegation_candidates,
+                                          rbcd_computer_candidates)
             for index, candidate in enumerate(account_candidates(
                     self.context, hosts or [self.config.dc_ip])):
                 tech = candidate["technique"]
@@ -377,6 +379,15 @@ class ValidationOrchestrator:
                         source={}, finding_id=f"discover-CONSTRAINED-DELEG-PT-{index}",
                         host=candidate["host"], technique="CONSTRAINED-DELEG-PT",
                         technique_class=get_executor("CONSTRAINED-DELEG-PT").technique_class,
+                        entity={"host": candidate["host"], **candidate["params"]},
+                        _overrides=candidate["params"]))
+            if "RBCD" not in params:
+                for index, candidate in enumerate(rbcd_computer_candidates(
+                        self.context, hosts or [self.config.dc_ip])):
+                    observed.append(NormalizedFinding(
+                        source={}, finding_id=f"discover-RBCD-{index}",
+                        host=candidate["host"], technique="RBCD",
+                        technique_class=get_executor("RBCD").technique_class,
                         entity={"host": candidate["host"], **candidate["params"]},
                         _overrides=candidate["params"]))
         if proposal_selector and (bloodhound_source or bloodhound_rescan):
@@ -450,6 +461,7 @@ class ValidationOrchestrator:
         score = self.score(outcomes) if outcomes else {"scored": False, "reason": "no auto-exploit"}
         from .proposals import offer
         proposals = (offer(self.context, verdicts, selector=proposal_selector,
+                           cleanup_selector=cleanup_selector,
                            hosts=hosts, **({"params": params} if params else {}),
                            **({"findings": cands} if observed else {}))
                      if proposal_selector else [])

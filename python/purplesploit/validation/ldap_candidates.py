@@ -143,3 +143,34 @@ def constrained_delegation_candidates(ctx, hosts, *, resolve=None):
              "params": {"deleg_principal": principal, "target_spn": spn,
                         "target_host": host}}
             for host, spn in sorted(out)]
+
+
+def rbcd_computer_candidates(ctx, hosts, *, resolve=None):
+    """Bind scoped computer DNS names before the RBCD ACL probe runs."""
+    cfg = ctx.config
+    scope = [host for host in hosts if host]
+    dc = (cfg.dc_ip or "").rstrip(".").casefold()
+    if (not cfg.has_credentials() or
+            dc not in {host.rstrip(".").casefold() for host in scope}):
+        return []
+    resolve = resolve or _addresses
+    try:
+        result = probes._ldap_query(
+            ctx, "(objectCategory=computer)", ["sAMAccountName", "dNSHostName"])
+    except Exception:
+        return []
+    found = set()
+    for row in _rows(result):
+        sam = probes._extract_attr(row, "sAMAccountName")
+        dns = probes._extract_attr(row, "dNSHostName")
+        if (not sam or not sam.endswith("$") or not _ACCOUNT.fullmatch(sam)
+                or not dns or not re.fullmatch(r"[A-Za-z0-9._-]+", dns)
+                or sam[:-1].casefold() != dns.split(".", 1)[0].casefold()):
+            continue
+        addresses = resolve(dns)
+        if any((dns.casefold().rstrip(".") == scoped.casefold().rstrip(".")
+                or addresses and addresses & resolve(scoped)) for scoped in scope):
+            found.add(dns)
+    return [{"technique": "RBCD", "host": dns,
+             "params": {"delegate_to": dns, "target_spn": "cifs/" + dns}}
+            for dns in sorted(found)]

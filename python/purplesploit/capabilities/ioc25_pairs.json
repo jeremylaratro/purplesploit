@@ -22,6 +22,11 @@
       "evidence": "docs/reviews/IOC25-CONSTRAINED-DELEG-PT-MANUAL-LIVE-30NOV2026.md"
     },
     {
+      "source": "RBCD",
+      "successor": "SHARE-LOOT",
+      "evidence": "docs/reviews/IOC25-RBCD-MANUAL-LIVE-30NOV2026.md"
+    },
+    {
       "source": "GENERIC-ALL",
       "successor": "GENERIC-ALL",
       "evidence": "docs/reviews/IOC25-BLOODHOUND-MANUAL-CHAIN-LIVE-30NOV2026.md"
