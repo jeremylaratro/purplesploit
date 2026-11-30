@@ -11,12 +11,16 @@ client-side extension list. The executor must remain `verified_recipe=False` unt
 client executes the harmless marker and every changed artifact is read back
 after cleanup.
 
-The first code slice rejects an absent task baseline before any write. The
-next slice reads LDAP `versionNumber` and SYSVOL `gpt.ini`, requires exact
-agreement, and rejects unreadable, mismatched, or stale local baseline data
-before a write. Pure transforms for the machine version and documented
-Scheduled Tasks extension pair are covered by focused tests. A
-deletion-capable adapter and the linked-client proof are still required.
+The first slices reject an absent task baseline and require matching LDAP and
+SYSVOL versions before any write. The existing-task-file path now registers
+the Scheduled Tasks extension, advances the computer half of both policy
+versions, reads back both, and restores the original task and extension while
+advancing both versions again on rollback. Focused tests cover mismatches,
+failed writes, rollback dirtiness, and preservation of the user version half.
+A deletion-capable adapter and linked-client proof are still required. A run
+without a linked-client marker now reports incomplete rather than treating a
+successful file write as execution proof. Since the proof task is removed,
+GPO-ABUSE no longer advertises a reusable chain capability.
 
 ## Executable pieces
 

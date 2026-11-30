@@ -72,6 +72,10 @@ class _WriteThenStop(CommandRunner):
     def run(self, argv, **kwargs):
         tool = argv[0]
         if self.gpo_baseline and tool == "bloodyAD" and "get" in argv:
+            if "gPCMachineExtensionNames" in argv:
+                return RunResult(0, stdout="gPCMachineExtensionNames: "
+                                 "[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}"
+                                 "{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]")
             return RunResult(0, stdout="versionNumber: 5")
         if self.gpo_baseline and tool == "nxc" and "--get-file" in argv:
             data = (b"[General]\r\nVersion=5\r\n" if argv[-2].endswith("gpt.ini")
