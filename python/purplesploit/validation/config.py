@@ -67,6 +67,13 @@ class ValidationConfig:
     password: Optional[str] = None
     nt_hash: Optional[str] = None           # 'LM:NT', ':NT', or bare NT
     aes_key: Optional[str] = None
+    # Optional separate identity for verified rollback of a test object. It
+    # is never used to create/request/authenticate and never enters receipts.
+    cleanup_username: Optional[str] = None
+    cleanup_domain: Optional[str] = None
+    cleanup_password: Optional[str] = None
+    cleanup_nt_hash: Optional[str] = None
+    cleanup_aes_key: Optional[str] = None
     # Set only by --as-cred ccache. Ambient KRB5CCNAME alone never selects auth.
     use_kerberos_cache: bool = False
     # T4 forging signing key (SECRET): the krbtgt NT/AES key (Golden/Diamond/
@@ -233,7 +240,9 @@ class ValidationConfig:
         data = asdict(self)
         # Credential collection is operator-side state, not report content.
         for key in ("cred_store_dir", "cred_store_file", "collect_creds",
-                    "spray_users_file", "spray_password_file"):
+                    "spray_users_file", "spray_password_file",
+                    "cleanup_username", "cleanup_domain", "cleanup_password",
+                    "cleanup_nt_hash", "cleanup_aes_key"):
             data.pop(key)
         # Preserve the existing default report bytes when reveal is not enabled.
         if not self.show_flag:
