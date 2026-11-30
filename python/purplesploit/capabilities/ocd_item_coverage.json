@@ -46,7 +46,7 @@
     {"id": "adcs/4/1", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC5"]},
     {"id": "adcs/4/2", "scope": "IMPLEMENTED", "executors": ["GOLDEN-CERT"]},
     {"id": "adcs/4/3", "scope": "IMPLEMENTED", "executors": ["CA-KEY-BACKUP"]},
-    {"id": "adcs/4/4", "scope": "PARTIAL", "executors": ["GOLDEN-CERT"]},
+    {"id": "adcs/4/4", "scope": "IMPLEMENTED", "executors": ["GOLDEN-CERT"]},
     {"id": "adcs/5/0", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC6"]},
     {"id": "adcs/5/1", "scope": "IMPLEMENTED", "executors": ["ADCS-ESC6"]},
     {"id": "adcs/5/2", "scope": "IMPLEMENTED", "executors": ["ESC11"]},

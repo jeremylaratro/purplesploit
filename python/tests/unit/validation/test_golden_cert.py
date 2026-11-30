@@ -12,12 +12,18 @@ SID = "S-1-5-21-1-2-3-500"
 
 
 class Fake:
-    def __init__(self, *, make_pfx=True, admin=True):
+    def __init__(self, *, make_pfx=True, admin=True, sid_response=None):
         self.make_pfx, self.admin = make_pfx, admin
+        self.sid_response = sid_response
         self.calls = []
 
     def run(self, argv, *, env=None, timeout=None, cwd=None):
         self.calls.append((argv, env, cwd))
+        if argv[:2] == ["nxc", "ldap"]:
+            return RunResult(0, self.sid_response if self.sid_response is not None else
+                             "LDAP 192.168.56.12 389 DC [+] Response for object: CN=Administrator\n"
+                             "LDAP 192.168.56.12 389 DC sAMAccountName Administrator\n"
+                             f"LDAP 192.168.56.12 389 DC objectSid {SID}")
         if argv[1] == "forge":
             if self.make_pfx:
                 (Path(cwd) / "forged.pfx").write_bytes(b"private key")
@@ -35,7 +41,7 @@ class Fake:
         raise AssertionError(argv)
 
 
-def run(tmp_path, fake, *, key=True):
+def run(tmp_path, fake, *, key=True, sid=SID):
     pfx = tmp_path / "operator-ca.pfx"
     if key:
         pfx.write_bytes(b"ca key sentinel")
@@ -45,7 +51,7 @@ def run(tmp_path, fake, *, key=True):
                           output_dir=tmp_path)
     finding = NormalizedFinding(source={}, finding_id="manual", host="192.168.56.12")
     receipt = get_executor("GOLDEN-CERT").run(ctx, finding,
-              {"forged_user": "Administrator", "user_sid": SID,
+              {"forged_user": "Administrator", "user_sid": sid,
                "reauth_target": "192.168.56.12"})
     return receipt, pfx
 
@@ -72,3 +78,38 @@ def test_missing_key_fails_without_tools(tmp_path):
     fake = Fake()
     receipt, _ = run(tmp_path, fake, key=False)
     assert not receipt["complete"] and not fake.calls
+
+
+def test_omitted_sid_is_resolved_for_exact_account(tmp_path):
+    fake = Fake()
+    receipt, _ = run(tmp_path, fake, sid="")
+    assert receipt["complete"]
+    assert [step["name"] for step in receipt["steps"]] == [
+        "resolve_user_sid", "forge", "pkinit", "ticket_admin_access"]
+    assert fake.calls[0][0][-2:] == ["(sAMAccountName=Administrator)",
+                                     "sAMAccountName objectSid"]
+    assert fake.calls[1][0][fake.calls[1][0].index("-sid") + 1] == SID
+    assert SID not in json.dumps(receipt)
+
+
+def test_sid_lookup_rejects_wrong_or_ambiguous_account(tmp_path):
+    for response in (
+        "LDAP [+] Response for object: CN=Administrator2\n"
+        "LDAP sAMAccountName Administrator2\n"
+        f"LDAP objectSid {SID}",
+        "LDAP [+] Response for object: CN=Administrator\n"
+        f"LDAP sAMAccountName Administrator\nLDAP objectSid {SID}\n"
+        "LDAP [+] Response for object: CN=Other",
+    ):
+        fake = Fake(sid_response=response)
+        receipt, _ = run(tmp_path, fake, sid="")
+        assert not receipt["complete"]
+        assert "user_sid_unresolved" in receipt["errors"]
+        assert len(fake.calls) == 1
+
+
+def test_explicit_sid_skips_lookup(tmp_path):
+    fake = Fake(sid_response="")
+    receipt, _ = run(tmp_path, fake)
+    assert receipt["complete"]
+    assert not any(call[0][:2] == ["nxc", "ldap"] for call in fake.calls)
