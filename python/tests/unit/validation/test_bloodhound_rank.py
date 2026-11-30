@@ -66,12 +66,20 @@ def test_manual_acl_candidates_bind_each_direct_user_target_inside_dc_scope():
     other = g.add_node(NodeType.USER, "DAVE@OTHER.EXAMPLE")
     for target in (first, second, other):
         g.add_edge(actor.id, target.id, EdgeType.ACL_RIGHT,
-                   properties={"acl_entries": [{"right": "GenericAll"}]})
+                   properties={"acl_entries": [{"right": (
+                       "GenericWrite" if target == second else "GenericAll")}]})
     cfg = SimpleNamespace(domain="lab.example", dc_ip="192.0.2.10", username="alice")
     assert acl_candidate_findings(g, cfg, ["192.0.2.11"]) == []
     found = acl_candidate_findings(g, cfg, ["192.0.2.10"])
-    assert len(found) == 2
-    assert {item._overrides["target"] for item in found} == {"BOB", "CAROL"}
-    assert all(item.host == cfg.dc_ip and item.technique == "GENERIC-ALL" for item in found)
-    assert acl_candidate_findings(
-        g, cfg, ["192.0.2.10"], {"GENERIC-ALL": {"target": "chosen"}}) == []
+    assert len(found) == 4
+    assert {item._overrides["target"] for item in found
+            if item.technique == "GENERIC-ALL"} == {"BOB", "CAROL"}
+    assert {item._overrides["victim"] for item in found
+            if item.technique == "TARGETED-KERBEROAST"} == {"BOB", "CAROL"}
+    assert {item.entity["principal"] for item in found
+            if item.technique == "TARGETED-KERBEROAST"} == {"BOB", "CAROL"}
+    assert all(item.host == cfg.dc_ip for item in found)
+    selected = acl_candidate_findings(
+        g, cfg, ["192.0.2.10"], {"GENERIC-ALL": {"target": "chosen"}})
+    assert len(selected) == 2
+    assert all(item.technique == "TARGETED-KERBEROAST" for item in selected)

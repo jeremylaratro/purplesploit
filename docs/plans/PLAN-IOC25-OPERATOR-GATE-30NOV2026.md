@@ -77,6 +77,12 @@ targets to separate proposals. An operator-supplied archive is also accepted
 with `--bloodhound-zip`; a fresh executor probe is still required before
 offer and again at acceptance. A live manual scan/run/rescan/run/rescan path
 established two successive GenericAll account handoffs with verified cleanup.
+The same graph now offers Targeted Kerberoast on a directly observed
+GenericAll/GenericWrite user edge after a fresh executor probe. A separate
+live proposal run recovered a password, authenticated as the target, verified
+SPN removal, and supported a separate scan as the gained identity. Its new
+target is absent from the existing harness truth facet, and the clean Kali
+nonroot tool install remains a packaging gap.
 The DCSYNC and NTDS-DUMP read-only probes now recognize NetExec's multi-line
 `memberOf` result rows. A live administrator scan offered each as a separate
 proposal, and separate runs of both scored proved in the independent harness.
