@@ -124,6 +124,13 @@ def _assert_clean(receipt, secrets, path):
     assert '"_reveal":' not in encoded
 
 
+def _expected_reveals(technique, runner):
+    if technique == "LAPS":
+        return [SecretReveal(technique, *row, auth_scope="local",
+                             auth_host=TARGETS[technique]) for row in runner.secrets]
+    return [SecretReveal(technique, *row) for row in runner.secrets]
+
+
 @pytest.mark.parametrize("technique", TECHNIQUES)
 @pytest.mark.parametrize("show", [False, True])
 @pytest.mark.parametrize("success", [False, True])
@@ -144,7 +151,7 @@ def test_real_run_invariant_and_token_independence(technique, show, success, tmp
         assert status == (0 if success else 1)
         assert receipt["complete"] is success
         assert contexts[0].config.show_flag is show
-        expected = [SecretReveal(technique, *row) for row in runner.secrets]
+        expected = _expected_reveals(technique, runner)
         assert delivered == (expected if show else [])
         _assert_clean(receipt, runner.secrets, output / "verification-receipt.json")
         for _, _, secret in runner.secrets:
@@ -192,7 +199,7 @@ def test_real_chain_dispatch_keeps_report_secret_free(technique, show, success, 
         assert report["path"] == [technique]
         assert len(report["receipts"]) == 1
         receipt = report["receipts"][0]
-        assert delivered == ([SecretReveal(technique, *row) for row in runner.secrets] if show else [])
+        assert delivered == (_expected_reveals(technique, runner) if show else [])
         _assert_clean(receipt, runner.secrets, output / "verification-receipt.json")
         for _, _, secret in runner.secrets:
             assert secret not in repr(report)
@@ -217,7 +224,7 @@ def test_pipeline_display_uses_separate_channel(technique, tmp_path, monkeypatch
     captured = capsys.readouterr()
     report = json.loads(captured.out)
     assert len(report["executed"]) == 1
-    assert delivered == [SecretReveal(technique, *row) for row in runner.secrets]
+    assert delivered == _expected_reveals(technique, runner)
     receipt_path = Path(report["executed"][0]["receipt"])
     receipt = json.loads(receipt_path.read_text())
     _assert_clean(receipt, runner.secrets, tmp_path / "verification-receipt.json")
@@ -280,7 +287,7 @@ def test_recovery_survives_a_later_proof_exception(technique, composed, tmp_path
     assert receipt["complete"] is False
     assert "executor_exception" in receipt["errors"]
     assert contexts[0]._pending_reveal_artifact is None
-    assert delivered == [SecretReveal(technique, *row) for row in runner.secrets]
+    assert delivered == _expected_reveals(technique, runner)
     _assert_clean(receipt, runner.secrets, tmp_path / "verification-receipt.json")
     for _, _, secret in runner.secrets:
         assert secret not in captured.out + captured.err

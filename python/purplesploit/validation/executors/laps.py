@@ -164,7 +164,8 @@ class LAPSExecutor(ValidationExecutor):
         laps_pw = self._parse_laps_pw(out)
         if laps_pw:
             artifact["_reveal"].append(SecretReveal(
-                self.technique, "password", f"{host}\\{local_admin}", laps_pw))
+                self.technique, "password", f"{host}\\{local_admin}", laps_pw,
+                auth_scope="local", auth_host=host))
         read_ok = bool(laps_pw) or bool(_RE_LAPS_RECOVERED.search(out))
         record("laps_read", read_argv, res, read_ok,
                note="recovered" if read_ok else "no password")

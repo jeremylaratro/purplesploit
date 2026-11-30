@@ -77,6 +77,9 @@ def _assert_credentials(caps, rows, technique):
         assert cap.is_machine is account.endswith("$")
         assert cap.domain == (principal.rsplit("\\", 1)[0] if "\\" in principal else "example.test")
         assert cap.source_technique == technique and cap.reach_hint == ()
+        if technique == "LAPS":
+            assert cap.auth_scope == "local"
+            assert cap.auth_host == TARGETS[technique]
         if kind.endswith("_base64"):
             path = Path(cap.value)
             assert path.read_bytes() == base64.b64decode(secret)
