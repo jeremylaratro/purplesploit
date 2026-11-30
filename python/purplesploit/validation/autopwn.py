@@ -498,13 +498,16 @@ class _Identity:
     domain: str
     machine: bool = False
     auth_kind: str = "initial"
+    auth_scope: str = "domain"
+    auth_host: str = ""
     resume: bool = False
     attempted: frozenset = frozenset()
 
     @property
     def key(self):
         return (self.principal.casefold(), (self.domain or "").casefold(),
-                self.auth_kind)
+                self.auth_kind, self.auth_scope,
+                self.auth_host.casefold().rstrip("."))
 
 
 def _execute_warning(fence, goal):
@@ -715,7 +718,9 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
 
             visited = set()
             frontier = [_Identity(None, start_principal, base_cfg.domain,
-                                  machine=start_principal.endswith("$"))]
+                                  machine=start_principal.endswith("$"),
+                                  auth_scope="local" if base_cfg.local_auth_host else "domain",
+                                  auth_host=base_cfg.local_auth_host or "")]
             while frontier:
                 admission.check()                      # kill/budget BETWEEN hops
                 identity = _pop_frontier(frontier)
@@ -934,6 +939,7 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
         store.upsert(collected)
     except Exception:
         pass
+    queued = {identity.key for identity in frontier}
     for cap in collected:
         if not (isinstance(cap, Credential) and cap.secret and cap.principal
                 and cap.auth_usable):
@@ -944,8 +950,9 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
             account = account[:-(len(domain) + 1)]
         elif "\\" in account and account.split("\\", 1)[0].casefold() == (domain or "").casefold():
             account = account.split("\\", 1)[1]
-        key = (account.casefold(), (domain or "").casefold(), cap.secret_type)
-        if key not in visited:
+        key = (account.casefold(), (domain or "").casefold(), cap.secret_type,
+               cap.auth_scope, cap.auth_host.casefold().rstrip("."))
+        if key not in visited and key not in queued:
             # The same principal can have a password and a newly issued ticket.
             # Select the exact stored entry so the ticket can establish a new
             # frontier without an ambiguous principal selector.
@@ -953,12 +960,17 @@ def _extend_frontier(collected, active_cfg, store, frontier, visited):
                 selector = str(next(i for i, entry in enumerate(store.load())
                                     if entry["principal"] == cap.principal
                                     and entry["domain"] == cap.domain
-                                    and entry["secret_type"] == cap.secret_type))
+                                    and entry["secret_type"] == cap.secret_type
+                                    and entry.get("auth_scope", "domain") == cap.auth_scope
+                                    and entry.get("auth_host", "") == cap.auth_host))
             except (StopIteration, OSError, ValueError, KeyError):
                 continue
             frontier.append(_Identity(selector, account, domain,
                                       machine=bool(cap.is_machine),
-                                      auth_kind=cap.secret_type))
+                                      auth_kind=cap.secret_type,
+                                      auth_scope=cap.auth_scope,
+                                      auth_host=cap.auth_host))
+            queued.add(key)
 
 
 def _persist_receipt(output_dir, hop_number, receipt):

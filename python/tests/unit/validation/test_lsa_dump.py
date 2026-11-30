@@ -96,6 +96,7 @@ def test_failed_auth_keeps_recovered_secret_unusable(tmp_path):
     assert result.complete and result.receipt["terminal_fact"]["verified_count"] == 0
     assert all(not cap.auth_usable for cap in result.capabilities)
     assert not any(cap.state == states.S_LOOTED_CREDS for cap in result.capabilities)
+    assert not any(cap.state == states.S_LSA_CREDS for cap in result.capabilities)
 
 
 def test_probe_admin_prerequisite_without_lsa_read(tmp_path):
@@ -155,3 +156,44 @@ def test_lsa_rejects_local_admin_capability_for_a_different_host(tmp_path):
     assert not result.complete
     assert "local_credential_host_mismatch" in result.receipt["errors"]
     assert not ctx.runner.calls
+
+
+def test_sam_admin_credential_threads_into_lsa_on_same_member(tmp_path):
+    admin_hash = "cd" * 16
+    sam_output = (f"SMB {HOST} 445 MEMBER [*] Dumping SAM hashes\n"
+                  f"SMB {HOST} 445 MEMBER Administrator:500:"
+                  + "ad" * 16 + f":{admin_hash}:::\n")
+
+    class ChainRunner(Runner):
+        def run(self, argv, **kwargs):
+            self.calls.append(list(argv))
+            path = kwargs.get("env", {}).get("NXC_PATH")
+            assert path and Path(path).is_dir()
+            self.paths.append(path)
+            if "--sam" in argv:
+                return RunResult(0, stdout=sam_output)
+            if "--lsa" in argv:
+                assert "--local-auth" in argv
+                assert argv[argv.index("-H") + 1] == admin_hash
+                return RunResult(0, stdout=OUTPUT)
+            if "--local-auth" in argv:
+                return RunResult(0, stdout=(f"SMB {HOST} 445 MEMBER [+] "
+                                            "MEMBER\\Administrator (Pwn3d!)"))
+            if "MEMBER$" in argv:
+                return RunResult(0, stdout=f"SMB {HOST} 445 MEMBER [+] LAB\\MEMBER$:{HASH}")
+            return RunResult(0, stdout=f"SMB {HOST} 445 MEMBER [+] lab.example\\sql_svc:{PASSWORD}")
+
+    runner = ChainRunner()
+    ctx = context(tmp_path, runner)
+    edges = [get_executor("SAM-DUMP"), get_executor("LSA-DUMP")]
+    engine = ChainEngine(edges, goal=states.S_LSA_CREDS)
+    report = engine.run(
+        ctx, lambda edge: NormalizedFinding(
+            source={}, finding_id=edge.technique, host=HOST,
+            technique=edge.technique, technique_class=edge.technique_class,
+            entity={}), candidate_paths=[edges])
+    assert report.reached and report.clean
+    assert report.path == ["SAM-DUMP", "LSA-DUMP"]
+    assert "--local-auth" in runner.calls[2] and "--lsa" in runner.calls[2]
+    assert all(value not in json.dumps(report.to_dict())
+               for value in (admin_hash, HASH, PASSWORD, "input-secret"))

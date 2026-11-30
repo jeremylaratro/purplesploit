@@ -26,6 +26,7 @@ def test_base_states_are_distinct_nonempty_strings():
             states.S_PERSISTENCE,
             # SHARELOOT S4 addition (usable looted credential).
             states.S_LOOTED_CREDS,
+            states.S_LSA_CREDS,
             # A verified NT hash, threaded to Pass the Hash.
             states.S_NT_HASH_CREDS,
             # Domain DPAPI backup key, held as a secret-bearing capability.

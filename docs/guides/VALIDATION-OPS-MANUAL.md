@@ -353,7 +353,8 @@ therefore marked **PARTIAL**.
   with verified password and NT-hash credentials. The hash edge carries only
   an independently authenticated NT hash. A proved `local_admin:<host>` from
   PASS-THE-HASH can also authorize an LSA read on that same host; the engine
-  threads the local hash without changing its host scope.
+  threads the local hash without changing its host scope. The same host-bound
+  handoff works from SAM-DUMP's separately authenticated RID-500 hash.
 - **GOAD proof:** `braavos` (`srv03`) yielded a service account password and
   member computer NT hash. Both authenticated independently over SMB. The
   receipt records counts only; the NetExec workspace is removed after use.

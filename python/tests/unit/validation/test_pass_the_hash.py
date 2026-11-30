@@ -78,8 +78,11 @@ def test_sam_hash_threads_into_pass_the_hash_chain(tmp_path):
     sam = get_executor("SAM-DUMP")
     pth = get_executor("PASS-THE-HASH")
     result = sam.run_composable(ctx, finding("SAM-DUMP"))
-    assert any(cap.state == states.S_NT_HASH_CREDS and cap.value == HASH
-               for cap in result.capabilities)
+    hash_cap = next(cap for cap in result.capabilities
+                    if cap.state == states.S_NT_HASH_CREDS and cap.value == HASH)
+    threaded = context(tmp_path / "threaded", username="operator", nt_hash=None)
+    threaded.input_caps = {"nt_hash": hash_cap.value, "principal": hash_cap.principal}
+    assert pth.run_composable(threaded, finding()).complete
     assert PROBE_REGISTRY["PASS-THE-HASH"]().check(
         context(tmp_path, username="MEMBER\\Administrator", nt_hash=HASH), finding()).viable
     assert not PROBE_REGISTRY["PASS-THE-HASH"]().check(
@@ -89,7 +92,9 @@ def test_sam_hash_threads_into_pass_the_hash_chain(tmp_path):
     engine = ChainEngine([sam, pth], goal=states.local_admin_for(HOST))
     report = engine.run(chain_ctx, lambda edge: finding(edge.technique))
     assert report.reached and report.clean
-    assert report.path == ["SAM-DUMP", "PASS-THE-HASH"]
+    # SAM already made a fresh local-admin login; the planner stops at that
+    # proved goal instead of adding a redundant PTH hop.
+    assert report.path == ["SAM-DUMP"]
     assert HASH not in json.dumps(report.to_dict())
     assert any("--sam" in call for call in chain_ctx.runner.calls)
     assert any("--local-auth" in call and "-H" in call
