@@ -45,6 +45,11 @@
       "source": "PASS-THE-HASH",
       "successor": "SAM-DUMP",
       "evidence": "docs/reviews/IOC25-PTH-SAM-CHAIN-LIVE-30NOV2026.md"
+    },
+    {
+      "source": "SAM-DUMP",
+      "successor": "LSA-DUMP",
+      "evidence": "docs/reviews/IOC25-SAM-LSA-CHAIN-LIVE-30NOV2026.md"
     }
   ],
   "terminal_without_product": ["GPO-ABUSE"]

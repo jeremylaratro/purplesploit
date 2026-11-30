@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import proof, states
 from ..recommend import ParamSpec, ParamValue, values
-from .base import (CAP_NT_HASH, Capability, ExecutorContext, SecretReveal,
+from .base import (CAP_NT_HASH, Capability, Credential, ExecutorContext, SecretReveal,
                    StepRecord, ValidationExecutor, redact_argv)
 from .gmsa_read import _auth_argv
 
@@ -57,6 +57,11 @@ class SAMDumpExecutor(ValidationExecutor):
         host = finding.host or ""
         return (self.pre | frozenset({states.local_admin_for(host)})
                 if host else self.pre)
+
+    def chain_eff(self, ctx, finding) -> frozenset:
+        host = self._params(ctx, finding)["target_host"].value
+        return (self.eff | frozenset({states.local_admin_for(host)})
+                if host else self.eff)
 
     def read_argv(self, ctx: ExecutorContext, host: str, *, dump: bool) -> list[str] | None:
         local_host = ctx.config.local_auth_host
@@ -167,7 +172,10 @@ class SAMDumpExecutor(ValidationExecutor):
         products = [replace(cap, auth_usable=cap.principal.endswith("\\" + verified))
                     if hasattr(cap, "auth_usable") else cap for cap in products]
         if verified:
-            admin = next((cap for cap in products if cap.principal.endswith("\\" + verified)), None)
+            admin = next((cap for cap in products
+                          if cap.principal.endswith("\\" + verified)
+                          and cap.channel == CAP_NT_HASH
+                          and cap.secret_type == "nthash"), None)
             if admin:
                 products.append(Capability(
                     state=states.S_NT_HASH_CREDS, channel=CAP_NT_HASH,
@@ -177,8 +185,9 @@ class SAMDumpExecutor(ValidationExecutor):
                     state=states.S_LOOTED_CREDS, channel=CAP_NT_HASH,
                     value=admin.value, principal=admin.principal, domain=admin.domain,
                     source_technique=self.technique))
-                products.append(Capability(
+                products.append(Credential(
                     state=states.local_admin_for(artifact["_host"]), channel=CAP_NT_HASH,
                     value=admin.value, principal=admin.principal, domain=admin.domain,
-                    source_technique=self.technique))
+                    secret_type="nthash", source_technique=self.technique,
+                    auth_scope="local", auth_host=artifact["_host"]))
         return products

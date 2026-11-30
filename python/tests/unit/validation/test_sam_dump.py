@@ -1,5 +1,6 @@
 """SAM extraction emits only host-scoped, verified credentials to a chain."""
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from purplesploit.validation import states
@@ -10,7 +11,7 @@ from purplesploit.validation.engine.chain_engine import ChainEngine
 from purplesploit.validation.identity import credential_scope
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
-    AuthorizedLabProvider, ExecutorContext, RunResult,
+    AuthorizedLabProvider, Credential, ExecutorContext, RunResult,
 )
 from purplesploit.validation.findings import NormalizedFinding
 from purplesploit.validation.probes import POSTURE_PROBES, PROBE_REGISTRY
@@ -77,6 +78,9 @@ def test_sam_hashes_private_and_local_admin_bound_to_host(tmp_path):
     assert admin.auth_usable and admin.domain == "MEMBER" and admin.value == ADMIN_HASH
     assert not guest.auth_usable
     assert by_state[states.local_admin_for(HOST)].value == ADMIN_HASH
+    assert isinstance(by_state[states.local_admin_for(HOST)], Credential)
+    assert by_state[states.local_admin_for(HOST)].auth_scope == "local"
+    assert by_state[states.local_admin_for(HOST)].auth_host == HOST
     assert ctx.runner.calls[0][-1] == "--sam"
     assert not Path(ctx.runner.nxc_path).exists()
     assert len(ctx.runner.nxc_paths) == 2
@@ -87,6 +91,23 @@ def test_sam_hashes_private_and_local_admin_bound_to_host(tmp_path):
     _extend_frontier(result.capabilities, ctx.config, store, frontier, set())
     assert [(identity.principal, identity.domain) for identity in frontier] == [
         ("Administrator", "MEMBER")]
+
+
+def test_frontier_keeps_same_named_local_admins_on_distinct_hosts(tmp_path):
+    ctx = context(tmp_path)
+    result = get_executor("SAM-DUMP").run_composable(ctx, finding())
+    local = next(cap for cap in result.capabilities
+                 if cap.state == states.local_admin_for(HOST))
+    other_host = "192.0.2.24"
+    other = replace(local, state=states.local_admin_for(other_host),
+                    auth_host=other_host)
+    frontier = []
+    _extend_frontier([local, other], ctx.config,
+                     CredentialStore(tmp_path / "private" / "two-hosts.json"),
+                     frontier, set())
+    assert len(frontier) == 2
+    assert {identity.auth_host for identity in frontier} == {HOST, other_host}
+    assert len({identity.selector for identity in frontier}) == 2
 
 
 def test_failed_or_unverified_sam_never_claims_admin(tmp_path):
