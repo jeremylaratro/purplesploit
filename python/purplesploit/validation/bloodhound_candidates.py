@@ -10,12 +10,17 @@ from .findings import NormalizedFinding
 
 
 _RIGHT_CANDIDATES = (
+    ({"writedacl"}, "WRITE-DACL", "target"),
     ({"genericall", "genericwrite"}, "GENERIC-ALL", "target"),
     ({"genericall", "genericwrite"}, "TARGETED-KERBEROAST", "victim"),
     ({"addkeycredentiallink", "genericall"}, "SHADOW-CREDS", "account"),
     ({"forcechangepassword"}, "FORCE-CHANGE-PASSWORD", "victim"),
 )
 _GROUP_MEMBERSHIP_RIGHTS = frozenset({"genericall", "genericwrite"})
+_GROUP_CANDIDATES = (
+    ({"writedacl"}, "WRITE-DACL", "target"),
+    (_GROUP_MEMBERSHIP_RIGHTS, "ADD-MEMBER", "group"),
+)
 
 
 def project_da_verdicts(ctx, graph, cfg, fence, params, admission):
@@ -66,7 +71,7 @@ def project_acl_verdicts(ctx, graph, cfg, params, admission, limit=16):
         executor = get_executor(technique)
         if executor is None:
             continue
-        if technique == "GENERIC-ALL":
+        if technique in {"GENERIC-ALL", "WRITE-DACL"}:
             entity = {"target": account}
         elif technique in {"FORCE-CHANGE-PASSWORD", "TARGETED-KERBEROAST"}:
             entity = {"principal": account}
@@ -120,7 +125,7 @@ def _acl_rows(graph, cfg):
                   for entry in edge.properties.get("acl_entries", ())
                   if isinstance(entry, dict)}
         candidates = (_RIGHT_CANDIDATES if target.node_type == NodeType.USER else
-                      ((_GROUP_MEMBERSHIP_RIGHTS, "ADD-MEMBER", "group"),))
+                      _GROUP_CANDIDATES)
         for supported, technique, selector in candidates:
             if not (rights & supported) or (technique, account.casefold()) in seen:
                 continue

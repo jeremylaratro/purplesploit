@@ -104,3 +104,21 @@ def test_manual_group_acl_candidate_binds_self_membership_target():
     assert [(item.technique, item.entity, item._overrides) for item in found] == [
         ("ADD-MEMBER", {"group": "HELPDESK"}, {"group": "HELPDESK"})]
     assert acl_candidate_findings(g, cfg, ["192.0.2.11"]) == []
+
+
+def test_write_dacl_candidates_bind_direct_user_and_group_objects():
+    g = AttackGraph()
+    actor = g.add_node(NodeType.USER, "ALICE@LAB.EXAMPLE")
+    user = g.add_node(NodeType.USER, "BOB@LAB.EXAMPLE")
+    group = g.add_node(NodeType.GROUP, "HELPDESK@LAB.EXAMPLE")
+    foreign = g.add_node(NodeType.GROUP, "OTHER@FOREIGN.EXAMPLE")
+    for target in (user, group, foreign):
+        g.add_edge(actor.id, target.id, EdgeType.ACL_RIGHT,
+                   properties={"acl_entries": [{"right": "WriteDacl"}]})
+    cfg = SimpleNamespace(domain="lab.example", dc_ip="192.0.2.10", username="alice")
+    found = acl_candidate_findings(g, cfg, [cfg.dc_ip])
+    assert {(item.technique, item.entity["target"], item._overrides["target"])
+            for item in found} == {
+        ("WRITE-DACL", "BOB", "BOB"),
+        ("WRITE-DACL", "HELPDESK", "HELPDESK"),
+    }

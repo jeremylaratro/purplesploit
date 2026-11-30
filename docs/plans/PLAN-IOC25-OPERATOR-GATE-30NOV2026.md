@@ -95,6 +95,10 @@ group proposals. A disposable ACL fixture passed fresh scan, direct probe,
 separate proposal execution, membership readback, verified rollback, and
 independent fixture cleanup; ordinary tested identities had no natural group
 edge in this lab.
+Direct WriteDacl edges over same-domain user or group objects now bind
+`WRITE-DACL` proposals. A disposable ACL fixture passed fresh scan, direct
+probe, separate execution, positive DACL readback, verified rollback, and
+independent fixture cleanup.
 The LSA-DUMP → GMSA-READ producer/consumer pair also passed distinct manual
 scan, proposal, run, and rescan invocations, including a final rescan as the
 recovered gMSA identity; both receipts scored proved.
