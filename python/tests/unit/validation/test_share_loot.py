@@ -524,3 +524,50 @@ def test_non_ascii_principal_preserved_across_encodings():
     for bom, enc in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"), (b"\xef\xbb\xbf", "utf-8")):
         creds = lr.extract_credentials("x/Groups.xml", bom + xml.encode(enc))
         assert creds and creds[0].principal == user, (enc, "bom")
+
+
+# --- OP-1 (30NOV2026): a missing Python lib at connect is named, not disguised as "unreachable"
+def _ctx_import_error(cfg, tmp_path, module):
+    ctx = ExecutorContext(cfg, runner=None, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    def factory(c, host, timeout):
+        raise ModuleNotFoundError(f"No module named '{module}'", name=module)
+    ctx.share_reader_factory = factory
+    return ctx
+
+
+def test_missing_impacket_at_connect_is_named_not_unreachable(tmp_path):
+    r = get_executor("SHARE-LOOT").run(_ctx_import_error(_cfg(), tmp_path, "impacket"),
+                                       _finding(), None)
+    outcomes = [s.get("outcome") for s in r["terminal_fact"]["per_share"]]
+    assert "missing_dependency:impacket" in outcomes
+    assert "unreachable" not in outcomes            # the old, misleading label is gone
+
+
+def test_missing_pynfsclient_at_connect_is_named(tmp_path):
+    r = get_executor("SHARE-LOOT").run(_ctx_import_error(_cfg(), tmp_path, "pyNfsClient"),
+                                       _finding(), None)
+    outcomes = [s.get("outcome") for s in r["terminal_fact"]["per_share"]]
+    assert "missing_dependency:pyNfsClient" in outcomes
+
+
+def _ctx_discovery_import_error(cfg, tmp_path, module):
+    """Connect succeeds but share enumeration raises a missing-lib ImportError."""
+    ctx = ExecutorContext(cfg, runner=None, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    class _RaisingReader(ShareReader):
+        def list_shares(self):
+            raise ModuleNotFoundError(f"No module named '{module}'", name=module)
+        def list_dir(self, share, path, limit=10**9): return []
+        def read_file(self, share, path, max_bytes): return b""
+        def close(self): pass
+    ctx.share_reader_factory = lambda c, host, timeout: _RaisingReader()
+    return ctx
+
+
+def test_missing_lib_at_discovery_is_named_not_denied(tmp_path):
+    r = get_executor("SHARE-LOOT").run(_ctx_discovery_import_error(_cfg(), tmp_path, "impacket"),
+                                       _finding(), None)
+    outcomes = [s.get("outcome") for s in r["terminal_fact"]["per_share"]]
+    assert "missing_dependency:impacket" in outcomes
+    assert "denied" not in outcomes                  # not misreported as a permission denial

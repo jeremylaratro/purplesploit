@@ -58,7 +58,8 @@ from ..recommend import ParamSpec, ParamValue, values
 from .. import proof, states
 from . import loot_rules, nfs_reader, mount_reader
 from ._reveal_common import loot_secrets
-from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, Capability, CAP_PASSWORD)
+from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, Capability, CAP_PASSWORD,
+                   classify_missing_dependency)
 
 
 # ------------------------------------------------------------ read-only SMB reader
@@ -349,8 +350,13 @@ class ShareLootExecutor(ValidationExecutor):
                 reader = factory(cfg, host, crawler.op_timeout(cfg.tool_timeout_s))
             except Exception as exc:
                 ctx._private_errors.append(f"{host}: {exc}")
-                per_share.append({"host": host, "share": None, "outcome": "unreachable"})
-                rec("connect", False, f"{host}: unreachable")
+                dep = classify_missing_dependency(exc)
+                if dep is not None:               # a missing lib is NOT the host being unreachable
+                    per_share.append({"host": host, "share": None, "outcome": dep})
+                    rec("connect", False, f"{host}: {dep}")
+                else:
+                    per_share.append({"host": host, "share": None, "outcome": "unreachable"})
+                    rec("connect", False, f"{host}: unreachable")
                 continue
             try:
                 if crawler.past_deadline():
@@ -361,8 +367,13 @@ class ShareLootExecutor(ValidationExecutor):
                                                 crawler, discovery_log)
                 except Exception as exc:
                     ctx._private_errors.append(f"{host} list_shares: {exc}")
-                    per_share.append({"host": host, "share": None, "outcome": "denied"})
-                    rec("list_shares", False, f"{host}: share enum denied")
+                    dep = classify_missing_dependency(exc)
+                    if dep is not None:           # a missing lib is NOT the share being denied
+                        per_share.append({"host": host, "share": None, "outcome": dep})
+                        rec("list_shares", False, f"{host}: {dep}")
+                    else:
+                        per_share.append({"host": host, "share": None, "outcome": "denied"})
+                        rec("list_shares", False, f"{host}: share enum denied")
                     continue
                 # Servers commonly enumerate ADMIN$/C$ before ordinary file
                 # shares. A bounded crawl must visit the latter first or a

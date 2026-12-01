@@ -161,12 +161,15 @@ def test_creds_export_materializes_private_file_without_reveal(tmp_path, capsys,
 def test_creds_export_rejects_non_file_and_invalid_index(tmp_path, capsys):
     store = _store(tmp_path)
     store.upsert([_credential()])
+    # index 0 exists but is a password (not exportable); 1/-1 are out of range.
+    expected_reason = {"0": "not_exportable", "1": "invalid_index", "-1": "invalid_index"}
     for index in ("0", "1", "-1"):
         destination = tmp_path / f"out-{index}"
         assert cli.main(["creds", "export", index, "--output", str(tmp_path),
                          "--file", str(destination)]) == 2
         assert not destination.exists()
-        assert json.loads(capsys.readouterr().out) == {"errors": ["credential_store_error"]}
+        assert json.loads(capsys.readouterr().out) == {        # OP-2: fixed non-secret category
+            "errors": ["credential_store_error"], "reason": expected_reason[index]}
 
 
 def test_store_config_paths_and_collection_defaults(tmp_path):
@@ -304,7 +307,9 @@ def test_store_errors_never_print_exception_values(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(CredentialStore, action, failed)
     assert cli.main(["creds", action, "--output", str(tmp_path)]) == 2
     captured = capsys.readouterr()
-    assert json.loads(captured.out) == {"errors": ["credential_store_error"]}
+    # OP-2: a fixed non-secret reason is added; the raw OSError(SENTINEL) must still
+    # never reach the operator (the secret-safety guarantee this test exists for).
+    assert json.loads(captured.out) == {"errors": ["credential_store_error"], "reason": "store_io"}
     assert SENTINEL not in captured.out + captured.err
 
 

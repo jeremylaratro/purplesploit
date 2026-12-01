@@ -271,6 +271,32 @@ def _tool_absent(res: RunResult) -> bool:
     return any(marker in err for marker in _ABSENT_MARKERS)
 
 
+# Python libraries whose absence we are willing to NAME to the operator. A module
+# name is non-secret; naming it turns a disguised "unreachable"/"executor_exception"
+# into an actionable "install <X>". Anything not on this allowlist is reported as a
+# bare ``missing_dependency`` with no name, so an unexpected import can never leak a
+# path or private module name through this channel.
+_NAMEABLE_PY_DEPS = frozenset({
+    "impacket", "pyNfsClient", "certipy", "ldap3", "dns", "dnspython",
+    "pyasn1", "yaml", "click",
+})
+
+
+def classify_missing_dependency(exc: BaseException) -> Optional[str]:
+    """If ``exc`` is a missing-import, return a non-secret ``missing_dependency:<name>``
+    (name only when allowlisted, else bare ``missing_dependency``); otherwise None.
+
+    Uses ``ImportError.name`` -- never ``str(exc)`` or ``exc.path`` -- so a
+    filesystem path in the exception text can never reach the operator channel.
+    """
+    if isinstance(exc, ImportError):
+        top = ((getattr(exc, "name", None) or "").split(".") or [""])[0]
+        if top in _NAMEABLE_PY_DEPS:
+            return f"missing_dependency:{top}"
+        return "missing_dependency"
+    return None
+
+
 def first_successful(runner: CommandRunner, attempts: list[ToolAttempt],
                      timeout: Optional[int] = None) -> tuple[ToolAttempt, RunResult, bool]:
     """Light D2 tool fallback. Try each ToolAttempt in order. An attempt whose tool
@@ -699,8 +725,13 @@ class ValidationExecutor(ABC):
                 artifact = self.execute(ctx, finding, params)
             except BaseException as exc:
                 ctx._private_errors.append(str(exc))
-                error = ("stub_not_implemented" if isinstance(exc, StubNotImplemented)
-                         else "executor_exception")
+                dep = classify_missing_dependency(exc)
+                if dep is not None:               # missing Python lib -> name it, don't disguise
+                    error = dep
+                elif isinstance(exc, StubNotImplemented):
+                    error = "stub_not_implemented"
+                else:
+                    error = "executor_exception"
                 artifact = {"steps": [], "complete": False, "errors": [error]}
                 if ctx._pending_reveal_artifact is not None:
                     artifact["_reveal"] = ctx._pending_reveal_artifact.get("_reveal", [])
