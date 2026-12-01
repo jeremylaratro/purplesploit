@@ -69,3 +69,25 @@ RunResult executors are backlog **OP-1c**).
 - Missing subprocess binary → `missing_dependency:<tool>` (`missing_tool` / fallback sentinel).
 - A missing `cwd` or other non-binary ENOENT is **not** a missing dependency.
 - Credential-store failures → a fixed non-secret `reason` (see `cli._CRED_REASONS`).
+
+## Known upstream tool bugs on a non-Kali / Python-3.11 host (patch or pin)
+
+Found during live GOAD validation (01DEC2026). Kali's packaged builds are usually unaffected; a pip
+venv on Python 3.11 needs these. Apply after installing the toolchain:
+
+1. **certipy-ad 4.8.2 `shadow.py` — Python 3.12-only f-string** crashes `certipy shadow auto`
+   (breaks SHADOW-CREDS, GENERIC-ALL): line ~461 nests a double-quote inside a double-quoted
+   f-string. Patch:
+   `sed -i "s/{key_credential_device_id or \"Unknown\"}/{key_credential_device_id or 'Unknown'}/" \`
+   `  "$(python -c 'import certipy.commands.shadow as m;print(m.__file__)')"`
+   (or pin a certipy-ad build without the bug).
+2. **impacket `getST.py` — byte-reprs in the saved ccache filename** (`Administrator@b'cifs'_...ccache`)
+   make the ccache unusable (breaks CONSTRAINED-DELEG-PT / RBCD ticket re-use). Immediately before
+   `ccache.saveFile(self.__saveFileName + '.ccache')`, sanitize:
+   `self.__saveFileName = re.sub(r"b'([^']*)'", r"\1", str(self.__saveFileName))`.
+
+## Operator host must resolve AD FQDNs (ticket-backed access)
+Kerberos ticket re-use (ADCS, CONSTRAINED-DELEG-PT, RBCD) connects to the SPN host by name. The
+operator host needs the target FQDNs resolvable (AD DNS in `/etc/resolv.conf`, or `/etc/hosts`
+entries). Without it, `nxc --use-kcache` / impacket can't connect even with a valid ticket (impacket
+tools accept `-target-ip` to connect by IP while keeping the Kerberos name).
