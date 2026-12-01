@@ -82,6 +82,13 @@ _RE_TRUSTEE_TAIL = re.compile(r"\s{2,}|\bRights\b\s*[:=]", re.I)
 # ---- specific-right markers (matched against the TRUSTEE's own ACE line(s)) --
 _RE_ACE_GENERIC_ALL = re.compile(r"(Generic[- ]?All|Full[- ]?Control)", re.I)
 _RE_ACE_GENERIC_WRITE = re.compile(r"Generic[- ]?Write", re.I)
+# Write-property (ADS_RIGHT_DS_WRITE_PROP, mask bit 0x20): the right to write an
+# object's attributes (e.g. servicePrincipalName). dacledit prints this grant as
+# ``WriteProperties`` (plural) or ``WriteProperty`` rather than ``GenericWrite``,
+# so a GenericWrite-only match is a false negative for an attribute-write ACE.
+# Scope its use to attribute-write confirmations (e.g. TARGETED-KERBEROAST's
+# SPN write); it is deliberately NOT part of GENERIC-ALL/WRITE-DACL confirmations.
+_RE_ACE_WRITE_PROPERTY = re.compile(r"Write[- ]?Propert(?:y|ies)", re.I)
 _RE_ACE_WRITE_DACL = re.compile(r"Write[- ]?Dacl", re.I)
 _RE_ACE_WRITE_OWNER = re.compile(r"Write[- ]?Owner", re.I)
 _RE_ACE_SELF_MEMBERSHIP = re.compile(r"Self[- ]?Membership", re.I)
@@ -281,7 +288,8 @@ def _principal_matches(principals: list[str], trustee_lower: str) -> bool:
 
 __all__ = [
     "_RE_DACL_READ_OK", "_RE_OWNER_READ_OK", "_RE_OWNER_VALUE",
-    "_RE_ACE_GENERIC_ALL", "_RE_ACE_GENERIC_WRITE", "_RE_ACE_WRITE_DACL",
+    "_RE_ACE_GENERIC_ALL", "_RE_ACE_GENERIC_WRITE", "_RE_ACE_WRITE_PROPERTY",
+    "_RE_ACE_WRITE_DACL",
     "_RE_ACE_WRITE_OWNER", "_RE_ACE_SELF_MEMBERSHIP", "_RE_FORCE_CHANGE_PW_RIGHT",
     "_RE_DACL_WRITE_OK", "_RE_DACL_REMOVE_OK", "_RE_OWNER_WRITE_OK",
     "dacledit_read_argv", "dacledit_write_argv", "dacledit_remove_argv",

@@ -63,8 +63,16 @@ _RE_NXC_AUTH_OK = re.compile(r"\bSMB\b.*\[\+\]", re.I)
 
 
 def _short_name(host: str) -> str:
-    """The computer sAMAccountName root for a host (short DNS label)."""
-    return (host or "").split(".", 1)[0]
+    """The computer sAMAccountName root for a host (short DNS label), WITHOUT a
+    trailing ``$``.
+
+    Callers append the ``$`` themselves (``f"{vsam}$"``). An operator may pass
+    ``delegate_to`` as the full sAMAccountName (``HOST$``) — as the executor's
+    own ``steps_preview`` shows it — so a trailing ``$`` must be stripped here or
+    the caller builds ``HOST$$`` and impacket-rbcd reports "User not found in
+    LDAP". A bare name or FQDN (``host.example.local``) is unaffected.
+    """
+    return (host or "").split(".", 1)[0].rstrip("$")
 
 
 class RBCDExecutor(ValidationExecutor):
@@ -193,6 +201,11 @@ class RBCDExecutor(ValidationExecutor):
         op_target, op_extra = self._op_auth_target()
         new_target = f"{ctx.config.domain}/{new}$:{new_pass}"
         out_dir = Path(ctx.output_dir)
+        # getST and the ticket-backed SMB step run with cwd=str(out_dir); on a
+        # fresh --output the child's chdir fails BEFORE exec (empty stdout ->
+        # false getST_no_ticket), so the dir must exist first. Every other
+        # cwd=out_dir executor already does this.
+        out_dir.mkdir(parents=True, exist_ok=True)
 
         steps: list[StepRecord] = []
         errors: list[str] = []

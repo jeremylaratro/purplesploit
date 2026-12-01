@@ -354,6 +354,14 @@ class ShareLootExecutor(ValidationExecutor):
                 if dep is not None:               # a missing lib is NOT the host being unreachable
                     per_share.append({"host": host, "share": None, "outcome": dep})
                     rec("connect", False, f"{host}: {dep}")
+                elif isinstance(exc, PermissionError):
+                    # A LOCAL privilege limit (e.g. the NFS reader needs a reserved
+                    # source port <1024, unavailable to a non-root operator) is NOT
+                    # the target being unreachable -- naming it "unreachable" sends
+                    # the operator to debug the network/target instead of their own
+                    # privileges. Report it distinctly.
+                    per_share.append({"host": host, "share": None, "outcome": "privilege_required"})
+                    rec("connect", False, f"{host}: privilege_required ({exc})")
                 else:
                     per_share.append({"host": host, "share": None, "outcome": "unreachable"})
                     rec("connect", False, f"{host}: unreachable")
@@ -654,6 +662,7 @@ class _Crawler:
             "shares_partial": incomplete_subtrees,
             "shares_denied": outcomes.count("denied"),
             "shares_unreachable": outcomes.count("unreachable"),
+            "shares_privilege_required": outcomes.count("privilege_required"),
             "shares_not_crawled": outcomes.count("not_crawled"),
             "shares_omitted": self.shares_omitted,
             "hosts_skipped_deadline": hosts_skipped,
