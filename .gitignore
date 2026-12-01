@@ -154,3 +154,7 @@ dmypy.json
 .data/
 training/HackTheBox-writeups
 training/
+
+# Agent worktree scratch (Codex / Claude Code)
+.codex/
+.claude/worktrees/
