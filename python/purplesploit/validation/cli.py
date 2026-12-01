@@ -25,8 +25,42 @@ from .inputs import finding_from_inputs, InputError
 from .proposals import ProposalError, accept as accept_proposal, load as load_proposal
 from .engine import da_in_minutes, default_edges
 from . import states, proof
+from . import render
 from .orchestrator import ValidationOutcome
 from .reveal_sink import reveal_to_terminal
+
+
+_EXAMPLES = """\
+examples:
+  # readiness of the 25 top (IOC25) techniques
+  purplesploit-validate ioc
+
+  # discover viable techniques from a credential (read-only) and emit run commands
+  purplesploit-validate discover --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --as-cred alice@corp.local --proposals \\
+      --scope-domain corp.local --output ./run
+
+  # run (validate) one technique; --target means the technique's primary object
+  purplesploit-validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --target svc_sql --output ./run
+
+  # manage the private credential store
+  purplesploit-validate creds list --output ./run
+  purplesploit-validate creds add --user alice --domain corp.local --output ./run
+
+tip: add --json to any command for the raw receipt (the default when piped);
+     see `purplesploit-validate <command> --help` for a command's options.
+"""
+
+
+def _add_format_flags(p: argparse.ArgumentParser) -> None:
+    """Add --json / --human output overrides. Default (auto) is human on a TTY,
+    JSON when piped -- so scripts and tests (non-TTY) get unchanged JSON."""
+    p.add_argument("--json", dest="output_format", action="store_const", const="json",
+                   help="print the raw JSON receipt (default when output is piped)")
+    p.add_argument("--human", dest="output_format", action="store_const", const="human",
+                   help="print a readable summary (default on a terminal)")
+    p.set_defaults(output_format="auto")
 
 
 def _display_reveals(executor, artifact):
@@ -256,7 +290,15 @@ def build_parser() -> argparse.ArgumentParser:
     sl.add_argument("--share-max-files", type=int, help="max files inventoried (default 20000)")
     sl.add_argument("--share-crawl-deadline", type=int,
                     help="whole-run crawl wall-clock deadline in seconds (default 300)")
-    root = DispatchParser(prog="purplesploit-validate", description=__doc__)
+    _add_format_flags(shared)
+    root = DispatchParser(
+        prog="purplesploit-validate",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="purplesploit validation engine — discover and prove Active "
+                    "Directory attack techniques.\n"
+                    "Output is a readable summary on a terminal and JSON when piped "
+                    "(force with --json / --human); long runs show live progress.",
+        epilog=_EXAMPLES)
     root._switches = {o for action in shared._actions if action.nargs == 0
                       for o in action.option_strings} | {"-h", "--help"}
     commands = root.add_subparsers(dest="command", required=True)
@@ -326,6 +368,9 @@ def build_parser() -> argparse.ArgumentParser:
     ca_info.add_argument("--cred-store-file")
     ca_info.add_argument("--unauthorized", action="store_true")
     ca_info.add_argument("--timeout", type=int, default=300)
+    _add_format_flags(inventory)
+    _add_format_flags(pki_inventory)
+    _add_format_flags(ca_info)
     # Permit --execute to fail with the Phase 4b error even without auth/scope.
     import copy
     planner_shared = copy.deepcopy(shared)
@@ -392,6 +437,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--show-flag", action="store_true",
                             default=argparse.SUPPRESS if suppress else False,
                             help="reveal stored values on /dev/tty only")
+        _add_format_flags(parser)
     store_options(creds)
     actions = creds.add_subparsers(dest="creds_action", required=True)
     store_options(actions.add_parser("list", help="show credential metadata"), suppress=True)
@@ -405,7 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
     store_options(export, suppress=True)
     export.add_argument("index", type=int, help="zero-based credential index from creds list")
     export.add_argument("--file", required=True, help="new output file; existing paths are refused")
-    commands.add_parser("ioc", help="show the fixed 25-technique IOC inventory and honest readiness")
+    ioc_p = commands.add_parser("ioc", help="show the fixed 25-technique IOC inventory and honest readiness")
+    _add_format_flags(ioc_p)
     return root
 
 
@@ -544,11 +591,9 @@ def _creds(args) -> int:
         reason = _classify_cred_error(exc)
         if reason not in _CRED_REASONS:          # belt-and-braces: never serialize an unvetted string
             reason = "unexpected"
-        json.dump({"errors": ["credential_store_error"], "reason": reason}, sys.stdout)
-        sys.stdout.write("\n")
+        render.emit_error({"errors": ["credential_store_error"], "reason": reason}, args)
         return 2
-    json.dump(report, sys.stdout, indent=2)
-    sys.stdout.write("\n")
+    render.emit(report, args, command="creds")
     return 0
 
 
@@ -557,8 +602,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "ioc":
         from purplesploit.capabilities.ioc import ioc25_status
-        json.dump(ioc25_status(), sys.stdout, indent=2)
-        sys.stdout.write("\n")
+        render.emit(ioc25_status(), args, command="ioc")
         return 0
     if args.command == "creds":
         return _creds(args)
@@ -607,8 +651,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         raise ProposalError("proposal_context_changed")
                     setattr(args, key, value)
         except ProposalError as exc:
-            json.dump({"errors": [str(exc)]}, sys.stdout)
-            sys.stdout.write("\n")
+            render.emit_error({"errors": [str(exc)]}, args)
             return 2
     if getattr(args, "cleanup_as_cred", None) and (args.command not in {"run", "chain", "autopwn", "discover"}
                                  or (args.command == "discover" and not args.proposals)
@@ -662,7 +705,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 from .autopwn import execute
                 rescan = args.bloodhound_rescan or (
                     not args.no_bloodhound_rescan and not args.bloodhound_zip)
-                report = execute(build_config(args), scope=args.scope,
+                report = render.with_progress("autopwn — executing attack path", lambda: execute(
+                                 build_config(args), scope=args.scope,
                                  scope_domain=args.scope_domain, scope_enumerate=args.scope_enumerate,
                                  goal=args.goal, max_hops=args.max_hops, max_time=args.max_time,
                                  kill_file=args.kill_file, params=scoped, dangerous=args.dangerous,
@@ -670,31 +714,30 @@ def main(argv: Optional[list[str]] = None) -> int:
                                  bloodhound_rescan=rescan,
                                  prefer_techniques=args.prefer_technique,
                                  start_selector=args.as_cred,
-                                 review_hops=args.review_hops)
+                                 review_hops=args.review_hops))
                 status = 2 if report["status"] in (
                     "acceptance_declined", "execution_failed",
                     "start_credential_unavailable") else 0
             else:
                 from .autopwn import plan
-                report = plan(build_config(args), scope=args.scope, scope_domain=args.scope_domain,
+                report = render.with_progress("autopwn — planning", lambda: plan(
+                              build_config(args), scope=args.scope, scope_domain=args.scope_domain,
                               scope_enumerate=args.scope_enumerate, goal=args.goal,
                               max_hops=args.max_hops, max_time=args.max_time, kill_file=args.kill_file,
-                              params=scoped)
+                              params=scoped))
                 status = 2 if report["status"] in ("empty_scope", "planning_failed") else 0
                 if report["status"] == "empty_scope":
                     print("empty in-scope set; planning halted (no implicit targets)", file=sys.stderr)
         except Exception:
             report, status = {"errors": ["planner_input_or_audit_error"]}, 2
-        json.dump(report, sys.stdout, indent=2)
-        sys.stdout.write('\n')
+        render.emit(report, args, command="autopwn")
         return status
     try:
         config = (build_inventory_config(args) if args.command in
                   {"adcs-inventory", "adcs-pki-inventory", "adcs-ca-info"}
                   else build_config(args))
     except CredentialScopeError as exc:
-        json.dump({"errors": [str(exc)]}, sys.stdout)
-        sys.stdout.write("\n")
+        render.emit_error({"errors": [str(exc)]}, args)
         return 2
     if args.as_cred is not None:
         try:
@@ -707,8 +750,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                       {"adcs-inventory", "adcs-pki-inventory", "adcs-ca-info"} else sys.stdout)
                 return _dispatch(args, active)
         except CredentialScopeError as exc:
-            json.dump({"errors": [str(exc)]}, sys.stdout)
-            sys.stdout.write("\n")
+            render.emit_error({"errors": [str(exc)]}, args)
             return 2
     return _dispatch(args, config)
 
@@ -716,50 +758,46 @@ def main(argv: Optional[list[str]] = None) -> int:
 def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
     if config.service_auth_host and args.command in {
             "pipeline", "chain", "adcs-ca-info", "adcs-pki-inventory", "adcs-inventory"}:
-        json.dump({"errors": ["service_ticket_unsupported_for_command"]}, sys.stdout)
-        sys.stdout.write("\n")
+        render.emit_error({"errors": ["service_ticket_unsupported_for_command"]}, args)
         return 2
     if args.command == "adcs-ca-info":
         from .adcs_ca_info import run_ca_info
         ctx = ExecutorContext(
             config, SubprocessRunner(default_timeout=config.tool_timeout_s),
             AuthorizedLabProvider(config.authorized), config.output_dir)
-        report = run_ca_info(ctx)
+        report = render.with_progress("ADCS CA info", lambda: run_ca_info(ctx))
         try:
             proof.write_receipt(report, config.output_dir / "adcs-ca-info.json")
         except OSError:
             report = {"schema": "purplesploit.adcs-ca-info.v1",
                       "status": "inconclusive", "reason": "output_error"}
-        json.dump(report, sys.stdout, indent=2)
-        sys.stdout.write("\n")
+        render.emit(report, args, command="adcs-ca-info")
         return 0 if report["status"] == "complete" else 2
     if args.command == "adcs-pki-inventory":
         from .adcs_pki_inventory import run_pki_inventory
         ctx = ExecutorContext(
             config, SubprocessRunner(default_timeout=config.tool_timeout_s),
             AuthorizedLabProvider(config.authorized), config.output_dir)
-        report = run_pki_inventory(ctx)
+        report = render.with_progress("ADCS PKI inventory", lambda: run_pki_inventory(ctx))
         try:
             proof.write_receipt(report, config.output_dir / "adcs-pki-inventory.json")
         except OSError:
             report = {"schema": "purplesploit.adcs-pki-inventory.v1",
                       "status": "inconclusive", "reason": "output_error"}
-        json.dump(report, sys.stdout, indent=2)
-        sys.stdout.write("\n")
+        render.emit(report, args, command="adcs-pki-inventory")
         return 0 if report["status"] == "complete" else 2
     if args.command == "adcs-inventory":
         from .adcs_inventory import run_inventory
         ctx = ExecutorContext(
             config, SubprocessRunner(default_timeout=config.tool_timeout_s),
             AuthorizedLabProvider(config.authorized), config.output_dir)
-        report = run_inventory(ctx, vulnerable_only=args.vulnerable)
+        report = render.with_progress("ADCS inventory", lambda: run_inventory(ctx, vulnerable_only=args.vulnerable))
         try:
             proof.write_receipt(report, config.output_dir / "adcs-inventory.json")
         except OSError:
             report = {"schema": "purplesploit.adcs-inventory.v1",
                       "status": "inconclusive", "reason": "output_error"}
-        json.dump(report, sys.stdout, indent=2)
-        sys.stdout.write("\n")
+        render.emit(report, args, command="adcs-inventory")
         return 0 if report["status"] == "complete" else 2
     confirmer = AutoConfirm() if args.yes else InteractivePrompt()
     orch = ValidationOrchestrator(config, confirmer=confirmer)
@@ -776,23 +814,25 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
         orch.context.on_capabilities = collect
     if config.show_flag:
         orch.context.on_artifact = _display_reveals
+    receipt_path = None
     try:
         if args.command == "pipeline":
-            report = orch.run()
+            report = render.with_progress("pipeline — enumerate + validate", lambda: orch.run())
             status = _score_exit(report.get("score", {}))
         elif args.command == "discover":
             scoped = {}
             for key, value in _pairs(args.param).items():
                 tech, _, param = key.partition(".")
                 scoped.setdefault(tech.upper(), {})[param] = value
-            report = orch.discover(list(args.target or []), exploit=args.exploit,
+            report = render.with_progress("discover — probing techniques", lambda: orch.discover(
+                                   list(args.target or []), exploit=args.exploit,
                                    allow_destructive=args.allow_destructive,
                                    proposal_selector=args.as_cred if args.proposals else None,
                                    cleanup_selector=args.cleanup_as_cred if args.proposals else None,
                                    bloodhound_source=args.bloodhound_zip,
                                    bloodhound_rescan=args.bloodhound_rescan,
                                    scope_domain=args.scope_domain,
-                                   **({"params": scoped} if scoped else {}))
+                                   **({"params": scoped} if scoped else {})))
             status = (_score_exit(report.get("score", {})) if report.get("exploited")
                       else 0)   # read-only discovery always exits 0; exploit exits on the score
 
@@ -807,8 +847,10 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
             else:
                 finding = finding_from_inputs(orch.context, edge,
                                               (args.target or [None])[0], params)
-            report = edge.run(orch.context, finding, params)
+            report = render.with_progress(f"run {edge.technique}",
+                                          lambda: edge.run(orch.context, finding, params))
             path = proof.write_receipt(report, config.output_dir / "receipts" / (edge.technique + ".json"))
+            receipt_path = str(path)
             score = orch.score([ValidationOutcome(edge.technique, finding.finding_id, path, report)])
             status = _score_exit(score) if score.get("scored") else (0 if report.get("complete") else 1)
         else:
@@ -843,8 +885,7 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
     except Exception as exc:
         orch.context._private_errors.append(str(exc))
         report, status = {"errors": ["dispatch_error"]}, 2
-    json.dump(report, sys.stdout, indent=2, default=str)
-    sys.stdout.write("\n")
+    render.emit(report, args, command=args.command, receipt_path=receipt_path)
     return status
 
 
