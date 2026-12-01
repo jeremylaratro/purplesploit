@@ -64,6 +64,26 @@ def test_human_run_receipt_shows_verdict_and_steps():
     assert "{" not in out                                     # not raw JSON
 
 
+def test_human_discover_renders_real_verdict_shape():
+    # matches orchestrator.discover(): discovery[], summary{}, proposals, exploited
+    report = {"mode": "discover", "config": {"redacted": True},
+              "summary": {"viable": 2, "eligible_for_autoexploit": 1, "unknown": 1},
+              "discovery": [
+                  {"technique": "KERBEROAST", "viable": True, "unknown": False, "reason": "SPN present"},
+                  {"technique": "DCSYNC", "viable": False, "unknown": False, "reason": "no repl rights"},
+                  {"technique": "LAPS", "viable": False, "unknown": True, "reason": "unreadable"}],
+              "proposals": [{"id": "p1"}], "exploited": []}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(report, _args("human"), command="discover")
+    out = buf.getvalue()
+    assert "Discovery" in out and "KERBEROAST" in out and "DCSYNC" in out
+    assert "viable 2" in out and "proposal" in out
+    assert "{" not in out                                     # rendered, not raw JSON
+    # viable technique sorts above the non-viable one
+    assert out.index("KERBEROAST") < out.index("DCSYNC")
+
+
 def test_human_error_message_is_plain_with_remediation():
     buf = io.StringIO()
     with redirect_stdout(buf):

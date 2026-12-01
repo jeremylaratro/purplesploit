@@ -142,10 +142,11 @@ def _render_run(receipt: dict, receipt_path: Optional[str]) -> None:
     c.print(f"\n[bold]{tech}[/bold]  {_verdict(receipt)}")
     tf = receipt.get("terminal_fact")
     if isinstance(tf, dict):
-        pred = tf.get("predicate") or tf.get("summary")
+        pred = tf.get("predicate") or tf.get("summary") or tf.get("kind")
         mark = _OK if tf.get("ok") else _BAD
         if pred:
-            c.print(f"  {mark} {pred}")
+            imp = f"  [dim](as {tf['impersonated']})[/dim]" if tf.get("impersonated") else ""
+            c.print(f"  {mark} {pred}{imp}")
     steps = receipt.get("steps") or []
     if steps:
         c.print("  [dim]steps:[/dim]")
@@ -171,24 +172,42 @@ def _render_run(receipt: dict, receipt_path: Optional[str]) -> None:
 def _render_discover(report: dict) -> None:
     from rich.table import Table
     c = _console()
-    techs = report.get("techniques") or report.get("results") or []
+    exploited = report.get("exploited") or []
     c.print("\n[bold]Discovery[/bold] "
-            + ("[green](exploited)[/green]" if report.get("exploited") else "[dim](read-only)[/dim]"))
-    if isinstance(techs, list) and techs and isinstance(techs[0], dict):
+            + ("[green](auto-exploited)[/green]" if exploited else "[dim](read-only)[/dim]"))
+    summary = report.get("summary") or {}
+    if summary:
+        parts = [f"viable {summary.get('viable', 0)}",
+                 f"eligible {summary.get('eligible_for_autoexploit', 0)}"]
+        if summary.get("unknown") is not None:
+            parts.append(f"unknown {summary['unknown']}")
+        if summary.get("total") is not None:
+            parts.append(f"total {summary['total']}")
+        c.print("  " + " · ".join(parts))
+    rows = report.get("discovery") or []
+    if isinstance(rows, list) and rows:
         t = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
-        t.add_column("technique"); t.add_column("viable"); t.add_column("why/notes")
-        for row in techs:
-            name = row.get("technique") or row.get("name") or "?"
-            viable = row.get("viable", row.get("eligible"))
-            mark = _OK if viable else ("[dim]-[/dim]" if viable is None else _BAD)
-            why = row.get("reason") or row.get("why") or row.get("note") or ""
-            t.add_row(str(name), mark, str(why))
+        t.add_column("technique"); t.add_column("viable"); t.add_column("why")
+        # viable first, then unknown, then not-viable — most actionable on top
+        order = {True: 0, None: 1, False: 2}
+        def _key(r):
+            return order.get(None if r.get("unknown") else bool(r.get("viable")), 3)
+        for r in sorted((x for x in rows if isinstance(x, dict)), key=_key):
+            if r.get("unknown"):
+                mark = "[yellow]?[/yellow]"
+            elif r.get("viable"):
+                mark = _OK
+            else:
+                mark = "[dim]✗[/dim]"
+            t.add_row(str(r.get("technique", "?")), mark, str(r.get("reason") or ""))
         c.print(t)
-    else:
-        _render_generic(report)
+    for e in exploited:
+        mark = _OK if e.get("complete") else _BAD
+        c.print(f"  {mark} exploited {e.get('technique')}")
     props = report.get("proposals")
     if props:
-        c.print(f"  [dim]{len(props)} proposal(s) written — run the printed `run ... --proposal <id>` lines[/dim]")
+        c.print(f"  [dim]{len(props)} proposal(s) written — run the printed "
+                "`run ... --proposal <id>` lines (or copy them from the --json output)[/dim]")
 
 
 def _render_ioc(report: dict) -> None:
