@@ -34,7 +34,7 @@ from typing import Any, Optional
 from ..recommend import ParamSpec, ParamValue, values
 from .. import proof
 from .base import (ValidationExecutor, ExecutorContext, StepRecord, RunResult,
-                   redact_argv, ToolAttempt, first_successful, SecretReveal)
+                   redact_argv, ToolAttempt, first_successful, SecretReveal, missing_dependency_from_result)
 
 
 # Default Kali wordlist (claude-mem #66146 cracked against rockyou).
@@ -206,7 +206,7 @@ class _RoastExecutor(ValidationExecutor):
         record("roast", att.argv, res, roast_ok,
                note=(f"via {att.tool}; {len(hashes)} hash(es)" if roast_ok else "no hash"))
         if not roast_ok:
-            errors.append("roast_no_hash")
+            errors.append(missing_dependency_from_result(res) or "roast_no_hash")
             return finish(steps, gate, mutation, None, False, errors)
         hashfile = out_dir / f"{self.technique_class}_{principal}.hash"
         fd = os.open(hashfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

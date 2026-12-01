@@ -49,7 +49,8 @@ from ._reveal_common import key_material, pkinit_hashes
 from .bloodyad import auth_argv as _bloodyad_auth_argv
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, ValidationPlan, StepRecord,
                    RunResult, redact_argv, ToolAttempt, first_successful,
-                   Capability, CAP_NONE, CAP_NT_HASH, CAP_CONTROL, ControlGrant)
+                   Capability, CAP_NONE, CAP_NT_HASH, CAP_CONTROL, ControlGrant,
+                   missing_dependency_from_result)
 from .acl_common import dacledit_read_argv, confirm_ace, _RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE
 from ._cleanup_auth import impacket_cleanup_auth
 from ._ticket_smb import ticket_smb_access
@@ -675,7 +676,7 @@ class GenericAllExecutor(ValidationExecutor):
                                              timeout=cfg.tool_timeout_s)
         record("rbcd_write", att.argv, res, rbcd_ok, note=f"via {att.tool}")
         if not rbcd_ok:
-            errors.append("rbcd_write_failed")
+            errors.append(missing_dependency_from_result(res) or "rbcd_write_failed")
             self._rollback_rbcd(ctx, cfg, vsam, new, op_target, op_extra, mutation,
                                steps, errors, record)
             return self._artifact(steps, gate, mutation, None, False, errors)
