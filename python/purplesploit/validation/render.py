@@ -110,22 +110,29 @@ def _humanize_code(code: str) -> tuple[str, str]:
 
 
 # ------------------------------------------------------------------- renderers
+def _emit_json(payload, *, indent: Optional[int] = None) -> None:
+    json.dump(payload, sys.stdout, indent=indent, default=str)
+    sys.stdout.write("\n")
+
+
 def emit_error(payload: dict, args) -> None:
     if not want_human(args):
-        json.dump(payload, sys.stdout)
-        sys.stdout.write("\n")
+        _emit_json(payload)                         # no-indent, matches the original dumps
         return
-    c = _console()
-    errors = payload.get("errors") or []
-    reason = payload.get("reason")
-    codes = [reason] if reason else list(errors)
-    if not codes:
-        codes = ["error"]
-    for code in codes:
-        msg, fix = _humanize_code(str(code))
-        c.print(f"[bold red]✗ {msg}[/bold red]  [dim]({code})[/dim]")
-        if fix:
-            c.print(f"  [dim]→ {fix}[/dim]")
+    try:
+        c = _console()
+        errors = payload.get("errors") or []
+        reason = payload.get("reason")
+        codes = [reason] if reason else list(errors)
+        if not codes:
+            codes = ["error"]
+        for code in codes:
+            msg, fix = _humanize_code(str(code))
+            c.print(f"[bold red]✗ {msg}[/bold red]  [dim]({code})[/dim]")
+            if fix:
+                c.print(f"  [dim]→ {fix}[/dim]")
+    except Exception:                               # rendering must never lose the error
+        _emit_json(payload)
 
 
 def _verdict(receipt: dict) -> str:
@@ -312,19 +319,9 @@ def _render_generic(report: Any) -> None:
         c.print("[dim](truncated — use --json for the full receipt)[/dim]")
 
 
-def emit(report: dict, args, *, command: Optional[str] = None,
-         receipt_path: Optional[str] = None) -> None:
-    """Print ``report`` as JSON (machine) or a human summary (TTY/--human)."""
-    if not want_human(args):
-        json.dump(report, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-        return
+def _emit_human(report, command, receipt_path, args) -> None:
     if command == "creds":                      # creds list returns a list, not a dict
-        try:
-            _render_creds(report)
-        except Exception:
-            json.dump(report, sys.stdout, indent=2, default=str)
-            sys.stdout.write("\n")
+        _render_creds(report)
         return
     if not isinstance(report, dict):
         _render_generic(report)
@@ -334,22 +331,31 @@ def emit(report: dict, args, *, command: Optional[str] = None,
         emit_error(report, args)
         return
     schema = str(report.get("schema") or "")
+    if command == "ioc" or "ioc25" in schema:
+        _render_ioc(report)
+    elif command in ("adcs-inventory", "adcs-pki-inventory", "adcs-ca-info") or "inventory" in schema or "ca-info" in schema:
+        _render_inventory(report)
+    elif command == "autopwn" or ("status" in report and ("hops" in report or "plan" in report)):
+        _render_autopwn(report)
+    elif command == "discover":
+        _render_discover(report)
+    elif command == "run" or "complete" in report:
+        _render_run(report, receipt_path)
+    else:
+        _render_generic(report)
+
+
+def emit(report: dict, args, *, command: Optional[str] = None,
+         receipt_path: Optional[str] = None) -> None:
+    """Print ``report`` as JSON (machine) or a human summary (TTY/--human).
+
+    EVERY human path is under one fallback: if rendering raises for ANY reason
+    (a bad shape, a rich import/console failure), the exact JSON is written
+    instead, so a result is never lost."""
+    if not want_human(args):
+        _emit_json(report, indent=2)
+        return
     try:
-        if command == "ioc" or "ioc25" in schema:
-            _render_ioc(report)
-        elif command == "creds":
-            _render_creds(report)
-        elif command in ("adcs-inventory", "adcs-pki-inventory", "adcs-ca-info") or "inventory" in schema or "ca-info" in schema:
-            _render_inventory(report)
-        elif command == "autopwn" or "status" in report and ("hops" in report or "plan" in report):
-            _render_autopwn(report)
-        elif command == "discover":
-            _render_discover(report)
-        elif command == "run" or "complete" in report:
-            _render_run(report, receipt_path)
-        else:
-            _render_generic(report)
+        _emit_human(report, command, receipt_path, args)
     except Exception:
-        # Rendering must never lose the result: fall back to JSON.
-        json.dump(report, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
+        _emit_json(report, indent=2)

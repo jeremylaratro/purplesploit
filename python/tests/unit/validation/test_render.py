@@ -100,6 +100,35 @@ def test_human_creds_list_empty_is_readable_not_brackets():
 
 
 # ---- error humanization ---------------------------------------------------------
+def _boom(*a, **k):
+    raise RuntimeError("render failure")
+
+
+def test_emit_falls_back_to_json_if_any_renderer_raises(monkeypatch):
+    monkeypatch.setattr(render, "_render_ioc", _boom)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit({"schema": "ioc25", "selected": 25}, _args("human"), command="ioc")
+    assert json.loads(buf.getvalue())["selected"] == 25        # result preserved, not lost
+
+
+def test_emit_nondict_render_failure_falls_back_to_json(monkeypatch):
+    # the non-dict branch is now INSIDE the fallback (the Medium review finding)
+    monkeypatch.setattr(render, "_render_generic", _boom)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(["a", "b"], _args("human"), command="run")
+    assert json.loads(buf.getvalue()) == ["a", "b"]
+
+
+def test_emit_error_render_failure_falls_back_to_json(monkeypatch):
+    monkeypatch.setattr(render, "_console", _boom)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit_error({"errors": ["x"], "reason": "no_terminal"}, _args("human"))
+    assert json.loads(buf.getvalue()) == {"errors": ["x"], "reason": "no_terminal"}
+
+
 def test_humanize_known_unknown_and_missing_dependency():
     assert render._humanize_code("no_terminal")[0].startswith("No interactive terminal")
     assert render._humanize_code("missing_dependency:nxc")[0].endswith("missing: nxc.")
