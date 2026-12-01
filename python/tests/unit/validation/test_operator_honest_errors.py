@@ -81,16 +81,54 @@ def _run_creds(tmp_path, action, monkeypatch=None, store_patch=None, tty_raises=
 
 
 def test_creds_add_no_terminal_reason(tmp_path, monkeypatch):
-    # Force the /dev/tty open to fail regardless of whether the runner has a tty.
+    # /dev/tty unopenable AND stdin is NOT an interactive tty (piped/redirected/
+    # agent-run) -> refuse: never read a secret from non-interactive input.
     import builtins
     real_open = builtins.open
     monkeypatch.setattr(builtins, "open",
                         lambda p, *a, **k: (_ for _ in ()).throw(OSError("no tty"))
                         if str(p) == "/dev/tty" else real_open(p, *a, **k))
+    monkeypatch.setattr(cli.sys, "stdin", types.SimpleNamespace(isatty=lambda: False))
     rc, out, _ = _run_creds(tmp_path, "add")
     assert rc == 2
     payload = json.loads(out)
     assert payload == {"errors": ["credential_store_error"], "reason": "no_terminal"}
+
+
+def test_creds_add_falls_back_to_interactive_stdin_tty(tmp_path, monkeypatch):
+    # The Kali bug: /dev/tty is unopenable (su'd session, some terminal emulators,
+    # tmux, containers) but the REAL stdin is an interactive terminal. The secret
+    # must be read via getpass (echo off), NOT refused with a false 'no_terminal'.
+    import builtins
+    import getpass
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open",
+                        lambda p, *a, **k: (_ for _ in ()).throw(OSError("no /dev/tty"))
+                        if str(p) == "/dev/tty" else real_open(p, *a, **k))
+    monkeypatch.setattr(cli.sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(getpass, "getpass", lambda *a, **k: "Interactive-Secret-1")
+    rc, out, _ = _run_creds(tmp_path, "add")
+    assert rc == 0                                    # RED on pre-fix: was 2 / no_terminal
+    payload = json.loads(out)
+    assert payload["added"] is True and payload["principal"] == "vagrant"
+
+
+def test_creds_add_never_reads_secret_from_piped_stdin(tmp_path, monkeypatch):
+    # Security guard preserved: even if getpass were reachable, a non-tty stdin is
+    # refused BEFORE any read, so a piped secret is never consumed.
+    import builtins
+    import getpass
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open",
+                        lambda p, *a, **k: (_ for _ in ()).throw(OSError("no /dev/tty"))
+                        if str(p) == "/dev/tty" else real_open(p, *a, **k))
+    monkeypatch.setattr(cli.sys, "stdin", types.SimpleNamespace(isatty=lambda: False))
+    called = {"n": 0}
+    monkeypatch.setattr(getpass, "getpass",
+                        lambda *a, **k: called.__setitem__("n", called["n"] + 1) or "leak")
+    rc, out, _ = _run_creds(tmp_path, "add")
+    assert rc == 2 and json.loads(out)["reason"] == "no_terminal"
+    assert called["n"] == 0                           # getpass never invoked on a non-tty
 
 
 def test_creds_export_invalid_index_reason(tmp_path):

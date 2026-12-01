@@ -467,12 +467,33 @@ def _classify_cred_error(exc: BaseException) -> str:
     return "unexpected"
 
 
+def _prompt_secret(prompt: str) -> str:
+    """Read a secret with echo OFF, interactively only.
+
+    Tries the controlling terminal (``/dev/tty``) first -- it works regardless of
+    how stdin/stdout are redirected. When ``/dev/tty`` is not openable (a su'd
+    session, some terminal emulators, tmux, or a container, where the device may be
+    absent or not writable), fall back to an INTERACTIVE stdin tty: ``getpass``
+    still disables echo via termios on stdin. A NON-tty stdin (pipe/file) is
+    refused -- a secret must never be read from redirected input, where shell
+    history or captured output could expose it. Raises ``_CredError('no_terminal')``
+    only when there is genuinely no interactive terminal.
+    """
+    import getpass
+    try:
+        with open("/dev/tty", "r+") as terminal:
+            return getpass.getpass(prompt, stream=terminal)
+    except OSError:
+        if not sys.stdin.isatty():
+            raise _CredError("no_terminal")
+        return getpass.getpass(prompt)
+
+
 def _creds(args) -> int:
     args.output_dir = Path(args.output)
     try:
         store = CredentialStore.from_config(args)   # inside the guard (OP-2): a bad store path/corrupt file classifies, not crashes
         if args.creds_action == "add":
-            import getpass
             import re
             from .executors.base import Credential, CAP_PASSWORD, CAP_NT_HASH
             from . import states
@@ -482,17 +503,11 @@ def _creds(args) -> int:
                 raise ValueError("credential_identity_invalid")
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", domain):
                 raise ValueError("credential_domain_invalid")
-            # getpass reads /dev/tty. Never accept a secret on argv, stdin, or
-            # in a report, where shell history or redirected output may expose it.
-            try:
-                terminal = open("/dev/tty", "r+")
-            except OSError:
-                # No controlling terminal (piped/redirected/agent-run). This is a
-                # distinct, actionable condition -- not a generic store error.
-                raise _CredError("no_terminal")
-            with terminal:
-                secret = getpass.getpass(f"{args.type} for {principal}@{domain}: ",
-                                         stream=terminal)
+            # Read the secret with echo off from an interactive terminal only.
+            # Never accept it on argv or from a redirected (non-tty) stdin, where
+            # shell history or captured output could expose it. _prompt_secret
+            # prefers /dev/tty and falls back to an interactive stdin tty.
+            secret = _prompt_secret(f"{args.type} for {principal}@{domain}: ")
             if not secret or (args.type == "nthash" and not re.fullmatch(
                     r"(?:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{32}", secret)):
                 raise ValueError("credential_value_invalid")
