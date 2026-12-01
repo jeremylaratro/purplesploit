@@ -1,0 +1,96 @@
+"""Operator-facing rendering (01DEC2026): human summaries on a TTY, unchanged JSON
+when piped (so scripts/tests never break), clear error messages, and a progress
+wrapper that is a no-op without a TTY. Nothing rendered leaks a secret."""
+from __future__ import annotations
+
+import io
+import json
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+
+from purplesploit.validation import render
+
+
+def _args(fmt="auto"):
+    return SimpleNamespace(output_format=fmt)
+
+
+# ---- format selection -----------------------------------------------------------
+def test_want_human_explicit_overrides():
+    assert render.want_human(_args("human")) is True
+    assert render.want_human(_args("json")) is False
+
+
+def test_want_human_auto_follows_stdout_tty(monkeypatch):
+    monkeypatch.setattr(render.sys.stdout, "isatty", lambda: True, raising=False)
+    assert render.want_human(_args("auto")) is True
+    monkeypatch.setattr(render.sys.stdout, "isatty", lambda: False, raising=False)
+    assert render.want_human(_args("auto")) is False
+
+
+def test_want_human_defaults_to_auto_when_attr_missing(monkeypatch):
+    monkeypatch.setattr(render.sys.stdout, "isatty", lambda: False, raising=False)
+    assert render.want_human(SimpleNamespace()) is False      # no output_format attr -> auto -> piped
+
+
+# ---- piped output is BYTE-FOR-BYTE the old JSON ---------------------------------
+def test_emit_piped_is_unchanged_json():
+    report = {"schema": "proof.v1", "complete": True, "steps": [], "terminal_fact": None}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(report, _args("json"), command="run")
+    assert json.loads(buf.getvalue()) == report
+    assert buf.getvalue().endswith("\n")
+
+
+def test_emit_error_piped_is_unchanged_json():
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit_error({"errors": ["credential_store_error"], "reason": "no_terminal"}, _args("json"))
+    assert json.loads(buf.getvalue()) == {"errors": ["credential_store_error"], "reason": "no_terminal"}
+
+
+# ---- human renders (readable, secret-free) --------------------------------------
+def test_human_run_receipt_shows_verdict_and_steps():
+    receipt = {"schema": "proof.v1", "technique": "KERBEROAST", "complete": True,
+               "terminal_fact": {"ok": True, "predicate": "ticket captured"},
+               "steps": [{"name": "roast", "ok": True, "note": "got $krb5tgs$"}],
+               "errors": []}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(receipt, _args("human"), command="run")
+    out = buf.getvalue()
+    assert "KERBEROAST" in out and "PASS" in out and "roast" in out
+    assert "{" not in out                                     # not raw JSON
+
+
+def test_human_error_message_is_plain_with_remediation():
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit_error({"errors": ["no_terminal"]}, _args("human"))
+    out = buf.getvalue()
+    assert "No interactive terminal" in out and "no_terminal" in out
+
+
+def test_human_creds_list_empty_is_readable_not_brackets():
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit([], _args("human"), command="creds")
+    assert "no stored credentials" in buf.getvalue()
+
+
+# ---- error humanization ---------------------------------------------------------
+def test_humanize_known_unknown_and_missing_dependency():
+    assert render._humanize_code("no_terminal")[0].startswith("No interactive terminal")
+    assert render._humanize_code("missing_dependency:nxc")[0].endswith("missing: nxc.")
+    # unknown code never renders worse than the raw code
+    msg, _fix = render._humanize_code("some_brand_new_code")
+    assert msg == "Some brand new code."
+
+
+# ---- progress is a no-op without a TTY ------------------------------------------
+def test_with_progress_noop_without_tty(monkeypatch):
+    monkeypatch.setattr(render.sys.stderr, "isatty", lambda: False, raising=False)
+    calls = []
+    assert render.with_progress("x", lambda: calls.append(1) or "result") == "result"
+    assert calls == [1]
