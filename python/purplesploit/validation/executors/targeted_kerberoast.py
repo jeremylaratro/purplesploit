@@ -39,7 +39,8 @@ from .. import states
 from .bloodyad import auth_argv as _bloodyad_auth_argv
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
                    redact_argv, Capability, CAP_NONE)
-from .acl_common import dacledit_read_argv, confirm_ace, _RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE
+from .acl_common import (dacledit_read_argv, confirm_ace, _RE_ACE_GENERIC_ALL,
+                         _RE_ACE_GENERIC_WRITE, _RE_ACE_WRITE_PROPERTY)
 from .roast import DEFAULT_WORDLIST
 
 
@@ -225,8 +226,13 @@ class TargetedKerberoastExecutor(ValidationExecutor):
         read_argv = dacledit_read_argv(cfg, victim, dc)
         res = ctx.runner.run(read_argv, timeout=cfg.tool_timeout_s, cwd=str(out_dir))
         read_text = (res.stdout or "") + (res.stderr or "")
+        # Writing servicePrincipalName needs GenericAll, GenericWrite, or plain
+        # WriteProperty over the victim. dacledit renders a WriteProperty grant as
+        # "WriteProperties"/"WriteProperty" (mask 0x20), NOT "GenericWrite", so it
+        # must be accepted here or a genuinely sufficient ACE reads as insufficient.
         confirmed = confirm_ace(res, read_text, trustee=cfg.username or "",
-                               right_res=(_RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE))
+                               right_res=(_RE_ACE_GENERIC_ALL, _RE_ACE_GENERIC_WRITE,
+                                          _RE_ACE_WRITE_PROPERTY))
         record("confirm_precondition", read_argv, res, confirmed is not False,
               note="precondition confirmed" if confirmed else
                    ("precondition insufficient" if confirmed is False else "unconfirmed"))
