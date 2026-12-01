@@ -19,6 +19,7 @@ from pathlib import Path
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.inputs import finding_from_inputs
+from purplesploit.validation.findings import map_finding
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
     ExecutorContext, CommandRunner, RunResult, AuthorizedLabProvider,
@@ -109,3 +110,28 @@ def test_generic_all_and_write_dacl_confirmations_unchanged():
     # GenericAll, so GenericAll-only confirmation still reads it as insufficient.
     text = _impacket_block("ACCESS_ALLOWED_ACE", "WriteProperties (0x20)", "operator")
     assert confirm_ace(_OK, text, "operator", (_RE_ACE_GENERIC_ALL,)) is False
+
+
+# ----------------------------- B1: NFS local privilege limit != "unreachable"
+def test_nfs_reserved_port_privilege_is_not_reported_as_unreachable(tmp_path):
+    # The NFS reader needs a reserved source port <1024; a non-root operator hits
+    # PermissionError. That is a LOCAL privilege condition, not the host being
+    # unreachable -- it must not be collapsed to the "unreachable" target verdict.
+    cfg = ValidationConfig("corp.example.local", "192.0.2.11", username="operator",
+                           password="pw", share_protocol="nfs")
+    ctx = ExecutorContext(cfg, runner=None, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+
+    def factory(c, host, timeout):
+        raise PermissionError("nfs_reserved_rpc_port_unavailable")
+    ctx.share_reader_factory = factory
+
+    finding = map_finding({"finding_id": "SH", "host": "192.0.2.50", "category": "smb",
+                           "severity": "info", "line": "nfs shares on 192.0.2.50"})
+    r = get_executor("SHARE-LOOT").run(ctx, finding, None)
+    tf = r["terminal_fact"]
+    outcomes = [p["outcome"] for p in tf["per_share"]]
+    assert "privilege_required" in outcomes       # RED on pre-fix: this was "unreachable"
+    assert "unreachable" not in outcomes
+    assert tf["coverage"]["shares_privilege_required"] == 1
+    assert r["complete"] is False                 # a privilege-blocked read is never complete
