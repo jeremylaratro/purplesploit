@@ -40,7 +40,7 @@ from ._cleanup_auth import impacket_cleanup_auth
 from ._ticket_smb import ticket_smb_access
 from .bloodyad import auth_argv as bloodyad_auth_argv
 from .base import (SecretReveal, ValidationExecutor, ExecutorContext, StepRecord, RunResult,
-                   redact_argv, ToolAttempt, first_successful)
+                   redact_argv, ToolAttempt, first_successful, missing_dependency_from_result)
 
 
 # ---- output predicate markers (verified against the recipe tooling, #66146) --
@@ -266,7 +266,7 @@ class RBCDExecutor(ValidationExecutor):
                                              timeout=ctx.config.tool_timeout_s)
         record("rbcd_write", att.argv, res, rbcd_ok, note=f"via {att.tool}")
         if not rbcd_ok:
-            errors.append("rbcd_write_failed")
+            errors.append(missing_dependency_from_result(res) or "rbcd_write_failed")
             self._rollback(ctx, vsam, new, op_target, op_extra, mutation, steps, errors, record)
             return finish_artifact(steps, gate, mutation, None, False, errors)
 

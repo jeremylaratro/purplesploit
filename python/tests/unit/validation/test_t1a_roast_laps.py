@@ -377,3 +377,22 @@ def test_laps_read_gate_denied_inconclusive(tmp_path):
     receipt = get_executor("LAPS").run(_ctx(cfg, _FakeRunner(script), tmp_path, _Deny(True)), _laps_finding())
     assert receipt["gate"]["classifier"] == "denied"
     assert receipt["complete"] is False and receipt["terminal_fact"] is None
+
+
+# --- OP-1b (30NOV2026): an all-absent toolchain names the missing tool in the RECEIPT
+class _AllAbsentRunner(CommandRunner):
+    """Every tool invocation reports the binary absent (ENOENT), carrying missing_tool."""
+    def __init__(self):
+        self.calls = []
+    def run(self, argv, *, env=None, timeout=None, cwd=None) -> RunResult:
+        self.calls.append(list(argv))
+        return RunResult(returncode=None, error="FileNotFoundError: not found",
+                         missing_tool=Path(argv[0]).name)
+
+
+def test_kerberoast_all_tools_absent_names_missing_dependency_in_receipt(tmp_path):
+    cfg = _config()
+    receipt = get_executor("KERBEROAST").run(_ctx(cfg, _AllAbsentRunner(), tmp_path), _kerb_finding())
+    errs = receipt.get("errors") or []
+    assert any(str(e).startswith("missing_dependency:") for e in errs), errs
+    assert "roast_no_hash" not in errs            # the generic error was replaced by the named one

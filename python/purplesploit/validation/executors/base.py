@@ -20,6 +20,9 @@ Design points:
 """
 from __future__ import annotations
 
+import errno
+import os
+import shutil
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -43,6 +46,10 @@ class RunResult:
     stderr: str = ""
     timed_out: bool = False
     error: Optional[str] = None
+    # Bare executable name (no path) when the tool binary was absent (ENOENT), so a
+    # caller can surface a non-secret ``missing_dependency:<tool>`` instead of a
+    # generic failure. The full path/message stays only in ``error`` (private).
+    missing_tool: Optional[str] = None
 
 
 # ------------------------------------------------------------------ capability output
@@ -209,26 +216,44 @@ class CommandRunner(ABC):
 class SubprocessRunner(CommandRunner):
     """Real adapter: runs the Kali tooling on PATH via ``subprocess``.
 
-    Assumes it runs where impacket-*, certipy-ad, bloodyad, nxc, hashcat are on
-    PATH (e.g. the Kali container -- claude-mem #66146). Captures stdout/stderr;
-    a timeout or OSError becomes a non-crashing :class:`RunResult`.
+    Assumes it runs where the toolchain (impacket-*, certipy-ad, bloodyad, nxc,
+    hashcat) is on PATH -- the Kali container or a box provisioned by
+    ``scripts/install-ad-toolchain.sh`` (which also provides a ``certipy-ad`` name
+    for the ``certipy`` console script the AD-Certipy wheel installs). Captures
+    stdout/stderr; a timeout or OSError becomes a non-crashing :class:`RunResult`.
     """
 
     def __init__(self, default_timeout: int = 300, base_env: Optional[dict] = None):
         self.default_timeout = default_timeout
         self.base_env = base_env
 
+    @staticmethod
+    def _unresolvable(cmd: str, merged: dict, cwd) -> bool:
+        """True iff the tool binary is NOT resolvable the way ``subprocess`` would
+        resolve it from the child. Matches subprocess semantics: a command that
+        contains a path separator is resolved as a path (relative ones against the
+        child ``cwd``); otherwise it is searched on the exec PATH, with any relative
+        PATH entries anchored to the child ``cwd`` (``shutil.which`` would otherwise
+        anchor them to the parent)."""
+        if os.sep in cmd or (os.altsep and os.altsep in cmd):
+            target = cmd if os.path.isabs(cmd) else os.path.join(cwd or ".", cmd)
+            return shutil.which(target) is None
+        entries = os.get_exec_path(merged)
+        if cwd is not None:
+            entries = [e if os.path.isabs(e) else os.path.join(cwd, e) for e in entries]
+        return shutil.which(cmd, path=os.pathsep.join(entries)) is None
+
     def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
-        import os
         merged = dict(os.environ if self.base_env is None else self.base_env)
         if env:
             merged.update({k: v for k, v in env.items() if v is not None})
             for k, v in env.items():
                 if v is None:
                     merged.pop(k, None)  # honor explicit unset (e.g. KRB5CCNAME)
+        argv = list(argv)
         try:
             proc = subprocess.run(
-                list(argv), capture_output=True, text=True, cwd=cwd, env=merged,
+                argv, capture_output=True, text=True, cwd=cwd, env=merged,
                 input=input_data,
                 timeout=timeout or self.default_timeout, check=False,
             )
@@ -241,7 +266,23 @@ class SubprocessRunner(CommandRunner):
                              stderr=strip_ansi(exc.stderr), timed_out=True,
                              error="timeout")
         except OSError as exc:
-            return RunResult(returncode=None, error=f"{type(exc).__name__}: {exc}")
+            # OP-1b: surface a missing TOOL BINARY (non-secret basename) so callers
+            # can say missing_dependency:<tool>. Attribute ENOENT to the tool ONLY
+            # when the binary is genuinely not resolvable -- a missing cwd (or other
+            # ENOENT source) also raises FileNotFoundError but is not a missing
+            # dependency. Guards:
+            #  - if the exception names the cwd, a failed chdir happened BEFORE exec
+            #    was attempted -> not a missing tool;
+            #  - resolve the binary with os.get_exec_path(merged) (the exact search
+            #    path/semantics subprocess uses: handles unset PATH -> os.defpath).
+            missing = None
+            if argv and getattr(exc, "errno", None) == errno.ENOENT:
+                fn = getattr(exc, "filename", None)
+                chdir_failed = cwd is not None and fn is not None and os.fspath(fn) == os.fspath(cwd)
+                if not chdir_failed and self._unresolvable(argv[0], merged, cwd):
+                    missing = os.path.basename(argv[0])
+            return RunResult(returncode=None, error=f"{type(exc).__name__}: {exc}",
+                             missing_tool=missing)
 
 
 # ------------------------------------------------------------------ D2 tool fallback
@@ -297,6 +338,17 @@ def classify_missing_dependency(exc: BaseException) -> Optional[str]:
     return None
 
 
+def missing_dependency_from_result(res: RunResult) -> Optional[str]:
+    """Non-secret ``missing_dependency:<tool>`` when a subprocess TOOL BINARY was
+    absent, else None. Uses ONLY the structured ``missing_tool`` (set by
+    SubprocessRunner when a binary is genuinely not on the exec PATH). It does not
+    fall back to matching the raw error text, because a missing cwd (or other
+    ENOENT source) produces the same "No such file" text without being a missing
+    dependency -- the structured field is the authoritative, unambiguous signal."""
+    tool = getattr(res, "missing_tool", None)
+    return f"missing_dependency:{tool}" if tool else None
+
+
 def first_successful(runner: CommandRunner, attempts: list[ToolAttempt],
                      timeout: Optional[int] = None) -> tuple[ToolAttempt, RunResult, bool]:
     """Light D2 tool fallback. Try each ToolAttempt in order. An attempt whose tool
@@ -314,9 +366,13 @@ def first_successful(runner: CommandRunner, attempts: list[ToolAttempt],
     absent (never when a present tool merely hung or returned nothing).
     """
     first_ran: Optional[tuple[ToolAttempt, RunResult]] = None
+    absent_tools: list[str] = []
     for att in attempts:
         res = runner.run(att.argv, env=att.env, timeout=timeout, cwd=att.cwd)
         if _tool_absent(res):
+            dep = missing_dependency_from_result(res)   # OP-1b: remember WHICH binary was absent
+            if dep:
+                absent_tools.append(dep)
             continue                                 # binary missing -> next in chain
         if first_ran is None:
             first_ran = (att, res)                   # honest-failure candidate (ran or hung)
@@ -325,8 +381,12 @@ def first_successful(runner: CommandRunner, attempts: list[ToolAttempt],
         if att.success(res):
             return att, res, True                    # first positive result wins (short-circuit)
     if first_ran is None:                            # every tool was absent
-        return (attempts[0],
-                RunResult(returncode=None, error="no fallback tool available"), False)
+        # OP-1b: name the missing tool(s) rather than a generic sentinel, so the
+        # operator learns what to install. Prefer a structured missing_tool.
+        named = next((d for d in absent_tools if ":" in d), None)
+        sentinel = RunResult(returncode=None, error="no fallback tool available",
+                             missing_tool=(named.split(":", 1)[1] if named else None))
+        return (attempts[0], sentinel, False)
     att, res = first_ran                             # a trusted negative / hang, honestly reported
     return att, res, False
 

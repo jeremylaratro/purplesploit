@@ -90,6 +90,18 @@ for t in nxc certipy bloodhound-python GetUserSPNs.py GetNPUsers.py secretsdump.
   [ -x "$VENV/bin/$t" ] && ln -sfn "$VENV/bin/$t" "$BIN/$t" && ok "link $t" || true
 done
 
+# purplesploit invokes ADCS via the `certipy-ad` name (Kali's binary name). The
+# AD-Certipy pip wheel installs it as `certipy`, so provide a `certipy-ad` shim that
+# points at the AD-Certipy we just installed (NOT whatever else may be named certipy
+# on PATH). Only create it when the Kali-named binary is absent.
+if ! command -v certipy-ad >/dev/null 2>&1; then
+  if [ -x "$VENV/bin/certipy" ]; then
+    ln -sfn "$VENV/bin/certipy" "$BIN/certipy-ad" && ok "shim certipy-ad -> venv certipy (AD-Certipy)"
+  elif command -v certipy >/dev/null 2>&1; then
+    ln -sfn "$(command -v certipy)" "$BIN/certipy-ad" && ok "shim certipy-ad -> $(command -v certipy)"
+  fi
+fi
+
 # ---------------------------------------------------------------------------
 # 5) Summary
 # ---------------------------------------------------------------------------
