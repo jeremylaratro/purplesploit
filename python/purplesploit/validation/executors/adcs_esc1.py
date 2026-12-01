@@ -481,8 +481,8 @@ class ADCSESC1Executor(ValidationExecutor):
         if m:
             raw = m.group(1).strip()
             p = Path(raw)
-            return str(p if p.is_absolute() else out_dir / p)
-        return str(out_dir / f"{(impersonate or 'cert').split('@', 1)[0].lower()}.pfx")
+            return str((p if p.is_absolute() else out_dir / p).resolve())
+        return str((out_dir / f"{(impersonate or 'cert').split('@', 1)[0].lower()}.pfx").resolve())
 
     @staticmethod
     def _parse_ccache(stdout: str, out_dir: Path) -> Optional[str]:
@@ -492,7 +492,7 @@ class ADCSESC1Executor(ValidationExecutor):
             return None
         raw = m.group(1).strip()
         p = Path(raw)
-        return str(p if p.is_absolute() else out_dir / p)
+        return str((p if p.is_absolute() else out_dir / p).resolve())
 
     @staticmethod
     def _artifact(steps, gate, mutation, terminal_fact, complete, errors) -> dict:
