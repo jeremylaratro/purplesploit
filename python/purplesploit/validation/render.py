@@ -245,38 +245,69 @@ def _render_ioc(report: dict) -> None:
 def _render_autopwn(report: dict) -> None:
     c = _console()
     status = report.get("status", "?")
-    col = "green" if status in ("complete", "goal_reached", "planned") else "yellow"
-    c.print(f"\n[bold]autopwn[/bold] — status [{col}]{status}[/{col}]")
-    hops = report.get("hops") or report.get("plan") or []
-    if isinstance(hops, list):
-        for i, hop in enumerate(hops, 1):
-            if isinstance(hop, dict):
-                name = hop.get("technique") or hop.get("name") or "?"
-                ok = hop.get("ok", hop.get("reached"))
-                mark = _OK if ok else ("[dim]•[/dim]" if ok is None else _BAD)
-                c.print(f"  {mark} hop {i}: {name} [dim]{hop.get('note','')}[/dim]")
+    reached = report.get("goal_reached")
+    col = "green" if reached else "yellow"
+    goal = f" · goal [cyan]{report['goal_status']}[/cyan]" if report.get("goal_status") else ""
+    c.print(f"\n[bold]autopwn[/bold] — status [{col}]{status}[/{col}]{goal}")
+    path = report.get("executed_path") or report.get("projected_path") or []
+    if isinstance(path, list) and path:
+        verb = "executed" if report.get("executed_path") else "projected"
+        c.print(f"  [dim]{verb} path:[/dim]")
+        for i, hop in enumerate(path, 1):
+            if not isinstance(hop, dict):
+                continue
+            tgt = hop.get("target")
+            tgt = f" → {tgt}" if tgt else ""
+            goal_mark = " [green](reaches goal)[/green]" if hop.get("would_reach_goal") else ""
+            c.print(f"    {i}. {hop.get('technique', '?')}{tgt}{goal_mark}")
     for e in report.get("errors") or []:
         msg, _ = _humanize_code(str(e))
         c.print(f"  [red]! {msg}[/red]")
+
+
+def _render_pipeline(report: dict) -> None:
+    c = _console()
+    executed = report.get("executed") or []
+    proven = sum(1 for e in executed if isinstance(e, dict) and e.get("complete"))
+    c.print(f"\n[bold]pipeline[/bold] — {report.get('findings_total', 0)} finding(s), "
+            f"{len(executed)} validated, [green]{proven} proven[/green]")
+    for e in executed:
+        if isinstance(e, dict):
+            mark = _OK if e.get("complete") else _BAD
+            c.print(f"  {mark} {e.get('technique', '?')}")
+    skipped = report.get("skipped") or []
+    if skipped:
+        c.print(f"  [dim]{len(skipped)} skipped by probe[/dim]")
+    score = report.get("score") or {}
+    if isinstance(score, dict) and score.get("scored"):
+        c.print(f"  [dim]score:[/dim] {score.get('result', score)}")
 
 
 def _render_inventory(report: dict) -> None:
     c = _console()
     status = report.get("status", "?")
     col = "green" if status == "complete" else "yellow"
-    schema = (report.get("schema") or "inventory").split(".")[-2:]
-    c.print(f"\n[bold]{'-'.join(schema)}[/bold] — [{col}]{status}[/{col}]")
-    items = (report.get("templates") or report.get("cas") or report.get("items")
-             or report.get("objects") or [])
-    if isinstance(items, list) and items:
-        c.print(f"  {len(items)} item(s):")
-        for it in items[:50]:
-            if isinstance(it, dict):
-                label = it.get("name") or it.get("cn") or it.get("template") or str(it)[:60]
-                flag = " [red](vulnerable)[/red]" if it.get("vulnerable") else ""
-                c.print(f"    • {label}{flag}")
+    parts = (report.get("schema") or "inventory").split(".")
+    label = parts[-2] if len(parts) >= 2 else "inventory"
+    c.print(f"\n[bold]{label}[/bold] — [{col}]{status}[/{col}]")
     if report.get("reason"):
-        c.print(f"  [dim]{report['reason']}[/dim]")
+        msg, _ = _humanize_code(str(report["reason"]))
+        c.print(f"  [dim]{msg}[/dim]")
+    cas = report.get("certificate_authorities") or []
+    tmpls = report.get("certificate_templates") or []
+    if cas or tmpls or report.get("ca_count") is not None:
+        c.print(f"  CAs {report.get('ca_count', len(cas))} · "
+                f"templates {report.get('template_count', len(tmpls))} · "
+                f"vulnerable {report.get('vulnerable_template_count', 0)}")
+    for t in [x for x in tmpls if isinstance(x, dict) and x.get("esc")][:50]:
+        escs = ", ".join(str(e) for e in (t.get("esc") or []))
+        name = t.get("name") or t.get("cn") or t.get("template") or "?"
+        c.print(f"    [red]• {name}[/red] [dim]({escs})[/dim]")
+    # Fallback item list for the other inventory schemas (ca-info / pki).
+    other = report.get("items") or report.get("objects") or []
+    for it in other[:50] if isinstance(other, list) else []:
+        if isinstance(it, dict):
+            c.print(f"    • {it.get('name') or it.get('cn') or str(it)[:60]}")
 
 
 def _render_creds(report) -> None:
@@ -339,6 +370,8 @@ def _emit_human(report, command, receipt_path, args) -> None:
         _render_autopwn(report)
     elif command == "discover":
         _render_discover(report)
+    elif command == "pipeline" or ("findings_total" in report and "executed" in report):
+        _render_pipeline(report)
     elif command == "run" or "complete" in report:
         _render_run(report, receipt_path)
     else:

@@ -84,6 +84,47 @@ def test_human_discover_renders_real_verdict_shape():
     assert out.index("KERBEROAST") < out.index("DCSYNC")
 
 
+def test_human_autopwn_renders_real_path_shape():
+    report = {"status": "goal_projected", "goal_status": "projected", "goal_reached": False,
+              "projected_path": [
+                  {"technique": "KERBEROAST", "target": "svc", "would_reach_goal": False},
+                  {"technique": "DCSYNC", "target": "dc01", "would_reach_goal": True}],
+              "events": []}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(report, _args("human"), command="autopwn")
+    out = buf.getvalue()
+    assert "autopwn" in out and "KERBEROAST" in out and "DCSYNC" in out
+    assert "reaches goal" in out and "{" not in out
+
+
+def test_human_pipeline_renders_real_shape():
+    report = {"findings_total": 3,
+              "executed": [{"technique": "SAM-DUMP", "complete": True},
+                           {"technique": "KERBEROAST", "complete": False}],
+              "skipped": [{"technique": "LAPS"}], "score": {"scored": False}}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(report, _args("human"), command="pipeline")
+    out = buf.getvalue()
+    assert "pipeline" in out and "1 proven" in out and "SAM-DUMP" in out
+    assert "{" not in out
+
+
+def test_human_inventory_renders_vulnerable_templates():
+    report = {"schema": "purplesploit.adcs-inventory.v1", "status": "complete",
+              "ca_count": 1, "template_count": 2, "vulnerable_template_count": 1,
+              "certificate_authorities": [{"name": "CORP-CA"}],
+              "certificate_templates": [{"name": "User", "esc": []},
+                                        {"name": "VulnTemplate", "esc": ["ESC1"]}]}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(report, _args("human"), command="adcs-inventory")
+    out = buf.getvalue()
+    assert "VulnTemplate" in out and "ESC1" in out and "vulnerable 1" in out
+    assert "{" not in out
+
+
 def test_human_error_message_is_plain_with_remediation():
     buf = io.StringIO()
     with redirect_stdout(buf):
