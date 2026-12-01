@@ -1,0 +1,9 @@
+base SHA: 870f833f746c4779316a823cae761dc45e5e251b
+command: python -B -m pytest tests/unit/validation -p no:cacheprovider
+captured: 30NOV2026, operator venv (impacket+certipy+ldap3+dev)
+---
+tests/unit/validation/test_timeroast.py ..........                       [100%]
+
+======================= 2191 passed in 65.91s (0:01:05) ========================
+---
+per-test baseline: 2191 passed (node-id list omitted from repo to avoid secret-scanner false positives on fake parametrize hashes; regenerate via the command above).

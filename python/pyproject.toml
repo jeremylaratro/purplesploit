@@ -31,6 +31,17 @@ dependencies = [
   "matplotlib>=3.7.0", "seaborn>=0.12.0", "weasyprint>=60.0",
   "python-docx>=1.0.0", "openpyxl>=3.1.0", "cryptography>=41.0.0",
   "pyyaml>=6.0", "click>=8.1.0", "dnspython>=2.8.0",
+  # impacket is the one in-process AD engine (SMB, tickets, secretsdump lib). Without
+  # it a plain install cannot perform SMB techniques and masks the gap as the target
+  # being "unreachable" (OP-1, 30NOV2026). It is flexible on pyasn1 so a patched
+  # pyasn1 resolves. certipy (ADCS) and the rest of the toolchain (nxc/NetExec,
+  # bloodyAD, Responder, ...) are invoked as SUBPROCESS CLIs and stay a documented
+  # Kali / scripts/install-ad-toolchain.sh PATH prerequisite -- NOT pip deps: the
+  # certipy-ad wheel hard-pins a vulnerable pyasn1==0.4.8, so dragging it in as a
+  # Python dependency would ship a known-vulnerable transitive pin. Their absence is
+  # reported as missing_dependency:<tool> (Sprint 1b / OP-5) rather than a generic
+  # failure.
+  "impacket>=0.11.0",
 ]
 
 [project.optional-dependencies]

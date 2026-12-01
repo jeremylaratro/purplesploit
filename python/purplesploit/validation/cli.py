@@ -426,10 +426,51 @@ def _score_exit(score):
     return 0
 
 
+# OP-2 (30NOV2026): credential-store failures report a FIXED, enumerated, non-secret
+# reason instead of a single opaque code. The raw exception is never emitted (it can
+# carry a password or a filesystem path), preserving the deliberate secret-safety guard;
+# only a category from this closed set is serialized.
+_CRED_REASONS = frozenset({
+    "no_terminal", "invalid_identity", "invalid_value", "store_corrupt",
+    "invalid_index", "not_exportable", "destination_exists", "store_io", "unexpected",
+})
+_CRED_VALUEERROR_REASON = {
+    "credential_identity_invalid": "invalid_identity",
+    "credential_domain_invalid": "invalid_identity",
+    "credential_value_invalid": "invalid_value",
+    "credential_index_invalid": "invalid_index",
+    "credential_not_file": "not_exportable",
+    "credential_material_invalid": "invalid_value",
+}
+
+
+class _CredError(Exception):
+    """Internal: carries a pre-classified, non-secret reason category."""
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _classify_cred_error(exc: BaseException) -> str:
+    """Map any credential-command failure to ONE fixed non-secret category.
+    Never inspects/returns the exception's message or path."""
+    import json as _json
+    if isinstance(exc, _CredError):
+        return exc.reason if exc.reason in _CRED_REASONS else "unexpected"
+    if isinstance(exc, _json.JSONDecodeError):
+        return "store_corrupt"
+    if isinstance(exc, ValueError):
+        code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else ""
+        return _CRED_VALUEERROR_REASON.get(code, "invalid_value")
+    if isinstance(exc, OSError):
+        return "store_io"
+    return "unexpected"
+
+
 def _creds(args) -> int:
     args.output_dir = Path(args.output)
-    store = CredentialStore.from_config(args)
     try:
+        store = CredentialStore.from_config(args)   # inside the guard (OP-2): a bad store path/corrupt file classifies, not crashes
         if args.creds_action == "add":
             import getpass
             import re
@@ -443,7 +484,13 @@ def _creds(args) -> int:
                 raise ValueError("credential_domain_invalid")
             # getpass reads /dev/tty. Never accept a secret on argv, stdin, or
             # in a report, where shell history or redirected output may expose it.
-            with open("/dev/tty", "r+") as terminal:
+            try:
+                terminal = open("/dev/tty", "r+")
+            except OSError:
+                # No controlling terminal (piped/redirected/agent-run). This is a
+                # distinct, actionable condition -- not a generic store error.
+                raise _CredError("no_terminal")
+            with terminal:
                 secret = getpass.getpass(f"{args.type} for {principal}@{domain}: ",
                                          stream=terminal)
             if not secret or (args.type == "nthash" and not re.fullmatch(
@@ -461,7 +508,10 @@ def _creds(args) -> int:
             store.clear()
             report = {"cleared": True}
         elif args.creds_action == "export":
-            report = store.export_file(args.index, Path(args.file))
+            try:
+                report = store.export_file(args.index, Path(args.file))
+            except FileExistsError:                 # export-destination collision only (O_EXCL)
+                raise _CredError("destination_exists")
         else:
             report = store.list()
             if args.show_flag:
@@ -473,9 +523,13 @@ def _creds(args) -> int:
                            for entry in store.load()]
                 if reveals:
                     reveal_to_terminal(reveals)
-    except Exception:
-        # JSON/parser/filesystem exceptions can contain secret values or paths.
-        json.dump({"errors": ["credential_store_error"]}, sys.stdout)
+    except Exception as exc:
+        # JSON/parser/filesystem exceptions can contain secret values or paths, so
+        # the raw exception is NEVER emitted. Only a fixed, non-secret category is.
+        reason = _classify_cred_error(exc)
+        if reason not in _CRED_REASONS:          # belt-and-braces: never serialize an unvetted string
+            reason = "unexpected"
+        json.dump({"errors": ["credential_store_error"], "reason": reason}, sys.stdout)
         sys.stdout.write("\n")
         return 2
     json.dump(report, sys.stdout, indent=2)
