@@ -30,6 +30,29 @@ from .orchestrator import ValidationOutcome
 from .reveal_sink import reveal_to_terminal
 
 
+_EXAMPLES = """\
+examples:
+  # readiness of the 25 top (IOC25) techniques
+  purplesploit-validate ioc
+
+  # discover viable techniques from a credential (read-only) and emit run commands
+  purplesploit-validate discover --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --as-cred alice@corp.local --proposals \\
+      --scope-domain corp.local --output ./run
+
+  # run (validate) one technique; --target means the technique's primary object
+  purplesploit-validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --target svc_sql --output ./run
+
+  # manage the private credential store
+  purplesploit-validate creds list --output ./run
+  purplesploit-validate creds add --user alice --domain corp.local --output ./run
+
+tip: add --json to any command for the raw receipt (the default when piped);
+     see `purplesploit-validate <command> --help` for a command's options.
+"""
+
+
 def _add_format_flags(p: argparse.ArgumentParser) -> None:
     """Add --json / --human output overrides. Default (auto) is human on a TTY,
     JSON when piped -- so scripts and tests (non-TTY) get unchanged JSON."""
@@ -268,7 +291,14 @@ def build_parser() -> argparse.ArgumentParser:
     sl.add_argument("--share-crawl-deadline", type=int,
                     help="whole-run crawl wall-clock deadline in seconds (default 300)")
     _add_format_flags(shared)
-    root = DispatchParser(prog="purplesploit-validate", description=__doc__)
+    root = DispatchParser(
+        prog="purplesploit-validate",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="purplesploit validation engine — discover and prove Active "
+                    "Directory attack techniques.\n"
+                    "Output is a readable summary on a terminal and JSON when piped "
+                    "(force with --json / --human); long runs show live progress.",
+        epilog=_EXAMPLES)
     root._switches = {o for action in shared._actions if action.nargs == 0
                       for o in action.option_strings} | {"-h", "--help"}
     commands = root.add_subparsers(dest="command", required=True)
