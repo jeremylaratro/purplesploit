@@ -102,6 +102,28 @@ if ! command -v certipy-ad >/dev/null 2>&1; then
   fi
 fi
 
+# purplesploit invokes impacket examples by their KALI names (`impacket-GetUserSPNs`,
+# `impacket-secretsdump`, ...). Kali's impacket-scripts package provides those; the
+# pip impacket wheel installs 0 console scripts and ships the examples as `<Name>.py`.
+# On a non-Kali host, shim each `impacket-<Name>` to the installed `<Name>.py` so the
+# KERBEROAST/ASREP/dump/RBCD/relay/ticket techniques resolve their tool. Only shim
+# when the Kali name is absent (don't shadow a real Kali binary).
+log "provide Kali-style impacket-* names -> installed <Name>.py"
+for pair in "impacket-GetUserSPNs:GetUserSPNs.py" "impacket-GetNPUsers:GetNPUsers.py" \
+            "impacket-secretsdump:secretsdump.py" "impacket-ntlmrelayx:ntlmrelayx.py" \
+            "impacket-rbcd:rbcd.py" "impacket-ticketer:ticketer.py" \
+            "impacket-addcomputer:addcomputer.py" "impacket-dacledit:dacledit.py" \
+            "impacket-owneredit:owneredit.py" "impacket-lookupsid:lookupsid.py" \
+            "impacket-smbclient:smbclient.py" "impacket-dpapi:dpapi.py" \
+            "impacket-getST:getST.py" "impacket-GetLAPSPassword:GetLAPSPassword.py"; do
+  name="${pair%%:*}"; script="${pair##*:}"
+  command -v "$name" >/dev/null 2>&1 && continue          # Kali already provides it
+  src=""
+  for cand in "$VENV/bin/$script" "$BIN/$script"; do [ -x "$cand" ] && { src="$cand"; break; }; done
+  [ -z "$src" ] && src="$(command -v "$script" 2>/dev/null || true)"
+  [ -n "$src" ] && ln -sfn "$src" "$BIN/$name" && ok "shim $name -> $src" || true
+done
+
 # ---------------------------------------------------------------------------
 # 5) Summary
 # ---------------------------------------------------------------------------

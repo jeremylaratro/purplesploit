@@ -49,8 +49,8 @@ RunResult executors are backlog **OP-1c**).
 | `nxc` (NetExec) | credential discovery, LAPS/GPP, LDAP checks, SAM/LSA, shares, relay-list | `netexec` | pipx/pip `netexec` |
 | `certipy-ad` | all ADCS ESC techniques, CA info/inventory | `certipy-ad` | AD-Certipy pip installs `certipy`; installer adds a `certipy-ad` shim → `certipy` |
 | `bloodyAD` | object-control writes (ADD-MEMBER, WRITE-DACL/OWNER, SHADOW-CREDS, RBCD, FORCE-CHANGE-PASSWORD) | `bloodyad` | pip `bloodyAD` |
-| `impacket-rbcd`, `-ntlmrelayx`, `-ticketer`, `-secretsdump`, `-dacledit`, `-addcomputer`, `-owneredit`, `-lookupsid`, `-smbclient`, `-dpapi` | RBCD, relay, ticket forging, NTDS/SAM/LSA/DPAPI dumps | `impacket-scripts` (and the `impacket` pip wheel) | provided by the `impacket` core dep |
-| `hashcat`, `john` | KERBEROAST / ASREP / TARGETED-KERBEROAST cracking | `hashcat`, `john` | distro/pip |
+| `impacket-GetUserSPNs`, `-GetNPUsers`, `-secretsdump`, `-ntlmrelayx`, `-rbcd`, `-ticketer`, `-addcomputer`, `-dacledit`, `-owneredit`, `-lookupsid`, `-smbclient`, `-dpapi`, `-getST`, `-GetLAPSPassword` | KERBEROAST, ASREP, RBCD, relay, ticket forging, NTDS/SAM/LSA/DPAPI dumps, S4U, LAPS | `impacket-scripts` | **the pip `impacket` wheel ships 0 console scripts** — it installs the examples as `<Name>.py`. `install-ad-toolchain.sh` shims each `impacket-<Name>` → the installed `<Name>.py` (measured 30NOV2026: all 14 required). |
+| `hashcat`, `john` | KERBEROAST / ASREP / TARGETED-KERBEROAST offline cracking | `hashcat`, `john` + `/usr/share/wordlists/rockyou.txt` | distro/pip; hashcat needs working OpenCL (GPU or a CPU ICD) — on a headless host `john` is the reliable CPU fallback. Crack success is also wordlist-dependent. |
 | `smbclient`, `rpcclient` | SMB share/RPC enumeration | `smbclient` (samba-client) | distro |
 | `nmap` | host/service discovery (nmap ingest) | `nmap` | distro |
 | `bloodhound-python` | BloodHound collection/ingest | `bloodhound.py` | pip `bloodhound` |
