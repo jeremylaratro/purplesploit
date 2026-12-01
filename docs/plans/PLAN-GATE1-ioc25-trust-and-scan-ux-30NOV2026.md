@@ -79,3 +79,22 @@ stays execution. `scan` is discovery and emits the exact `validate run …` comm
 Full cycle per sprint: baselines, peer-reviewed plan section, independent diff review, Phase-7
 gates, Phase-8 benefit (per-technique trust is the metric for A). Live audit runs against the
 authorized GOAD lab; each mutating technique proven with verified rollback or explicit retention.
+
+---
+## DIRECTION UPDATE (owner, 30NOV2026) — supersedes the `scan`-verb design above
+
+- **No new `scan` verb.** Keep `discover` (identify) + `validate` (execute). Just **add ingest
+  switches** so the functionality works: `--nmap-ingest FILE` (NEW: parse nmap → discovery host/
+  service context) and `--bloodhound-ingest FILE` (operator-facing alias of `--bloodhound-zip`).
+- **The gate = a two-stage per-technique audit of the 25**, done one technique at a time:
+  1. **IDENTIFY:** can `discover` detect the vulnerability on GOAD? If NO → improve until YES.
+  2. **PROVE:** can `validate run` validate+prove it — captured credential / account / NT hash /
+     ticket / certificate / explicit escalation proof? If NO → improve until YES.
+  Record identify + prove evidence per technique; the `ioc` gate closes only when all 25 pass both.
+- **Privesc (later, for network/iterative work):** bounded read-only by default + `--deep-privesc`
+  opt-in (LinPEAS/winPEAS/PrivescCheck).
+- Hops/chaining/network-iterative deferred until the 25 pass both stages.
+
+Audit artifacts: `docs/reviews/IOC25-AUDIT-<TECH>-<date>.md` per technique (identify result, prove
+result, bugs fixed). Live against the authorized GOAD lab; mutating techniques proven with verified
+rollback or explicit retention.
