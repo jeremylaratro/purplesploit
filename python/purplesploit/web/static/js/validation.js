@@ -31,9 +31,11 @@ function loadEng() {
     Object.keys(e).forEach(k => { if ($(k) != null) $(k).value = e[k]; }); } catch (_) {}
 }
 async function api(path, method, body) {
-  const t = token(); if (!t) throw new Error('enter the API token');
-  const r = await fetch('/api/v1/validation' + path, { method: method || 'GET',
-    headers: { 'Authorization': 'Bearer ' + t, 'Content-Type': 'application/json' },
+  // Token is OPTIONAL: sent when present, omitted when the server runs --insecure.
+  const t = token();
+  const headers = { 'Content-Type': 'application/json' };
+  if (t) headers['Authorization'] = 'Bearer ' + t;
+  const r = await fetch('/api/v1/validation' + path, { method: method || 'GET', headers,
     body: body ? JSON.stringify(body) : undefined });
   const txt = await r.text(); let d; try { d = JSON.parse(txt); } catch (_) { d = txt; }
   if (!r.ok) { const m = (d && (d.detail || d.reason)) || txt || ('HTTP ' + r.status);
@@ -93,7 +95,8 @@ async function doRun() { const tech = $('technique').value; if (!tech) { setStat
   } catch (e) { setStatus(e.message); $('run-out').innerHTML = '<p class="bad">' + E(e.message) + '</p>'; } }
 function jlog(t) { const l = $('jlog'); if (l) { l.textContent += t + '\n'; l.scrollTop = l.scrollHeight; } }
 async function streamJob(jid, tech) {
-  try { const resp = await fetch('/api/v1/validation/jobs/' + jid + '/stream', { headers: { 'Authorization': 'Bearer ' + token() } });
+  try { const sh = {}; const st = token(); if (st) sh['Authorization'] = 'Bearer ' + st;
+    const resp = await fetch('/api/v1/validation/jobs/' + jid + '/stream', { headers: sh });
     const rd = resp.body.getReader(), dec = new TextDecoder(); let buf = '';
     while (true) { const r = await rd.read(); if (r.done) break; buf += dec.decode(r.value, { stream: true });
       let i; while ((i = buf.indexOf('\n\n')) >= 0) { frame(buf.slice(0, i), jid); buf = buf.slice(i + 2); } }

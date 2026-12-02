@@ -22,6 +22,15 @@ def test_validation_routes_reachable_in_portal(monkeypatch):
     assert type(srv.app.state.validation).__name__ == "ValidationService"
 
 
+def test_insecure_mode_disables_auth(monkeypatch):
+    # --insecure / PURPLESPLOIT_INSECURE opt-out: /api/* is reachable with NO token
+    # and from a non-loopback caller.
+    import purplesploit.api.server as srv
+    monkeypatch.setattr(srv, "INSECURE", True)
+    r = client.get("/api/v1/validation/techniques")           # no Authorization header
+    assert r.status_code == 200 and r.json()["count"] > 20
+
+
 def test_validation_routes_are_protected_by_the_portal_auth():
     # /api/* is gated: a non-loopback caller with no token is refused (no token is
     # configured in tests -> 403 remote-access, i.e. not world-open).

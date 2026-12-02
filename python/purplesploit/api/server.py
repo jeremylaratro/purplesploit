@@ -49,6 +49,10 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 API_TOKEN = os.getenv('PURPLESPLOIT_API_TOKEN')
+# INSECURE mode: operator opt-in to run with NO token and allow non-loopback access.
+# UNSAFE (anyone who can reach the port has full API access) -- set via
+# PURPLESPLOIT_INSECURE=1 or the --insecure launch flag; loudly warned at startup.
+INSECURE = os.getenv('PURPLESPLOIT_INSECURE', 'false').lower() in ('1', 'true', 'yes')
 ENABLE_SHELL_API = os.getenv('PURPLESPLOIT_ENABLE_SHELL_API', 'false').lower() == 'true'
 MAX_UPLOAD_BYTES = int(os.getenv('PURPLESPLOIT_MAX_UPLOAD_BYTES', str(10 * 1024 * 1024)))
 
@@ -108,7 +112,9 @@ def _request_token(request: Request) -> Optional[str]:
 async def protect_api(request: Request, call_next):
     """Require a token remotely and limit tokenless deployments to loopback."""
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        if API_TOKEN:
+        if INSECURE:
+            pass                                  # operator opted out of auth (unsafe)
+        elif API_TOKEN:
             supplied = _request_token(request)
             if not supplied or not secrets.compare_digest(supplied, API_TOKEN):
                 return JSONResponse(status_code=401, content={"detail": "Authentication required"})
@@ -1531,26 +1537,35 @@ async def websocket_c2(websocket: WebSocket, session_id: str):
 # Main Entry Point
 # ============================================================================
 
-def main(host="127.0.0.1", port=5000, reload=False):
-    """
-    Run the API server
+def main(host="127.0.0.1", port=5000, reload=False, insecure=False):
+    """Run the web portal / API server.
 
-    Args:
-        host: Host to bind to (default: 127.0.0.1)
-        port: Port to bind to (default: 5000)
-        reload: Enable auto-reload on code changes (default: False)
+    CLI flags (purplesploit-legacy-api): --host --port --reload --insecure.
+    --insecure disables API auth entirely (no token, remote access allowed) --
+    UNSAFE; for a trusted lab only. Otherwise set PURPLESPLOIT_API_TOKEN for a
+    token, or bind loopback (the default) for tokenless local use.
     """
+    import argparse
     import uvicorn
 
-    # Only use reload with workers if explicitly enabled
-    # This avoids multiprocessing issues when called programmatically
-    uvicorn.run(
-        "purplesploit.api.server:app",
-        host=host,
-        port=port,
-        reload=reload,
-        log_level="info"
-    )
+    parser = argparse.ArgumentParser(prog="purplesploit-legacy-api",
+                                     description="PurpleSploit web portal (module-framework + validation).")
+    parser.add_argument("--host", default=host, help="bind host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=port, help="bind port (default 5000)")
+    parser.add_argument("--reload", action="store_true", default=reload)
+    parser.add_argument("--insecure", action="store_true", default=insecure,
+                        help="run with NO token and allow non-loopback access (UNSAFE)")
+    args, _ = parser.parse_known_args()
+
+    if args.insecure:
+        globals()["INSECURE"] = True                     # this process
+        os.environ["PURPLESPLOIT_INSECURE"] = "1"        # any reloader subprocess
+        print("\n⚠️  PURPLESPLOIT --insecure: API AUTHENTICATION DISABLED — no "
+              "token required and non-loopback access is allowed. Anyone who can reach "
+              f"{args.host}:{args.port} has full control. Use only in a trusted lab.  ⚠️\n")
+
+    uvicorn.run("purplesploit.api.server:app", host=args.host, port=args.port,
+                reload=args.reload, log_level="info")
 
 
 if __name__ == "__main__":
