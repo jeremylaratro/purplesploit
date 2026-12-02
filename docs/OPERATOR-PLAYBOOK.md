@@ -9,7 +9,9 @@ to supply (the `--target`) and the field gotchas.
 This is a reference for the generator `purplesploit-playbook`. For the deep,
 per-technique write-ups see the `*-OPERATOR.md` docs beside this one (e.g.
 `ADCS-ESC4-OPERATOR.md`, `PASSWORD-SPRAY-OPERATOR.md`); for the dependency/toolchain
-contract see `DEPENDENCIES.md`.
+contract see `DEPENDENCIES.md`; and for how the commands present results, progress,
+and errors (readable on a terminal, JSON when piped), see
+`CLI-OUTPUT-AND-FEEDBACK.md`.
 
 ---
 

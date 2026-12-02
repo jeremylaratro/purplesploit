@@ -52,6 +52,49 @@ tip: add --json to any command for the raw receipt (the default when piped);
      see `purplesploit-validate <command> --help` for a command's options.
 """
 
+_RUN_EPILOG = """\
+example:
+  purplesploit-validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --target svc_sql --output ./run
+
+  --target is the technique's primary object (SPN for KERBEROAST, the DC for
+  DCSYNC, the CA host for ADCS, ...). Mutating techniques also need
+  --allow-destructive --yes. Add --json for the raw proof receipt.
+"""
+
+_DISCOVER_EPILOG = """\
+example:
+  # read-only viability of every technique + ready-to-run proposals
+  purplesploit-validate discover --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --as-cred alice@corp.local --proposals \\
+      --scope-domain corp.local --output ./run
+
+  Discovery is read-only. The printed table lists each technique as viable (OK),
+  unknown (?), or not viable; --proposals also writes copyable `run ... --proposal`
+  lines (see them with --json).
+"""
+
+_AUTOPWN_EPILOG = """\
+example:
+  # safe dry-run planner (default)
+  purplesploit-validate autopwn --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --scope-enumerate corp.local --output ./run
+
+  # gated execution (requires ALL of --execute --yes --allow-destructive and a
+  # scope fence: --scope / --scope-domain / --scope-enumerate)
+  purplesploit-validate autopwn --execute --yes --allow-destructive \\
+      --scope-enumerate corp.local --domain corp.local --dc-ip 10.0.0.10 \\
+      --user alice --password '***' --kill-file ./run/STOP --output ./run
+"""
+
+_CREDS_EPILOG = """\
+example:
+  purplesploit-validate creds list --output ./run
+  purplesploit-validate creds add --user alice --domain corp.local --output ./run
+  # the secret is read from the terminal only (never argv); add --show-flag to
+  # `creds list` to reveal stored values on /dev/tty.
+"""
+
 
 def _add_format_flags(p: argparse.ArgumentParser) -> None:
     """Add --json / --human output overrides. Default (auto) is human on a TTY,
@@ -303,12 +346,16 @@ def build_parser() -> argparse.ArgumentParser:
                       for o in action.option_strings} | {"-h", "--help"}
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("pipeline", parents=[shared], help="enumerate and validate findings")
-    run = commands.add_parser("run", parents=[shared], help="dispatch one technique")
+    run = commands.add_parser("run", parents=[shared], help="dispatch one technique",
+                              formatter_class=argparse.RawDescriptionHelpFormatter,
+                              epilog=_RUN_EPILOG)
     run.add_argument("technique", choices=sorted(IMPLEMENTED), type=str.upper)
     run.add_argument("--param", action="append", default=[], metavar="KEY=VALUE")
     run.add_argument("--proposal", metavar="ID",
                      help="accept a stored scan proposal after a fresh prerequisite check")
     discover = commands.add_parser("discover", parents=[shared],
+                                   formatter_class=argparse.RawDescriptionHelpFormatter,
+                                   epilog=_DISCOVER_EPILOG,
                                    help="probe EVERY technique from the creds+scope; report "
                                         "viability (read-only), optionally auto-exploit the eligible set")
     discover.add_argument("--exploit", action="store_true",
@@ -378,6 +425,8 @@ def build_parser() -> argparse.ArgumentParser:
         if action.dest in ("domain", "dc_ip"):
             action.required = False
     autopwn = commands.add_parser("autopwn", parents=[planner_shared],
+                                  formatter_class=argparse.RawDescriptionHelpFormatter,
+                                  epilog=_AUTOPWN_EPILOG,
                                   help="fenced autopwn: non-secret dry-run planner (default) "
                                        "or the gated execution loop (--execute)")
     autopwn.add_argument("--execute", action="store_true",
@@ -426,7 +475,9 @@ def build_parser() -> argparse.ArgumentParser:
     chain.add_argument("--map", action="append", default=[], metavar="TECH=TARGET")
     chain.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                        help="per-edge parameters, e.g. WRITE-DACL.trustee=operator")
-    creds = commands.add_parser("creds", help="add, list, export, or clear the private credential store")
+    creds = commands.add_parser("creds", help="add, list, export, or clear the private credential store",
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog=_CREDS_EPILOG)
     # Store commands need no target or authentication. Accept store/display
     # options on either side of the list/clear subcommand.
     def store_options(parser, suppress=False):
