@@ -290,6 +290,38 @@ def test_reveal_requires_valid_index_and_returns_value(client, tmp_path):
                        json={"index": 0, "cred_store_dir": "/etc"}, headers=AUTH).json()["value"] == "Cracked-Pass-1"
 
 
+# ---- S5: credential add, jobs list, autopwn/ADCS wiring -------------------------
+def test_creds_add_then_list_masked_then_reveal(client):
+    r = client.post("/api/v1/validation/creds/add",
+                    json={"user": "svc_sql", "domain": "corp.local", "type": "password",
+                          "secret": "Added-Over-Http-1"}, headers=AUTH)
+    assert r.status_code == 201 and r.json()["added"] is True
+    lst = client.post("/api/v1/validation/creds/list", json={}, headers=AUTH)
+    assert "Added-Over-Http-1" not in lst.text                # stored masked
+    assert any(c["principal"] == "svc_sql" for c in lst.json()["credentials"])
+    rv = client.post("/api/v1/validation/creds/reveal", json={"index": 0}, headers=AUTH)
+    assert rv.status_code == 200 and rv.json()["value"] == "Added-Over-Http-1"
+
+
+def test_creds_add_rejects_bad_identity(client):
+    assert client.post("/api/v1/validation/creds/add",
+                       json={"user": "a@b", "domain": "corp.local", "secret": "x"},
+                       headers=AUTH).status_code == 422
+    assert client.post("/api/v1/validation/creds/add", json={}).status_code == 401
+
+
+def test_jobs_list_is_empty_initially(client):
+    assert client.get("/api/v1/validation/jobs", headers=AUTH).json() == {"jobs": []}
+
+
+def test_autopwn_and_adcs_endpoints_wired_and_gated(client):
+    # auth + input validation without running the engine (no DC in tests)
+    assert client.post("/api/v1/validation/autopwn", json={}).status_code == 401
+    assert client.post("/api/v1/validation/autopwn", json={"domain": "d"}, headers=AUTH).status_code == 422
+    assert client.post("/api/v1/validation/adcs/inventory", json={}, headers=AUTH).status_code == 422
+    assert client.post("/api/v1/validation/adcs/ca-info", json={"dc_ip": "1"}, headers=AUTH).status_code == 422
+
+
 def test_config_builder_maps_whitelisted_fields(tmp_path):
     svc = va.ValidationService(str(tmp_path))
     cfg = svc._config({"domain": "d.local", "dc_ip": "10.0.0.1", "dns_server": "10.0.0.1",
