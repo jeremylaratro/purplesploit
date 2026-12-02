@@ -72,6 +72,9 @@ ERROR_HELP: dict[str, tuple[str, str]] = {
                            "Choose a new --file path (export never overwrites)."),
     "store_io": ("The credential store could not be read or written.",
                  "Check the --output / --cred-store-dir path and permissions."),
+    "secret_requires_insecure": ("A secret supplied on --secret requires --insecure.",
+                                 "Add --insecure to accept argv exposure (shell history / ps), "
+                                 "or omit --secret to be prompted on the terminal."),
     "one_target_required": ("This command accepts exactly one --target.",
                             "Pass a single --target."),
     "unknown_goal": ("The --goal is not a known capability state.", ""),

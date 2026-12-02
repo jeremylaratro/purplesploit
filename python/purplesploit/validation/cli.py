@@ -27,7 +27,7 @@ from .engine import da_in_minutes, default_edges
 from . import states, proof
 from . import render
 from .orchestrator import ValidationOutcome
-from .reveal_sink import reveal_to_terminal
+from .reveal_sink import reveal_to_terminal, set_insecure
 
 
 _EXAMPLES = """\
@@ -91,8 +91,13 @@ _CREDS_EPILOG = """\
 example:
   purplesploit-validate creds list --output ./run
   purplesploit-validate creds add --user alice --domain corp.local --output ./run
-  # the secret is read from the terminal only (never argv); add --show-flag to
-  # `creds list` to reveal stored values on /dev/tty.
+
+  The secret is read from the terminal only (never argv). With no controlling
+  terminal (CI/automation) you may opt in to UNSAFE argv exposure:
+  purplesploit-validate creds add --user alice --domain corp.local \\
+      --insecure --secret '***' --output ./run
+  (--insecure also lets `creds list --show-flag` reveal to stdout when there is
+  no terminal; stored values are never written to a receipt/log either way.)
 """
 
 
@@ -306,6 +311,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show-flag", action="store_true",
                    help="reveal recovered secrets on /dev/tty only; refuse without "
                         "an interactive terminal (never included in receipts)")
+    p.add_argument("--insecure", action="store_true",
+                   help="operator opt-in to UNSAFE secret I/O: let --show-flag print "
+                        "to stdout when there is no controlling terminal, and let "
+                        "'creds add --secret' take the secret on argv. Loudly warned; "
+                        "secrets are still never written to a receipt/log.")
     # T4 ticket forging: the signing key is a SECRET -- supplied via a FILE (never
     # argv/preview). krbtgt key (Golden/Diamond/Sapphire) or service key (Silver).
     p.add_argument("--forge-key-file", help="file holding the hex signing key "
@@ -488,6 +498,10 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--show-flag", action="store_true",
                             default=argparse.SUPPRESS if suppress else False,
                             help="reveal stored values on /dev/tty only")
+        parser.add_argument("--insecure", action="store_true",
+                            default=argparse.SUPPRESS if suppress else False,
+                            help="opt-in to UNSAFE secret I/O: 'add --secret' on "
+                                 "argv (no /dev/tty) and 'list --show-flag' to stdout")
         _add_format_flags(parser)
     store_options(creds)
     actions = creds.add_subparsers(dest="creds_action", required=True)
@@ -498,6 +512,9 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--domain", required=True)
     add.add_argument("--user", required=True)
     add.add_argument("--type", choices=["password", "nthash"], default="password")
+    add.add_argument("--secret", help="(requires --insecure) supply the secret on "
+                     "argv instead of the /dev/tty prompt; works with no controlling "
+                     "terminal, but is visible in shell history / ps")
     export = actions.add_parser("export", help="write a retained PFX/cache to a new private file")
     store_options(export, suppress=True)
     export.add_argument("index", type=int, help="zero-based credential index from creds list")
@@ -531,6 +548,7 @@ def _score_exit(score):
 _CRED_REASONS = frozenset({
     "no_terminal", "invalid_identity", "invalid_value", "store_corrupt",
     "invalid_index", "not_exportable", "destination_exists", "store_io", "unexpected",
+    "secret_requires_insecure",
 })
 _CRED_VALUEERROR_REASON = {
     "credential_identity_invalid": "invalid_identity",
@@ -601,11 +619,23 @@ def _creds(args) -> int:
                 raise ValueError("credential_identity_invalid")
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", domain):
                 raise ValueError("credential_domain_invalid")
-            # Read the secret with echo off from an interactive terminal only.
-            # Never accept it on argv or from a redirected (non-tty) stdin, where
-            # shell history or captured output could expose it. _prompt_secret
-            # prefers /dev/tty and falls back to an interactive stdin tty.
-            secret = _prompt_secret(f"{args.type} for {principal}@{domain}: ")
+            insecure = getattr(args, "insecure", False)
+            supplied = getattr(args, "secret", None)
+            if supplied is not None and not insecure:
+                # Refuse an argv secret unless the operator explicitly opted in.
+                raise _CredError("secret_requires_insecure")
+            if insecure and supplied is not None:
+                # Operator opt-in: take the secret from argv. No /dev/tty needed, so
+                # this works with no controlling terminal (CI/automation) -- warned.
+                sys.stderr.write("\n⚠  --insecure: credential secret taken from argv "
+                                 "(visible in shell history / ps) — operator-requested  ⚠\n")
+                secret = supplied
+            else:
+                # Default (safe): read with echo off from an interactive terminal
+                # only. _prompt_secret prefers /dev/tty, else an interactive stdin
+                # tty, and refuses a redirected (non-tty) stdin. Use --insecure
+                # --secret to supply the value with no terminal at all.
+                secret = _prompt_secret(f"{args.type} for {principal}@{domain}: ")
             if not secret or (args.type == "nthash" and not re.fullmatch(
                     r"(?:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{32}", secret)):
                 raise ValueError("credential_value_invalid")
@@ -651,6 +681,9 @@ def _creds(args) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Operator opt-in: allow --show-flag reveals to fall back to stdout when there
+    # is no controlling terminal (the credential store stays receipt-safe either way).
+    set_insecure(getattr(args, "insecure", False))
     if args.command == "ioc":
         from purplesploit.capabilities.ioc import ioc25_status
         render.emit(ioc25_status(), args, command="ioc")

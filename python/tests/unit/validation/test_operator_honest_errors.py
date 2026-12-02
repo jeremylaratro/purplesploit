@@ -66,11 +66,13 @@ def test_execute_importerror_surfaces_missing_dependency_not_executor_exception(
 
 
 # ---------------------------------------------------------------- OP-2: fixed, non-secret enum
-def _run_creds(tmp_path, action, monkeypatch=None, store_patch=None, tty_raises=True):
+def _run_creds(tmp_path, action, monkeypatch=None, store_patch=None, tty_raises=True,
+               insecure=False, secret=None):
     args = types.SimpleNamespace(
         output=str(tmp_path), cred_store_dir=str(tmp_path / "cs"), cred_store_file=None,
-        creds_action=action, show_flag=False, user="vagrant", domain="essos.local",
+        creds_action=action, show_flag=False, user="vagrant", domain="example.local",
         type="password", index=0, file=str(tmp_path / "out.pfx"),
+        insecure=insecure, secret=secret,
     )
     if store_patch is not None:
         monkeypatch.setattr(cli.CredentialStore, store_patch[0], store_patch[1])
@@ -111,6 +113,30 @@ def test_creds_add_falls_back_to_interactive_stdin_tty(tmp_path, monkeypatch):
     assert rc == 0                                    # RED on pre-fix: was 2 / no_terminal
     payload = json.loads(out)
     assert payload["added"] is True and payload["principal"] == "vagrant"
+
+
+def test_creds_add_secret_on_argv_requires_insecure(tmp_path):
+    # An argv secret without --insecure is refused with its own distinct reason
+    # (not a generic error), so the operator must explicitly opt in to the risk.
+    rc, out, _ = _run_creds(tmp_path, "add", secret="hunter2", insecure=False)
+    assert rc == 2
+    assert json.loads(out) == {"errors": ["credential_store_error"],
+                               "reason": "secret_requires_insecure"}
+
+
+def test_creds_add_insecure_secret_from_argv_succeeds_without_tty(tmp_path, monkeypatch):
+    # --insecure --secret takes the value from argv: works with NO controlling
+    # terminal (CI/automation). The secret is stored but never echoed to stdout,
+    # and a loud warning goes to stderr.
+    import builtins
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open",                    # prove no /dev/tty is needed
+                        lambda p, *a, **k: (_ for _ in ()).throw(OSError("no tty"))
+                        if str(p) == "/dev/tty" else real_open(p, *a, **k))
+    rc, out, err = _run_creds(tmp_path, "add", secret="hunter2", insecure=True)
+    assert rc == 0 and json.loads(out)["added"] is True
+    assert "hunter2" not in out                              # secret never on stdout
+    assert "--insecure" in err                               # loudly warned on stderr
 
 
 def test_creds_add_never_reads_secret_from_piped_stdin(tmp_path, monkeypatch):
