@@ -1,0 +1,237 @@
+"""Validation web service — HTTP surface over the purplesploit VALIDATION engine.
+
+Sprint 1 (S1) of the validation web service (PLAN-WEBSVC, 01DEC2026). This is a
+SEPARATE app from the module-framework services API (`services/api.py`): it drives
+`purplesploit.validation` (discover / run a technique / IOC readiness / credential
+store), not `core.framework`. It reuses the services security layer (token auth,
+localhost CORS, audit log) so a new backbone was not reinvented.
+
+S1 scope: the registry, IOC readiness, read-only discover, a synchronous technique
+run, and a masked credential-store listing. Long-running async jobs, the destructive
+authorization-gate approval flow, and the authenticated secret-reveal endpoint are S2.
+
+Security model: the proof.v1 receipt returned by a technique run is secret-free by
+design (recovered secrets travel a separate reveal channel, never the receipt), and
+`CredentialStore.list()` is masked. No secret value is ever placed in a response body
+in S1.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import APIRouter, Body, FastAPI, HTTPException
+
+from purplesploit.services.api import _errors
+from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.executors import is_implemented, get_executor, IMPLEMENTED
+from purplesploit.validation.inputs import finding_from_inputs, TARGET_PARAM
+from purplesploit.validation.orchestrator import (ValidationOrchestrator, AutoConfirm,
+                                                  ValidationOutcome)
+
+# Request-body keys an operator may set on a ValidationConfig over HTTP. output_dir is
+# NOT here: the server assigns it under its data dir (no operator-controlled paths).
+_CONFIG_FIELDS = frozenset({
+    "domain", "dc_ip", "netbios_domain", "kdc_host", "dns_server",
+    "username", "password", "nt_hash", "aes_key",
+    "local_auth_host", "local_auth_realm", "service_auth_host", "service_auth_class",
+    "use_kerberos_cache", "extra_targets", "authorized", "allow_destructive",
+    "retain_access", "tool_timeout_s", "share_access_mode", "share_protocol",
+    "loot_store_dir", "cred_store_dir", "cred_store_file", "collect_creds",
+    "share_max_shares", "share_max_depth", "share_max_entries", "share_max_files",
+})
+
+
+def _public_receipt(receipt: dict) -> dict:
+    """Defensive: the proof.v1 receipt is already secret-free, but never serialize a
+    private/underscore-prefixed key (e.g. a stray `_reveal`) over HTTP."""
+    if not isinstance(receipt, dict):
+        return receipt
+    return {k: v for k, v in receipt.items() if not str(k).startswith("_")}
+
+
+class ValidationService:
+    """Programmatic facade over the validation engine for the HTTP layer."""
+
+    def __init__(self, data_dir: str | Path):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    # ---- config ---------------------------------------------------------------
+    def _config(self, body: dict, subdir: str) -> ValidationConfig:
+        if not isinstance(body, dict):
+            raise ValueError("request body must be a JSON object")
+        domain, dc_ip = body.get("domain"), body.get("dc_ip")
+        if not domain or not dc_ip:
+            raise ValueError("domain and dc_ip are required")
+        kwargs: dict[str, Any] = {k: body[k] for k in _CONFIG_FIELDS if k in body}
+        kwargs["domain"], kwargs["dc_ip"] = domain, dc_ip
+        kwargs["output_dir"] = self.data_dir / "runs" / subdir
+        return ValidationConfig(**kwargs)
+
+    # ---- read-only ------------------------------------------------------------
+    def techniques(self) -> dict:
+        items = [{"technique": t, "implemented": True,
+                  "target_param": TARGET_PARAM.get(t)} for t in sorted(IMPLEMENTED)]
+        return {"techniques": items, "count": len(items)}
+
+    def ioc(self) -> dict:
+        from purplesploit.capabilities.ioc import ioc25_status
+        return ioc25_status()
+
+    def creds_list(self, body: dict) -> dict:
+        # Only the store location matters here; domain/dc_ip are not required.
+        cfg = ValidationConfig(
+            domain=body.get("domain") or "placeholder.local",
+            dc_ip=body.get("dc_ip") or "0.0.0.0",
+            output_dir=self.data_dir / "runs" / "creds",
+            cred_store_dir=body.get("cred_store_dir"),
+            cred_store_file=body.get("cred_store_file"))
+        store = CredentialStore.from_config(cfg)
+        return {"credentials": store.list()}        # masked (values not returned)
+
+    # ---- discover (read-only) -------------------------------------------------
+    def discover(self, body: dict) -> dict:
+        cfg = self._config(body, subdir="discover")
+        orch = ValidationOrchestrator(cfg, confirmer=AutoConfirm())
+        targets = body.get("targets") or []
+        if not isinstance(targets, list):
+            raise ValueError("targets must be a list")
+        report = orch.discover(
+            targets,
+            exploit=False,                          # S1: discovery is strictly read-only
+            allow_destructive=False,
+            proposal_selector=body.get("as_cred") if body.get("proposals") else None,
+            scope_domain=body.get("scope_domain"),
+            bloodhound_source=body.get("bloodhound_zip"),
+            bloodhound_rescan=bool(body.get("bloodhound_rescan")))
+        return _public_receipt(report)
+
+    # ---- run one technique (synchronous in S1) --------------------------------
+    def run_technique(self, technique: str, body: dict) -> dict:
+        technique = (technique or "").upper()
+        if not is_implemented(technique):
+            raise KeyError(f"unknown or unimplemented technique: {technique}")
+        cfg = self._config(body, subdir=f"run-{technique.lower()}")
+        orch = ValidationOrchestrator(cfg, confirmer=AutoConfirm())
+        if cfg.collect_creds:
+            store = CredentialStore.from_config(cfg)
+
+            def collect(capabilities):
+                try:
+                    store.upsert(capabilities)
+                except Exception as exc:            # store errors stay private
+                    orch.context._private_errors.append(str(exc))
+            orch.context.on_capabilities = collect
+        edge = get_executor(technique)
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        target = body.get("target")
+        finding = finding_from_inputs(orch.context, edge, target, params)
+        receipt = edge.run(orch.context, finding, params)
+        from purplesploit.validation import proof
+        try:
+            path = proof.write_receipt(
+                receipt, cfg.output_dir / "receipts" / (edge.technique + ".json"))
+            score = orch.score([ValidationOutcome(edge.technique, finding.finding_id,
+                                                  path, receipt)])
+        except OSError:
+            score = {}
+        return {"technique": edge.technique,
+                "receipt": _public_receipt(receipt),
+                "score": score,
+                "complete": bool(receipt.get("complete"))}
+
+
+def create_validation_router(service: ValidationService) -> APIRouter:
+    router = APIRouter(prefix="/api/v1/validation", tags=["validation"])
+
+    @router.get("/techniques")
+    def techniques():
+        return service.techniques()
+
+    @router.get("/ioc")
+    def ioc():
+        return service.ioc()
+
+    @router.post("/creds/list")
+    @_errors
+    def creds_list(body: dict = Body(default={})):
+        return service.creds_list(body)
+
+    @router.post("/discover")
+    @_errors
+    def discover(body: dict = Body(...)):
+        return service.discover(body)
+
+    @router.post("/run/{technique}")
+    @_errors
+    def run(technique: str, body: dict = Body(default={})):
+        return service.run_technique(technique, body)
+
+    return router
+
+
+def build_validation_app(*, api_token: Optional[str] = None,
+                         data_dir: str | Path | None = None,
+                         allowed_origins: tuple[str, ...] | None = None,
+                         security=None) -> FastAPI:
+    """Build the validation web service app. Reuses the services security layer for
+    token auth + localhost CORS. Pass ``security`` to inject (tests); otherwise one is
+    built from ``api_token`` (env ``PURPLESPLOIT_API_TOKEN``)."""
+    root = Path(data_dir or os.getenv("PURPLESPLOIT_DATA_DIR", ".data"))
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        root.chmod(0o700)
+    except OSError:
+        pass
+    service = ValidationService(root)
+
+    app = FastAPI(title="PurpleSploit validation web service", version="1")
+    app.state.validation = service
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz():
+        return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False)
+    def readyz():
+        return {"status": "ready", "techniques": len(IMPLEMENTED)}
+
+    app.include_router(create_validation_router(service))
+
+    if security is None:
+        api_token = api_token or os.getenv("PURPLESPLOIT_API_TOKEN")
+        if not api_token:
+            raise RuntimeError("PURPLESPLOIT_API_TOKEN is required")
+        if len(api_token) < 16:
+            raise RuntimeError("PURPLESPLOIT_API_TOKEN must contain at least 16 characters")
+        from purplesploit.services.security import (ApplicationSecurity, SecurityConfig,
+                                                    SecurityAuditLog, TokenAuthority)
+        origins = allowed_origins or tuple(
+            item.strip() for item in os.getenv(
+                "PURPLESPLOIT_ALLOWED_ORIGINS", "http://localhost,http://127.0.0.1"
+            ).split(",") if item.strip())
+        security = ApplicationSecurity(
+            SecurityConfig(allowed_origins=origins), TokenAuthority(api_token),
+            audit=SecurityAuditLog(root / "validation-security-audit.jsonl"))
+
+    if security is not None:
+        from purplesploit.services.security import install_security_routes
+        app.middleware("http")(security.middleware)
+        install_security_routes(app, security)
+    return app
+
+
+def main():
+    import uvicorn
+    host = os.getenv("PURPLESPLOIT_HOST", "127.0.0.1")
+    port = int(os.getenv("PURPLESPLOIT_VALIDATION_PORT", "5100"))
+    uvicorn.run(build_validation_app(), host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()
