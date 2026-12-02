@@ -99,7 +99,8 @@ class Job:
         self.add_event("gate", f"destructive op needs approval: {op}")
         approved = self._gate_event.wait(timeout=_GATE_TIMEOUT_S)
         with self._lock:
-            decision = bool(self._decision) if approved else False   # timeout -> deny
+            # Fail closed: a timeout OR a cancel is a DENY, regardless of _decision.
+            decision = bool(self._decision) if (approved and not self._cancelled) else False
             self.pending_gate = None
             self.status = "running"
             self._gate_event.clear()
@@ -109,17 +110,18 @@ class Job:
 
     def decide_gate(self, approve: bool) -> bool:
         with self._lock:
-            if self.status != "awaiting_approval":
-                return False
+            if self.status != "awaiting_approval" or self._cancelled:
+                return False                   # a cancelled job can never be approved
             self._decision = bool(approve)
         self._gate_event.set()
         return True
 
     def cancel(self) -> None:
-        self._cancelled = True
-        if not self._gate_event.is_set():     # unblock a pending gate as a denial
-            self._decision = False
-            self._gate_event.set()
+        with self._lock:                       # serialized with decide_gate
+            self._cancelled = True
+            if self.status == "awaiting_approval":
+                self._decision = False         # a pending gate becomes a denial
+        self._gate_event.set()
 
 
 class ValidationJobs:

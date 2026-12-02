@@ -41,9 +41,12 @@ _CONFIG_FIELDS = frozenset({
     "local_auth_host", "local_auth_realm", "service_auth_host", "service_auth_class",
     "use_kerberos_cache", "extra_targets", "authorized", "allow_destructive",
     "retain_access", "tool_timeout_s", "share_access_mode", "share_protocol",
-    "loot_store_dir", "cred_store_dir", "cred_store_file", "collect_creds",
+    "collect_creds",
     "share_max_shares", "share_max_depth", "share_max_entries", "share_max_files",
 })
+# cred_store_dir / cred_store_file / loot_store_dir are DELIBERATELY NOT operator-
+# settable over HTTP: a caller path could escape the data dir (absolute / ..). The
+# credential store is pinned to <data_dir>/cred-store for every run, list, and reveal.
 
 
 def _public_receipt(receipt: dict) -> dict:
@@ -94,8 +97,7 @@ class ValidationService:
             domain=body.get("domain") or "placeholder.local",
             dc_ip=body.get("dc_ip") or "0.0.0.0",
             output_dir=self.data_dir / "runs" / "creds",
-            cred_store_dir=body.get("cred_store_dir") or str(self.data_dir / "cred-store"),
-            cred_store_file=body.get("cred_store_file"))
+            cred_store_dir=str(self.data_dir / "cred-store"))   # pinned; no caller path
         store = CredentialStore.from_config(cfg)
         return {"credentials": store.list()}        # masked (values not returned)
 
@@ -173,12 +175,12 @@ class ValidationService:
             domain=body.get("domain") or "placeholder.local",
             dc_ip=body.get("dc_ip") or "0.0.0.0",
             output_dir=self.data_dir / "runs" / "creds",
-            cred_store_dir=body.get("cred_store_dir") or str(self.data_dir / "cred-store"),
-            cred_store_file=body.get("cred_store_file"))
+            cred_store_dir=str(self.data_dir / "cred-store"))   # pinned; no caller path
         store = CredentialStore.from_config(cfg)
         entries = store.load()                 # UNMASKED (values present)
         idx = body.get("index")
-        if not isinstance(idx, int) or not (0 <= idx < len(entries)):
+        # bool is an int subclass -> reject true/false so they can't index 0/1.
+        if not isinstance(idx, int) or isinstance(idx, bool) or not (0 <= idx < len(entries)):
             raise ValueError("credential_index_invalid")
         entry = entries[idx]
         return {"index": idx, "principal": entry.get("principal"),
@@ -255,10 +257,11 @@ def create_validation_router(service: ValidationService) -> APIRouter:
         job = service.jobs.get(job_id)
         if job is None:
             raise HTTPException(404, "no such job")
-        ok = job.decide_gate(bool(body.get("approve")))
+        approve = body.get("approve") is True          # ONLY a JSON boolean true approves
+        ok = job.decide_gate(approve)
         if not ok:
             raise HTTPException(409, "job is not awaiting approval")
-        return {"ok": True, "approved": bool(body.get("approve"))}
+        return {"ok": True, "approved": approve}
 
     @router.post("/jobs/{job_id}/cancel")
     def job_cancel(job_id: str):

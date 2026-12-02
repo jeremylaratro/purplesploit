@@ -224,6 +224,29 @@ def test_job_gate_deny_yields_not_proven(client, gated_engine):
     assert s["result"]["receipt"]["complete"] is False            # denied -> not proven
 
 
+def test_gate_approval_requires_strict_boolean_true(client, gated_engine):
+    # coercion guard: a truthy-but-not-true value (e.g. the string "false") must DENY,
+    # never authorize the destructive op.
+    jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                      json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
+    _await_status(client, jid, {"awaiting_approval"})
+    client.post(f"/api/v1/validation/jobs/{jid}/approve", json={"approve": "false"}, headers=AUTH)
+    s = _await_status(client, jid, {"complete", "failed"})
+    assert s["result"]["receipt"]["complete"] is False
+
+
+def test_cancel_denies_pending_gate_and_blocks_late_approve(client, gated_engine):
+    jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                      json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
+    _await_status(client, jid, {"awaiting_approval"})
+    assert client.post(f"/api/v1/validation/jobs/{jid}/cancel", headers=AUTH).status_code == 200
+    s = _await_status(client, jid, {"complete", "failed", "cancelled"})
+    assert s["result"]["receipt"]["complete"] is False        # cancel = deny, fail-closed
+    # a late approve cannot flip a cancelled job
+    assert client.post(f"/api/v1/validation/jobs/{jid}/approve",
+                       json={"approve": True}, headers=AUTH).status_code == 409
+
+
 def test_job_stream_endpoint_emits_sse(client, gated_engine):
     jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
                       json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
@@ -245,23 +268,26 @@ def test_reveal_requires_valid_index_and_returns_value(client, tmp_path):
     from purplesploit.validation.config import ValidationConfig
     from purplesploit.validation.executors.base import Credential, CAP_PASSWORD
     from purplesploit.validation import states
-    store_dir = tmp_path / "revealstore"
-    cfg = ValidationConfig(domain="d.local", dc_ip="10.0.0.1",
-                           output_dir=tmp_path, cred_store_dir=str(store_dir))
+    # The store is PINNED to <data_dir>/cred-store (client fixture data_dir == tmp_path);
+    # a caller cannot point reveal at an arbitrary path.
+    cfg = ValidationConfig(domain="d.local", dc_ip="10.0.0.1", output_dir=tmp_path,
+                           cred_store_dir=str(tmp_path / "cred-store"))
     CredentialStore.from_config(cfg).upsert([Credential(
         state=states.S0_USER_CREDS, channel=CAP_PASSWORD, value="Cracked-Pass-1",
         principal="svc_sql", domain="d.local", secret_type="password", source_technique="KERBEROAST")])
     # masked list never carries the value
-    lst = client.post("/api/v1/validation/creds/list",
-                      json={"cred_store_dir": str(store_dir)}, headers=AUTH)
-    assert "Cracked-Pass-1" not in lst.text
+    assert "Cracked-Pass-1" not in client.post(
+        "/api/v1/validation/creds/list", json={}, headers=AUTH).text
     # explicit reveal returns it
-    r = client.post("/api/v1/validation/creds/reveal",
-                    json={"cred_store_dir": str(store_dir), "index": 0}, headers=AUTH)
+    r = client.post("/api/v1/validation/creds/reveal", json={"index": 0}, headers=AUTH)
     assert r.status_code == 200 and r.json()["value"] == "Cracked-Pass-1"
-    assert client.post("/api/v1/validation/creds/reveal",
-                       json={"cred_store_dir": str(store_dir), "index": 9}, headers=AUTH).status_code == 422
+    # out-of-range and a bool index are both rejected; unauth is 401
+    assert client.post("/api/v1/validation/creds/reveal", json={"index": 9}, headers=AUTH).status_code == 422
+    assert client.post("/api/v1/validation/creds/reveal", json={"index": True}, headers=AUTH).status_code == 422
     assert client.post("/api/v1/validation/creds/reveal", json={"index": 0}).status_code == 401
+    # a caller-supplied store path is IGNORED (pinned) -> no traversal
+    assert client.post("/api/v1/validation/creds/reveal",
+                       json={"index": 0, "cred_store_dir": "/etc"}, headers=AUTH).json()["value"] == "Cracked-Pass-1"
 
 
 def test_config_builder_maps_whitelisted_fields(tmp_path):
