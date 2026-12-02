@@ -187,6 +187,77 @@ class ValidationService:
                 "domain": entry.get("domain"), "secret_type": entry.get("secret_type"),
                 "value": entry.get("value"), "revealed": True}
 
+    # ---- autopwn: safe dry-run attack-path planner ----------------------------
+    def autopwn_plan(self, body: dict) -> dict:
+        from purplesploit.validation import states
+        from purplesploit.validation.autopwn import plan
+        cfg = self._config(body, subdir="autopwn")
+        scope_enum = body.get("scope_enumerate") or [cfg.domain]
+        if not isinstance(scope_enum, list):
+            raise ValueError("scope_enumerate must be a list")
+        report = plan(cfg, scope_enumerate=tuple(scope_enum),
+                      goal=body.get("goal") or states.S_DA,
+                      max_hops=int(body.get("max_hops") or 1000),
+                      max_time=int(body.get("max_time") or 300))
+        return _public_receipt(report)
+
+    # ---- ADCS read-only inventory ---------------------------------------------
+    def _adcs_ctx(self, cfg):
+        from purplesploit.validation.executors.base import (
+            ExecutorContext, SubprocessRunner, AuthorizedLabProvider)
+        return ExecutorContext(cfg, SubprocessRunner(default_timeout=cfg.tool_timeout_s),
+                               AuthorizedLabProvider(cfg.authorized), cfg.output_dir)
+
+    def adcs_inventory(self, body: dict) -> dict:
+        from purplesploit.validation.adcs_inventory import run_inventory
+        cfg = self._config(body, subdir="adcs-inventory")
+        return _public_receipt(run_inventory(self._adcs_ctx(cfg),
+                                             vulnerable_only=bool(body.get("vulnerable_only"))))
+
+    def adcs_ca_info(self, body: dict) -> dict:
+        from purplesploit.validation.adcs_ca_info import run_ca_info
+        cfg = self._config(body, subdir="adcs-ca-info")
+        return _public_receipt(run_ca_info(self._adcs_ctx(cfg)))
+
+    # ---- credential add (authenticated localhost; secret in the POST body) -----
+    def creds_add(self, body: dict) -> dict:
+        import re
+        from purplesploit.validation.executors.base import Credential, CAP_PASSWORD, CAP_NT_HASH
+        from purplesploit.validation import states
+        principal = (body.get("user") or body.get("username") or "").strip()
+        domain = (body.get("domain") or "").strip().lower()
+        secret = body.get("secret")
+        stype = body.get("type") or "password"
+        if not principal or not domain or any(x in principal for x in "\\/@"):
+            raise ValueError("credential_identity_invalid")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", domain):
+            raise ValueError("credential_domain_invalid")
+        if not secret or (stype == "nthash" and not re.fullmatch(
+                r"(?:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{32}", secret)):
+            raise ValueError("credential_value_invalid")
+        cfg = ValidationConfig(domain=domain, dc_ip=body.get("dc_ip") or "0.0.0.0",
+                               output_dir=self.data_dir / "runs" / "creds",
+                               cred_store_dir=str(self.data_dir / "cred-store"))
+        CredentialStore.from_config(cfg).upsert([Credential(
+            state=states.S0_USER_CREDS,
+            channel=CAP_PASSWORD if stype == "password" else CAP_NT_HASH,
+            value=secret, principal=principal, domain=domain,
+            is_machine=principal.endswith("$"), secret_type=stype, source_technique="OPERATOR")])
+        return {"added": True, "principal": principal, "domain": domain, "secret_type": stype}
+
+    # ---- jobs list ------------------------------------------------------------
+    def list_jobs(self) -> dict:
+        out = []
+        for jid in self.jobs.list_ids():
+            job = self.jobs.get(jid)
+            if job is None:
+                continue
+            s = job.snapshot()
+            out.append({"id": s["id"], "technique": s["technique"], "status": s["status"],
+                        "created_at": s["created_at"]})
+        out.sort(key=lambda j: j["created_at"], reverse=True)
+        return {"jobs": out}
+
 
 def create_validation_router(service: ValidationService) -> APIRouter:
     router = APIRouter(prefix="/api/v1/validation", tags=["validation"])
@@ -276,6 +347,31 @@ def create_validation_router(service: ValidationService) -> APIRouter:
     @_errors
     def creds_reveal(body: dict = Body(...)):
         return service.reveal_credential(body)
+
+    @router.post("/creds/add", status_code=201)
+    @_errors
+    def creds_add(body: dict = Body(...)):
+        return service.creds_add(body)
+
+    # -- autopwn (safe dry-run planner) + ADCS inventory ------------------------
+    @router.post("/autopwn")
+    @_errors
+    def autopwn(body: dict = Body(...)):
+        return service.autopwn_plan(body)
+
+    @router.post("/adcs/inventory")
+    @_errors
+    def adcs_inventory(body: dict = Body(...)):
+        return service.adcs_inventory(body)
+
+    @router.post("/adcs/ca-info")
+    @_errors
+    def adcs_ca_info(body: dict = Body(...)):
+        return service.adcs_ca_info(body)
+
+    @router.get("/jobs")
+    def jobs_list():
+        return service.list_jobs()
 
     return router
 

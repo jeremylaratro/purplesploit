@@ -172,6 +172,20 @@ app.state.coordinator = services.coordinator
 app.include_router(create_router(services))
 app.include_router(create_distributed_router(services.coordinator))
 
+# Mount the VALIDATION subsystem so this one portal exposes the new validation
+# commands (discover / run / autopwn / ioc / adcs / creds, with streamed jobs,
+# destructive-gate approval, and authenticated reveal) alongside the existing
+# module-framework commands. Protected by the portal's own bearer-token middleware.
+try:
+    from purplesploit.services.validation_api import create_validation_router, ValidationService
+    _val_data = Path(os.getenv('PURPLESPLOIT_VALIDATION_DATA',
+                               str(Path(db_path).parent / 'validation')))
+    app.state.validation = ValidationService(_val_data)
+    app.include_router(create_validation_router(app.state.validation))
+    print("[INFO] Validation subsystem mounted at /api/v1/validation")
+except Exception as exc:                 # never block portal startup on the new subsystem
+    print(f"[WARNING] Validation subsystem not mounted: {type(exc).__name__}: {exc}")
+
 # Session storage for command history
 sessions: Dict[str, Dict] = {}
 session_frameworks: Dict[str, Framework] = {}

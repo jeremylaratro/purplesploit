@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PurpleSploit - Validation</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+      /* form + validation-specific bits, built on the portal's CSS variables */
+      .vgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:var(--spacing-sm)}
+      .field label{display:block;font-size:.8rem;color:var(--text-muted);margin:0 0 4px}
+      .field input,.field select,.field textarea{width:100%;background:var(--bg-color);
+        border:1px solid var(--border-color);color:var(--text-primary);border-radius:var(--radius-sm);
+        padding:8px 10px;font-size:.9rem;font-family:inherit}
+      .field input:focus,.field select:focus,.field textarea:focus{outline:none;border-color:var(--primary-color)}
+      .tabs{display:flex;flex-wrap:wrap;gap:6px;margin:var(--spacing-lg) 0 var(--spacing-md)}
+      .tab{background:var(--bg-tertiary);color:var(--text-secondary);border:1px solid var(--border-color);
+        border-radius:var(--radius-sm);padding:7px 14px;cursor:pointer;font-size:.9rem}
+      .tab.active{background:var(--primary-color);color:#fff;border-color:var(--primary-color)}
+      .panel{display:none}.panel.active{display:block}
+      .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:var(--spacing-sm)}
+      .log{background:var(--bg-color);border:1px solid var(--border-color);border-radius:var(--radius-sm);
+        padding:10px;font-family:ui-monospace,Menlo,monospace;font-size:.8rem;white-space:pre-wrap;
+        color:var(--text-muted);max-height:320px;overflow:auto;margin-top:var(--spacing-sm)}
+      .ok{color:var(--success-color)}.bad{color:var(--danger-color)}.warn{color:var(--warning-color)}
+      .mono{font-family:ui-monospace,Menlo,monospace}
+      .hint{color:var(--text-muted);font-size:.8rem;margin-top:4px}
+      .verdict{font-size:1.1rem;font-weight:700}
+      .mut{color:var(--text-muted)}
+    </style>
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-brand"><h1>🔮 PurpleSploit</h1><span class="version">validation</span></div>
+        <ul class="nav-menu">
+            <li><a href="/">Dashboard</a></li>
+            <li><a href="/static/targets.html">Targets</a></li>
+            <li><a href="/static/c2.html">C2 Terminal</a></li>
+            <li><a href="/static/exploits.html">Exploits</a></li>
+            <li><a href="/static/validation.html" class="active">Validation</a></li>
+            <li><a href="/api/docs" target="_blank">API Docs</a></li>
+        </ul>
+    </nav>
+
+    <div class="container">
+      <header class="page-header">
+        <h2>AD Validation</h2>
+        <p class="subtitle">Discover and prove Active Directory attack techniques — the full IOC25 engine</p>
+      </header>
+
+      <!-- Engagement (always visible) -->
+      <div class="card">
+        <div class="section-header"><h3>Engagement</h3><span id="status" class="mut"></span></div>
+        <div class="vgrid">
+          <div class="field"><label>API token</label><input id="token" type="password" placeholder="PURPLESPLOIT_API_TOKEN"></div>
+          <div class="field"><label>Domain</label><input id="domain" placeholder="corp.local"></div>
+          <div class="field"><label>DC IP</label><input id="dc_ip" placeholder="10.0.0.10"></div>
+          <div class="field"><label>User</label><input id="user" placeholder="alice"></div>
+          <div class="field"><label>Auth</label><select id="authkind"><option value="password">password</option><option value="nt_hash">NT hash</option></select></div>
+          <div class="field"><label>Secret</label><input id="secret" type="password" placeholder="secret / LM:NT"></div>
+          <div class="field"><label>DNS server</label><input id="dns_server" placeholder="(defaults to DC)"></div>
+        </div>
+        <div class="btnrow"><button class="btn btn-secondary" onclick="saveEng()">Save</button>
+          <button class="btn btn-secondary" onclick="loadTechniques()">Load techniques</button></div>
+      </div>
+
+      <div class="tabs">
+        <div class="tab active" data-tab="ioc" onclick="tab('ioc')">IOC readiness</div>
+        <div class="tab" data-tab="discover" onclick="tab('discover')">Discover</div>
+        <div class="tab" data-tab="run" onclick="tab('run')">Run technique</div>
+        <div class="tab" data-tab="autopwn" onclick="tab('autopwn')">Autopwn</div>
+        <div class="tab" data-tab="adcs" onclick="tab('adcs')">ADCS</div>
+        <div class="tab" data-tab="creds" onclick="tab('creds')">Credentials</div>
+        <div class="tab" data-tab="jobs" onclick="tab('jobs')">Jobs</div>
+      </div>
+
+      <div id="p-ioc" class="panel active"><div class="card"><div class="section-header"><h3>IOC25 readiness</h3>
+        <button class="btn btn-primary" onclick="doIoc()">Check</button></div><div id="ioc-out"></div></div></div>
+
+      <div id="p-discover" class="panel"><div class="card"><div class="section-header"><h3>Discover</h3>
+        <button class="btn btn-primary" onclick="doDiscover()">Discover (read-only)</button></div>
+        <label class="mut"><input type="checkbox" id="proposals"> emit proposals (needs a credential)</label>
+        <div id="discover-out"></div></div></div>
+
+      <div id="p-run" class="panel"><div class="card"><div class="section-header"><h3>Run / validate a technique</h3></div>
+        <div class="vgrid">
+          <div class="field"><label>Technique</label><select id="technique"><option value="">— load techniques —</option></select></div>
+          <div class="field"><label>Target</label><input id="target" placeholder="--target"></div>
+        </div>
+        <div class="hint" id="targethint"></div>
+        <div class="field" style="margin-top:8px"><label>Extra params (key=value per line)</label><textarea id="params" rows="3"></textarea></div>
+        <label class="mut" style="display:block;margin-top:8px"><input type="checkbox" id="allow_destructive"> allow destructive (mutating; you still approve each op)</label>
+        <div class="btnrow"><button class="btn btn-primary" onclick="doRun()">Run</button></div>
+        <div id="run-out"></div></div></div>
+
+      <div id="p-autopwn" class="panel"><div class="card"><div class="section-header"><h3>Autopwn — attack-path planner (dry run)</h3>
+        <button class="btn btn-primary" onclick="doAutopwn()">Plan</button></div>
+        <div class="hint">Read-only projection of the path to the goal from the current credential. Execution is CLI-gated.</div>
+        <div id="autopwn-out"></div></div></div>
+
+      <div id="p-adcs" class="panel"><div class="card"><div class="section-header"><h3>ADCS inventory</h3>
+        <div class="btnrow"><button class="btn btn-primary" onclick="doAdcs(true)">Vulnerable templates</button>
+          <button class="btn btn-secondary" onclick="doAdcs(false)">Full inventory</button>
+          <button class="btn btn-secondary" onclick="doCaInfo()">CA info</button></div></div>
+        <div id="adcs-out"></div></div></div>
+
+      <div id="p-creds" class="panel">
+        <div class="card"><div class="section-header"><h3>Add credential</h3></div>
+          <div class="vgrid">
+            <div class="field"><label>User</label><input id="c_user" placeholder="svc_sql"></div>
+            <div class="field"><label>Domain</label><input id="c_domain" placeholder="corp.local"></div>
+            <div class="field"><label>Type</label><select id="c_type"><option value="password">password</option><option value="nthash">nthash</option></select></div>
+            <div class="field"><label>Secret</label><input id="c_secret" type="password" placeholder="over this authenticated session"></div>
+          </div>
+          <div class="btnrow"><button class="btn btn-primary" onclick="doAddCred()">Add</button></div></div>
+        <div class="card"><div class="section-header"><h3>Credential store</h3>
+          <button class="btn btn-secondary" onclick="doCreds()">Refresh</button></div><div id="creds-out"></div></div>
+      </div>
+
+      <div id="p-jobs" class="panel"><div class="card"><div class="section-header"><h3>Jobs</h3>
+        <button class="btn btn-secondary" onclick="doJobs()">Refresh</button></div><div id="jobs-out"></div></div></div>
+    </div>
+
+<script src="/static/js/validation.js"></script>
+</body>
+</html>
