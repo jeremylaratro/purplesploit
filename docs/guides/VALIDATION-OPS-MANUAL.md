@@ -124,6 +124,8 @@ runs.
 --yes                      accept recommended defaults non-interactively (implemented + verified only)
 --allow-destructive        pre-authorize destructive ops for a NON-INTERACTIVE (--yes) run (see §4)
 --timeout 300              per-tool timeout (seconds)
+--json                     force the raw JSON receipt (the default when piped)
+--human                    force the readable summary (the default on a terminal)
 --forge-key-file FILE      file holding the hex signing key for T4 ticket forging (see §8)
 --forge-key-kind {aes,nt}  how to pass the forge key to ticketer (default aes)
 --forge-key-nt-file FILE   file holding the krbtgt NT hash (Sapphire needs both AES and NT)
@@ -133,6 +135,13 @@ runs.
 `--password` / `--hash` / `--aes-key`. When more than one is supplied the method
 precedence is hash → aes-key → password. A chain that needs credentials checks them
 and fails closed if absent.
+
+**Output & progress.** Every command prints a **readable summary on a terminal** and
+the **raw proof JSON when piped/redirected** (so `| jq`, `> file`, CI, and tests are
+unchanged). Force either with `--json` / `--human`. Long runs show a spinner + elapsed
+time on **stderr** (stdout stays clean). Errors render as a plain sentence + remediation
+with the non-secret code in parentheses. Full detail:
+[CLI output & feedback](../CLI-OUTPUT-AND-FEEDBACK.md).
 
 ### Individual run
 

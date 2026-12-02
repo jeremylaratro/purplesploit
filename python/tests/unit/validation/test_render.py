@@ -125,6 +125,18 @@ def test_human_inventory_renders_vulnerable_templates():
     assert "{" not in out
 
 
+def test_human_chain_renders_real_shape():
+    report = {"schema": "adlab.plan003.chain.v1", "goal": "domain_admin",
+              "reached": True, "clean": True, "note": "escalated via ACL path",
+              "path": ["GENERIC-ALL", "SHADOW-CREDS", "DCSYNC"], "escalation": "user->DA"}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        render.emit(report, _args("human"), command="chain")
+    out = buf.getvalue()
+    assert "chain" in out and "domain_admin" in out and "reached" in out
+    assert "GENERIC-ALL" in out and "DCSYNC" in out and "{" not in out
+
+
 def test_human_error_message_is_plain_with_remediation():
     buf = io.StringIO()
     with redirect_stdout(buf):
