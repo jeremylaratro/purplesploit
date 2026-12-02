@@ -135,12 +135,159 @@ def test_dashboard_served_publicly_with_ui_csp(client):
     assert client.get("/favicon.ico").status_code == 204
 
 
-def test_dashboard_is_shell_only_no_secret_endpoints_inlined(client):
-    # The shell must not embed a token or call a reveal path; data comes from the
-    # token-protected API at runtime.
+def test_dashboard_shell_embeds_no_literal_token_or_secret(client):
+    # The shell carries no credentials: the only "Bearer" is the JS that concatenates
+    # the operator-entered token at runtime. (Calling the reveal ENDPOINT is fine — it
+    # is the explicit, authenticated action; the value comes from the API, not the HTML.)
     body = client.get("/").text
-    assert "Bearer " not in body or "'Bearer '+t" in body     # only the JS concat, no literal token
-    assert "reveal" not in body.lower()
+    import re
+    assert "'Bearer '+token()" in body                        # token supplied at runtime
+    assert not re.search(r"Bearer [A-Za-z0-9]{8,}", body)     # no hardcoded token in the shell
+
+
+# ---- S2: async jobs, destructive-gate approval, secret reveal -------------------
+class _JobRunner:
+    def run(self, argv, **kw):
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="", error=None,
+                               missing_tool=None, timed_out=False)
+
+
+class _JobCtx:
+    def __init__(self):
+        self._private_errors = []
+        self.on_capabilities = None
+        self.runner = _JobRunner()
+        self.destructive_confirmer = None
+
+
+class _JobOrch:
+    def __init__(self, cfg, confirmer=None):
+        self.context = _JobCtx()
+
+    def score(self, outcomes):
+        return {"scored": False}
+
+
+class _GatedEdge:
+    technique = "GENERIC-ALL"
+
+    def run(self, ctx, finding, params):
+        ctx.runner.run(["impacket-secretsdump", "host"])          # -> a live step event
+        ok = ctx.destructive_confirmer.confirm("reset_password", {"victim": "svc"})  # -> pause
+        return {"schema": "proof.v1", "complete": ok, "technique": self.technique,
+                "terminal_fact": None, "steps": [{"name": "reset_password", "ok": ok}], "errors": []}
+
+
+@pytest.fixture
+def gated_engine(monkeypatch):
+    monkeypatch.setattr(va, "ValidationOrchestrator", _JobOrch)
+    monkeypatch.setattr(va, "get_executor", lambda t: _GatedEdge())
+    monkeypatch.setattr(va, "finding_from_inputs",
+                        lambda ctx, edge, target, params: SimpleNamespace(finding_id="f1"))
+    monkeypatch.setattr(va, "is_implemented", lambda t: True)
+
+
+def _await_status(client, jid, wanted, tries=60):
+    import time
+    for _ in range(tries):
+        s = client.get(f"/api/v1/validation/jobs/{jid}", headers=AUTH).json()
+        if s["status"] in wanted:
+            return s
+        time.sleep(0.05)
+    return s
+
+
+def test_job_streams_step_then_pauses_at_gate_then_completes_on_approve(client, gated_engine):
+    r = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                    json={"domain": "d.local", "dc_ip": "10.0.0.1", "target": "svc"}, headers=AUTH)
+    assert r.status_code == 202
+    jid = r.json()["id"]
+    s = _await_status(client, jid, {"awaiting_approval", "failed"})
+    assert s["status"] == "awaiting_approval"
+    kinds = [e["kind"] for e in s["events"]]
+    assert "step" in kinds and "gate" in kinds                    # live step event + the gate
+    assert s["pending_gate"]["op"] == "reset_password"
+    assert client.post(f"/api/v1/validation/jobs/{jid}/approve",
+                       json={"approve": True}, headers=AUTH).status_code == 200
+    s = _await_status(client, jid, {"complete", "failed"})
+    assert s["status"] == "complete"
+    assert s["result"]["receipt"]["complete"] is True
+    assert "TOP-SECRET" not in client.get(f"/api/v1/validation/jobs/{jid}", headers=AUTH).text
+
+
+def test_job_gate_deny_yields_not_proven(client, gated_engine):
+    jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                      json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
+    _await_status(client, jid, {"awaiting_approval"})
+    client.post(f"/api/v1/validation/jobs/{jid}/approve", json={"approve": False}, headers=AUTH)
+    s = _await_status(client, jid, {"complete", "failed"})
+    assert s["result"]["receipt"]["complete"] is False            # denied -> not proven
+
+
+def test_gate_approval_requires_strict_boolean_true(client, gated_engine):
+    # coercion guard: a truthy-but-not-true value (e.g. the string "false") must DENY,
+    # never authorize the destructive op.
+    jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                      json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
+    _await_status(client, jid, {"awaiting_approval"})
+    client.post(f"/api/v1/validation/jobs/{jid}/approve", json={"approve": "false"}, headers=AUTH)
+    s = _await_status(client, jid, {"complete", "failed"})
+    assert s["result"]["receipt"]["complete"] is False
+
+
+def test_cancel_denies_pending_gate_and_blocks_late_approve(client, gated_engine):
+    jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                      json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
+    _await_status(client, jid, {"awaiting_approval"})
+    assert client.post(f"/api/v1/validation/jobs/{jid}/cancel", headers=AUTH).status_code == 200
+    s = _await_status(client, jid, {"complete", "failed", "cancelled"})
+    assert s["result"]["receipt"]["complete"] is False        # cancel = deny, fail-closed
+    # a late approve cannot flip a cancelled job
+    assert client.post(f"/api/v1/validation/jobs/{jid}/approve",
+                       json={"approve": True}, headers=AUTH).status_code == 409
+
+
+def test_job_stream_endpoint_emits_sse(client, gated_engine):
+    jid = client.post("/api/v1/validation/jobs/run/GENERIC-ALL",
+                      json={"domain": "d.local", "dc_ip": "10.0.0.1"}, headers=AUTH).json()["id"]
+    _await_status(client, jid, {"awaiting_approval"})
+    client.post(f"/api/v1/validation/jobs/{jid}/approve", json={"approve": True}, headers=AUTH)
+    body = client.get(f"/api/v1/validation/jobs/{jid}/stream", headers=AUTH).text
+    assert "event: step" in body and "event: end" in body
+
+
+def test_job_endpoints_404_and_auth(client):
+    assert client.get("/api/v1/validation/jobs/nope", headers=AUTH).status_code == 404
+    assert client.post("/api/v1/validation/jobs/run/NOPE",
+                       json={"domain": "d", "dc_ip": "1"}, headers=AUTH).status_code == 404
+    assert client.get("/api/v1/validation/jobs/nope").status_code == 401   # token required
+
+
+def test_reveal_requires_valid_index_and_returns_value(client, tmp_path):
+    from purplesploit.validation.credential_store import CredentialStore
+    from purplesploit.validation.config import ValidationConfig
+    from purplesploit.validation.executors.base import Credential, CAP_PASSWORD
+    from purplesploit.validation import states
+    # The store is PINNED to <data_dir>/cred-store (client fixture data_dir == tmp_path);
+    # a caller cannot point reveal at an arbitrary path.
+    cfg = ValidationConfig(domain="d.local", dc_ip="10.0.0.1", output_dir=tmp_path,
+                           cred_store_dir=str(tmp_path / "cred-store"))
+    CredentialStore.from_config(cfg).upsert([Credential(
+        state=states.S0_USER_CREDS, channel=CAP_PASSWORD, value="Cracked-Pass-1",
+        principal="svc_sql", domain="d.local", secret_type="password", source_technique="KERBEROAST")])
+    # masked list never carries the value
+    assert "Cracked-Pass-1" not in client.post(
+        "/api/v1/validation/creds/list", json={}, headers=AUTH).text
+    # explicit reveal returns it
+    r = client.post("/api/v1/validation/creds/reveal", json={"index": 0}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["value"] == "Cracked-Pass-1"
+    # out-of-range and a bool index are both rejected; unauth is 401
+    assert client.post("/api/v1/validation/creds/reveal", json={"index": 9}, headers=AUTH).status_code == 422
+    assert client.post("/api/v1/validation/creds/reveal", json={"index": True}, headers=AUTH).status_code == 422
+    assert client.post("/api/v1/validation/creds/reveal", json={"index": 0}).status_code == 401
+    # a caller-supplied store path is IGNORED (pinned) -> no traversal
+    assert client.post("/api/v1/validation/creds/reveal",
+                       json={"index": 0, "cred_store_dir": "/etc"}, headers=AUTH).json()["value"] == "Cracked-Pass-1"
 
 
 def test_config_builder_maps_whitelisted_fields(tmp_path):

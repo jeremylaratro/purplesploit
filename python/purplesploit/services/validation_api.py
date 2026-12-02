@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from purplesploit.services.api import _errors
 from purplesploit.services.validation_ui import DASHBOARD_HTML
@@ -41,9 +41,12 @@ _CONFIG_FIELDS = frozenset({
     "local_auth_host", "local_auth_realm", "service_auth_host", "service_auth_class",
     "use_kerberos_cache", "extra_targets", "authorized", "allow_destructive",
     "retain_access", "tool_timeout_s", "share_access_mode", "share_protocol",
-    "loot_store_dir", "cred_store_dir", "cred_store_file", "collect_creds",
+    "collect_creds",
     "share_max_shares", "share_max_depth", "share_max_entries", "share_max_files",
 })
+# cred_store_dir / cred_store_file / loot_store_dir are DELIBERATELY NOT operator-
+# settable over HTTP: a caller path could escape the data dir (absolute / ..). The
+# credential store is pinned to <data_dir>/cred-store for every run, list, and reveal.
 
 
 def _public_receipt(receipt: dict) -> dict:
@@ -60,6 +63,8 @@ class ValidationService:
     def __init__(self, data_dir: str | Path):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        from purplesploit.services.validation_jobs import ValidationJobs
+        self.jobs = ValidationJobs()
 
     # ---- config ---------------------------------------------------------------
     def _config(self, body: dict, subdir: str) -> ValidationConfig:
@@ -71,6 +76,9 @@ class ValidationService:
         kwargs: dict[str, Any] = {k: body[k] for k in _CONFIG_FIELDS if k in body}
         kwargs["domain"], kwargs["dc_ip"] = domain, dc_ip
         kwargs["output_dir"] = self.data_dir / "runs" / subdir
+        # One SHARED credential store for the whole dashboard, so creds recovered by any
+        # run show up in the credential view / reveal (per-run stores would scatter them).
+        kwargs.setdefault("cred_store_dir", str(self.data_dir / "cred-store"))
         return ValidationConfig(**kwargs)
 
     # ---- read-only ------------------------------------------------------------
@@ -89,8 +97,7 @@ class ValidationService:
             domain=body.get("domain") or "placeholder.local",
             dc_ip=body.get("dc_ip") or "0.0.0.0",
             output_dir=self.data_dir / "runs" / "creds",
-            cred_store_dir=body.get("cred_store_dir"),
-            cred_store_file=body.get("cred_store_file"))
+            cred_store_dir=str(self.data_dir / "cred-store"))   # pinned; no caller path
         store = CredentialStore.from_config(cfg)
         return {"credentials": store.list()}        # masked (values not returned)
 
@@ -111,8 +118,8 @@ class ValidationService:
             bloodhound_rescan=bool(body.get("bloodhound_rescan")))
         return _public_receipt(report)
 
-    # ---- run one technique (synchronous in S1) --------------------------------
-    def run_technique(self, technique: str, body: dict) -> dict:
+    # ---- run one technique (sync in S1; streamed via a job in S2) --------------
+    def run_technique(self, technique: str, body: dict, job=None) -> dict:
         technique = (technique or "").upper()
         if not is_implemented(technique):
             raise KeyError(f"unknown or unimplemented technique: {technique}")
@@ -127,6 +134,12 @@ class ValidationService:
                 except Exception as exc:            # store errors stay private
                     orch.context._private_errors.append(str(exc))
             orch.context.on_capabilities = collect
+        if job is not None:
+            # Stream one event per subprocess invocation, and pause mutating ops at
+            # the destructive gate until the operator approves/denies in the browser.
+            from purplesploit.services.validation_jobs import ValidationJobs
+            orch.context.runner = ValidationJobs.progress_runner(orch.context.runner, job)
+            orch.context.destructive_confirmer = ValidationJobs.web_confirmer(job)
         edge = get_executor(technique)
         params = body.get("params") or {}
         if not isinstance(params, dict):
@@ -146,6 +159,33 @@ class ValidationService:
                 "receipt": _public_receipt(receipt),
                 "score": score,
                 "complete": bool(receipt.get("complete"))}
+
+    # ---- async job: run a technique in the background (S2) ---------------------
+    def submit_run(self, technique: str, body: dict):
+        technique = (technique or "").upper()
+        if not is_implemented(technique):      # validate up front -> 404, not a failed job
+            raise KeyError(f"unknown or unimplemented technique: {technique}")
+        return self.jobs.submit(technique, lambda job: self.run_technique(technique, body, job=job))
+
+    # ---- authenticated secret reveal (D3) -------------------------------------
+    def reveal_credential(self, body: dict) -> dict:
+        """Return ONE recovered secret value. Reachable only on the authenticated,
+        localhost-bound server via this explicit per-item action (decision D3)."""
+        cfg = ValidationConfig(
+            domain=body.get("domain") or "placeholder.local",
+            dc_ip=body.get("dc_ip") or "0.0.0.0",
+            output_dir=self.data_dir / "runs" / "creds",
+            cred_store_dir=str(self.data_dir / "cred-store"))   # pinned; no caller path
+        store = CredentialStore.from_config(cfg)
+        entries = store.load()                 # UNMASKED (values present)
+        idx = body.get("index")
+        # bool is an int subclass -> reject true/false so they can't index 0/1.
+        if not isinstance(idx, int) or isinstance(idx, bool) or not (0 <= idx < len(entries)):
+            raise ValueError("credential_index_invalid")
+        entry = entries[idx]
+        return {"index": idx, "principal": entry.get("principal"),
+                "domain": entry.get("domain"), "secret_type": entry.get("secret_type"),
+                "value": entry.get("value"), "revealed": True}
 
 
 def create_validation_router(service: ValidationService) -> APIRouter:
@@ -173,6 +213,69 @@ def create_validation_router(service: ValidationService) -> APIRouter:
     @_errors
     def run(technique: str, body: dict = Body(default={})):
         return service.run_technique(technique, body)
+
+    # -- async jobs (S2) --------------------------------------------------------
+    @router.post("/jobs/run/{technique}", status_code=202)
+    @_errors
+    def jobs_run(technique: str, body: dict = Body(default={})):
+        job = service.submit_run(technique, body)
+        return job.snapshot()
+
+    @router.get("/jobs/{job_id}")
+    def job_get(job_id: str):
+        job = service.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "no such job")
+        return job.snapshot()
+
+    @router.get("/jobs/{job_id}/stream")
+    def job_stream(job_id: str):
+        import json as _json
+        import time as _time
+        from purplesploit.services.validation_jobs import TERMINAL
+        job = service.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "no such job")
+
+        def gen():
+            last = 0
+            deadline = _time.time() + 3600          # safety cap on a held connection
+            while True:
+                for ev in job.events_after(last):
+                    last = ev["revision"]
+                    yield f"id: {ev['revision']}\nevent: {ev['kind']}\ndata: {_json.dumps(ev)}\n\n"
+                if job.status in TERMINAL or _time.time() > deadline:
+                    yield f"event: end\ndata: {_json.dumps({'status': job.status})}\n\n"
+                    return
+                _time.sleep(0.4)
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store"})
+
+    @router.post("/jobs/{job_id}/approve")
+    @_errors
+    def job_approve(job_id: str, body: dict = Body(default={})):
+        job = service.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "no such job")
+        approve = body.get("approve") is True          # ONLY a JSON boolean true approves
+        ok = job.decide_gate(approve)
+        if not ok:
+            raise HTTPException(409, "job is not awaiting approval")
+        return {"ok": True, "approved": approve}
+
+    @router.post("/jobs/{job_id}/cancel")
+    def job_cancel(job_id: str):
+        job = service.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "no such job")
+        job.cancel()
+        return {"ok": True}
+
+    # -- authenticated secret reveal (D3) ---------------------------------------
+    @router.post("/creds/reveal")
+    @_errors
+    def creds_reveal(body: dict = Body(...)):
+        return service.reveal_credential(body)
 
     return router
 
