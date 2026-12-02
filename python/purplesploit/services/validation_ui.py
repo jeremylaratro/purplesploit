@@ -176,22 +176,61 @@ function renderRun(d){ const r=d.receipt||{}; const v=r.complete===true?'<span c
   out(h+'</div>'); }
 
 function renderCreds(d){ const c=d.credentials||[];
-  out('<div class="card"><div class="verdict">Credential store</div>'+(c.length?
-    kvTable(c.map(x=>[E(x.principal),E(x.domain),E(x.secret_type),E(x.source_technique)]),
-      ['principal','domain','type','source']):'<p class="muted">no stored credentials (values are always masked)</p>')+'</div>'); }
+  let h='<div class="card"><div class="verdict">Credential store</div>';
+  if(!c.length){ out(h+'<p class="muted">no stored credentials (values are always masked)</p></div>'); return; }
+  h+='<table><tr><th>#</th><th>principal</th><th>domain</th><th>type</th><th>source</th><th>secret</th></tr>';
+  c.forEach((x,i)=>{ h+='<tr><td>'+i+'</td><td>'+E(x.principal)+'</td><td>'+E(x.domain)+'</td><td>'+E(x.secret_type)+
+    '</td><td>'+E(x.source_technique)+'</td><td><button class="secondary" onclick="revealCred('+i+')">reveal</button> '+
+    '<span id="rev'+i+'" class="mono"></span></td></tr>'; });
+  out(h+'</table><p class="muted">reveal returns the live secret over this authenticated localhost session only</p></div>'); }
+async function revealCred(i){ try{ const d=await api('/creds/reveal','POST',{index:i});
+    $('rev'+i).innerHTML='<span class="bad">'+E(d.value)+'</span>'; setStatus('⚠ secret revealed');
+  }catch(e){ $('rev'+i).textContent=e.message; } }
 
 async function run(what){
   try{ setStatus('working…',true); out('');
-    if(what==='ioc'){ renderIoc(await api('/ioc')); }
-    else if(what==='creds'){ renderCreds(await api('/creds/list','POST',{})); }
-    else if(what==='discover'){ renderDiscover(await api('/discover','POST',engBody())); }
+    if(what==='ioc'){ renderIoc(await api('/ioc')); setStatus('done'); }
+    else if(what==='creds'){ renderCreds(await api('/creds/list','POST',{})); setStatus('done'); }
+    else if(what==='discover'){ renderDiscover(await api('/discover','POST',engBody())); setStatus('done'); }
     else if(what==='run'){ const tech=$('technique').value; if(!tech){ setStatus('pick a technique'); return; }
       const body=engBody(); const tgt=$('target').value.trim(); if(tgt) body.target=tgt;
       body.params=parseParams(); body.allow_destructive=$('allow_destructive').checked;
-      renderRun(await api('/run/'+encodeURIComponent(tech),'POST',body)); }
-    setStatus('done');
+      await runJob(tech, body); }
   }catch(e){ setStatus(e.message); out('<div class="card bad">'+E(e.message)+'</div>'); }
 }
+// --- S2: async job with live streaming + destructive-gate approval ---
+async function runJob(tech, body){
+  const d=await api('/jobs/run/'+encodeURIComponent(tech),'POST',body);
+  out('<div class="card"><div class="verdict" id="jobhead">'+E(tech)+' <span class="dim">running…</span></div>'+
+      '<div id="joblog" class="mono muted" style="white-space:pre-wrap;margin-top:6px"></div>'+
+      '<div id="jobgate"></div></div>');
+  await streamJob(d.id, tech);
+}
+function logLine(t){ const l=$('joblog'); if(l) l.textContent += t+'\\n'; }
+async function streamJob(jid, tech){
+  try{
+    const resp=await fetch('/api/v1/validation/jobs/'+jid+'/stream',{headers:{'Authorization':'Bearer '+token()}});
+    const rd=resp.body.getReader(), dec=new TextDecoder(); let buf='';
+    while(true){ const r=await rd.read(); if(r.done) break; buf+=dec.decode(r.value,{stream:true});
+      let i; while((i=buf.indexOf('\\n\\n'))>=0){ handleFrame(buf.slice(0,i),jid); buf=buf.slice(i+2); } }
+  }catch(e){ logLine('stream error: '+e.message); }
+  try{ finishJob(await api('/jobs/'+jid), tech); }catch(e){ setStatus(e.message); }
+}
+function handleFrame(frame,jid){ let ev='message',data='';
+  frame.split('\\n').forEach(l=>{ if(l.indexOf('event:')===0) ev=l.slice(6).trim(); else if(l.indexOf('data:')===0) data=l.slice(5).trim(); });
+  let o={}; try{o=JSON.parse(data);}catch(_){}
+  if(ev==='step'||ev==='status'||ev==='gate'||ev==='done') logLine(o.message||ev);
+  if(ev==='gate'&&String(o.message||'').indexOf('needs approval')>=0) showGate(jid,o.message);
+  if(ev==='gate'&&(o.message==='approved'||o.message==='denied')){ const g=$('jobgate'); if(g) g.innerHTML='<span class="muted">gate '+E(o.message)+'</span>'; }
+}
+function showGate(jid,msg){ const g=$('jobgate'); if(!g) return;
+  g.innerHTML='<div class="card warn" style="margin-top:8px;border-color:var(--warn)"><b class="warn">⚠ Destructive op needs approval</b><br>'+E(msg)+
+    '<div class="btns"><button onclick="decide(\\''+jid+'\\',true)">Approve</button>'+
+    '<button class="secondary" onclick="decide(\\''+jid+'\\',false)">Deny</button></div></div>'; }
+async function decide(jid,ok){ try{ await api('/jobs/'+jid+'/approve','POST',{approve:ok});
+  $('jobgate').innerHTML='<span class="muted">'+(ok?'approved':'denied')+'</span>'; }catch(e){ setStatus(e.message);} }
+function finishJob(s,tech){ setStatus(s.status);
+  const r=(s.result||{}); renderRun({technique:tech, receipt:(r.receipt||{})}); }
 loadEng();
 if(token()) loadTechniques();
 </script></body></html>"""
