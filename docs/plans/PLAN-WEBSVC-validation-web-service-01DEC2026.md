@@ -1,6 +1,6 @@
 # PLAN — Validation web service (port the full portal onto the new commands)
 
-**Status:** DRAFT (Phase 3 skeleton; Phase 4–5 sections `TBD`)
+**Status:** S1 (API) + S3 (dashboard UI) landed on main 01DEC2026; S2 (async jobs, gate approval, authenticated reveal) pending.
 **Repo:** purplesploit · **Base SHA:** main `515aa51` (v7.0.2) · **Date:** 01DEC2026
 **Methodology:** full cycle (cross-module, new HTTP contract, interactive UI) — Tier 2.
 

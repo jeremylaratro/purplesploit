@@ -22,8 +22,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, Response
 
 from purplesploit.services.api import _errors
+from purplesploit.services.validation_ui import DASHBOARD_HTML
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import is_implemented, get_executor, IMPLEMENTED
@@ -223,6 +225,26 @@ def build_validation_app(*, api_token: Optional[str] = None,
         from purplesploit.services.security import install_security_routes
         app.middleware("http")(security.middleware)
         install_security_routes(app, security)
+
+    # Serve the operator dashboard at `/`. Registered LAST so it is the OUTERMOST
+    # middleware: it answers the UI shell directly (public, no secrets) with a
+    # UI-friendly CSP, so the strict API CSP never blocks the dashboard's own
+    # inline script. The dashboard's JS calls the token-protected API.
+    _ui_csp = ("default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+               "script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
+               "base-uri 'none'; frame-ancestors 'none'")
+
+    @app.middleware("http")
+    async def _serve_ui(request, call_next):
+        if request.url.path == "/":
+            return HTMLResponse(DASHBOARD_HTML, headers={
+                "Content-Security-Policy": _ui_csp,
+                "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store"})
+        if request.url.path == "/favicon.ico":
+            return Response(status_code=204)
+        return await call_next(request)
+
     return app
 
 

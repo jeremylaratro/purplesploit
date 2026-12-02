@@ -124,6 +124,25 @@ def test_discover_strips_private_keys(client, mocked_engine):
     assert "_private" not in body and "do-not-leak" not in r.text
 
 
+def test_dashboard_served_publicly_with_ui_csp(client):
+    # The UI shell has no secrets: it is served at / WITHOUT a token, with a CSP that
+    # permits its own inline script (the strict API CSP would block the dashboard).
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "PurpleSploit" in r.text and "/api/v1/validation" in r.text
+    csp = r.headers.get("content-security-policy", "")
+    assert "script-src 'self' 'unsafe-inline'" in csp and "connect-src 'self'" in csp
+    assert client.get("/favicon.ico").status_code == 204
+
+
+def test_dashboard_is_shell_only_no_secret_endpoints_inlined(client):
+    # The shell must not embed a token or call a reveal path; data comes from the
+    # token-protected API at runtime.
+    body = client.get("/").text
+    assert "Bearer " not in body or "'Bearer '+t" in body     # only the JS concat, no literal token
+    assert "reveal" not in body.lower()
+
+
 def test_config_builder_maps_whitelisted_fields(tmp_path):
     svc = va.ValidationService(str(tmp_path))
     cfg = svc._config({"domain": "d.local", "dc_ip": "10.0.0.1", "dns_server": "10.0.0.1",
