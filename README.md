@@ -249,9 +249,13 @@ Techniques span the AD attack surface:
   held in the operator's out-of-band store.
 
 Techniques run individually, as part of the findings-driven pipeline, or composed
-into a capability chain toward a goal state. **See the
-[Validation Ops Manual](docs/guides/VALIDATION-OPS-MANUAL.md)** for the exact commands,
-parameters, and per-technique how-to.
+into a capability chain toward a goal state. Output is a **readable summary on a
+terminal and raw JSON when piped** (`--json` / `--human` to force either), with a live
+progress indicator during long runs. **See the
+[Validation Ops Manual](docs/guides/VALIDATION-OPS-MANUAL.md)** for the exact commands
+and per-technique how-to, and
+[CLI output & feedback](docs/CLI-OUTPUT-AND-FEEDBACK.md) for the output modes,
+progress, verdicts, and error format.
 
 ---
 # Web Interface

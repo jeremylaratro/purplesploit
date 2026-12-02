@@ -283,6 +283,23 @@ def _render_pipeline(report: dict) -> None:
         c.print(f"  [dim]score:[/dim] {score.get('result', score)}")
 
 
+def _render_chain(report: dict) -> None:
+    c = _console()
+    reached = report.get("reached")
+    col = "green" if reached else "yellow"
+    clean = (" [green](clean)[/green]" if report.get("clean")
+             else " [yellow](not fully torn down)[/yellow]")
+    c.print(f"\n[bold]chain[/bold] → {report.get('goal', '?')} "
+            f"[{col}]{'reached' if reached else 'not reached'}[/{col}]{clean}")
+    if report.get("note"):
+        c.print(f"  [dim]{report['note']}[/dim]")
+    path = report.get("path") or []
+    if path:
+        c.print("  path: " + " → ".join(str(p) for p in path))
+    if report.get("escalation"):
+        c.print(f"  [dim]escalation:[/dim] {report['escalation']}")
+
+
 def _render_inventory(report: dict) -> None:
     c = _console()
     status = report.get("status", "?")
@@ -370,6 +387,8 @@ def _emit_human(report, command, receipt_path, args) -> None:
         _render_autopwn(report)
     elif command == "discover":
         _render_discover(report)
+    elif command == "chain" or "chain.v1" in schema:
+        _render_chain(report)
     elif command == "pipeline" or ("findings_total" in report and "executed" in report):
         _render_pipeline(report)
     elif command == "run" or "complete" in report:
