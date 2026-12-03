@@ -21,6 +21,36 @@ from purplesploit.services.security import (
 )
 
 
+def _mount_web_surfaces(app, framework, services, data_dir: Path) -> None:
+    """Make this ONE app the composition root: mount the validation router and the
+    registry-driven surface (broker) on it, under the SAME ``ApplicationSecurity``
+    middleware ``create_app`` already installed. S2a wiring -- the web UI (S3) and
+    TUI (S4) repoint onto the broker this exposes. Never imports ``api.server.app``.
+    """
+    from purplesploit.registry import build_registry
+    from purplesploit.services.broker import ExecutionBroker
+    from purplesploit.services.registry_api import RegistrySurface, create_registry_router
+    from purplesploit.services.validation_api import ValidationService, create_validation_router
+
+    websvc_dir = Path(data_dir) / "websvc"
+
+    # Validation engine surface (reuses the existing router + job model).
+    validation_service = ValidationService(websvc_dir)
+    app.include_router(create_validation_router(validation_service))
+
+    # Registry-driven surface: ONE broker over BOTH worlds, sharing the app's
+    # PolicyEngine so engagement authorization is enforced when an engagement_id is
+    # supplied. The credential store is shared with the validation surface.
+    registry = build_registry(framework)
+    broker = ExecutionBroker(registry, policy=services.policy)
+    surface = RegistrySurface(broker, framework, websvc_dir)
+    app.include_router(create_registry_router(surface))
+
+    app.state.registry = registry
+    app.state.broker = broker
+    app.state.validation = validation_service
+
+
 def _private_json(path: str | Path) -> dict:
     path = Path(path)
     if path.stat().st_mode & 0o077:
@@ -46,18 +76,21 @@ def build_application(
     allowed_origins: tuple[str, ...] | None = None,
     agent_records: dict | None = None,
     bind_host: str | None = None,
+    insecure: bool = False,
 ):
-    """Build the supported service. No network listener is started here.
+    """Build the supported service -- the ONE composition root. No listener is started.
 
-    This production entry point stays FAIL-CLOSED (a token is mandatory); the insecure
-    lab default applies to the web portal / dashboard / validation web app only.
-    ``bind_host`` (default ``PURPLESPLOIT_HOST``) is accepted for Origin matching, which
-    ignores the port, so ``http://<bind host>:<port>`` pages are not rejected."""
-    api_token = api_token or os.getenv("PURPLESPLOIT_API_TOKEN")
-    if not api_token:
-        raise RuntimeError("PURPLESPLOIT_API_TOKEN is required")
-    if len(api_token) < 16:
-        raise RuntimeError("PURPLESPLOIT_API_TOKEN must contain at least 16 characters")
+    This is the single web app: the module-framework services API, the validation
+    engine surface, and the registry-driven (broker) surface, all mounted under one
+    ``ApplicationSecurity``. It never imports the legacy ``api.server.app``.
+
+    The production entry (``purplesploit-api`` / :func:`main`) stays FAIL-CLOSED: a
+    token is mandatory by default (``insecure=False``). The insecure-by-default +
+    opt-in ``--secure`` behavior for lab web surfaces is preserved -- pass
+    ``insecure=True`` (a caller resolves it via
+    :func:`purplesploit.services.security.resolve_insecure`) to run with no token /
+    no Origin/CSRF guard. ``bind_host`` (default ``PURPLESPLOIT_HOST``) is accepted
+    for Origin matching, which ignores the port."""
     root = Path(data_dir or os.getenv("PURPLESPLOIT_DATA_DIR", ".data"))
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     root.chmod(0o700)
@@ -88,20 +121,31 @@ def build_application(
         policy=PolicyEngine(),
         agent_authenticator=agent_auth,
     )
-    origins = allowed_origins or tuple(
-        item.strip()
-        for item in os.getenv(
-            "PURPLESPLOIT_ALLOWED_ORIGINS", "http://localhost,http://127.0.0.1"
-        ).split(",")
-        if item.strip()
-    )
-    bind_host = bind_host or os.getenv("PURPLESPLOIT_HOST") or ""
-    security = ApplicationSecurity(
-        SecurityConfig(allowed_origins=origins, allowed_hosts=(bind_host,) if bind_host else ()),
-        TokenAuthority(api_token),
-        audit=SecurityAuditLog(root / "application" / "security-audit.jsonl", services.redactor),
-    )
-    return create_app(services, security)
+    if insecure:
+        # Lab opt-out: no token, no Origin/CSRF guard (loudly warned by the entry).
+        security = None
+    else:
+        api_token = api_token or os.getenv("PURPLESPLOIT_API_TOKEN")
+        if not api_token:
+            raise RuntimeError("PURPLESPLOIT_API_TOKEN is required")
+        if len(api_token) < 16:
+            raise RuntimeError("PURPLESPLOIT_API_TOKEN must contain at least 16 characters")
+        origins = allowed_origins or tuple(
+            item.strip()
+            for item in os.getenv(
+                "PURPLESPLOIT_ALLOWED_ORIGINS", "http://localhost,http://127.0.0.1"
+            ).split(",")
+            if item.strip()
+        )
+        bind_host = bind_host or os.getenv("PURPLESPLOIT_HOST") or ""
+        security = ApplicationSecurity(
+            SecurityConfig(allowed_origins=origins, allowed_hosts=(bind_host,) if bind_host else ()),
+            TokenAuthority(api_token),
+            audit=SecurityAuditLog(root / "application" / "security-audit.jsonl", services.redactor),
+        )
+    app = create_app(services, security)
+    _mount_web_surfaces(app, framework, services, root)
+    return app
 
 
 def main():
