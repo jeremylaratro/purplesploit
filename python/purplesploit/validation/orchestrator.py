@@ -21,14 +21,21 @@ missing detection input or scorer degrades gracefully rather than crashing.
 from __future__ import annotations
 
 import json
+import math
+import os
+import signal
 import subprocess
+import sys
+import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 from .config import ValidationConfig
-from .findings import NormalizedFinding, load_findings, validatable
+from .findings import NormalizedFinding, map_finding, validatable
+from . import aranum_enum
+from ..vendor.aranum import resource
 from . import proof
 from .probes import ProbeResult, run_probes
 from .executors import (ExecutorContext, CommandRunner, SubprocessRunner,
@@ -44,38 +51,133 @@ class AranumRunner(ABC):
     """Produces an aranum ``findings.json`` path for the configured target."""
 
     @abstractmethod
-    def findings_path(self, config: ValidationConfig) -> Path:
+    def findings_path(self, config: ValidationConfig) -> Optional[Path]:
         ...
 
 
 class CliAranumRunner(AranumRunner):
-    """Drive the real aranum CLI: ``aranum run -i <nmap> -o <out>`` then ``report``.
+    """Drive aranum CLI enumeration, or both vendored passes for hybrid discovery.
 
-    If ``config.findings_json`` is set it is used directly (enumeration skipped).
-    Requires ``config.nmap_input`` otherwise (aranum run consumes an nmap file).
+    Legacy findings_json skips execution. In hybrid mode it reuses a prior
+    first pass plus its sibling inventory, then executes the recursive pass.
+    Every public failure is a fixed code; None is never a usable findings path.
     """
 
     def __init__(self, timeout: int = 1800):
         self.timeout = timeout
+        self.reason = "aranum_not_started"
 
-    def findings_path(self, config: ValidationConfig) -> Path:
-        if config.findings_json is not None:
-            return config.findings_json
-        if config.nmap_input is None:
-            raise ValueError("enumeration needs config.nmap_input (aranum run -i) "
-                             "or a pre-existing config.findings_json")
-        out = config.output_dir / "enum"
-        out.mkdir(parents=True, exist_ok=True)
-        run_argv = [config.aranum_bin, "run", "-i", str(config.nmap_input),
-                    "-o", str(out), "--domain", config.domain, "--dc-ip", config.dc_ip]
+    @staticmethod
+    def _auth(config):
+        argv = ["--domain", config.domain, "--dc-ip", config.dc_ip]
         if config.username:
-            run_argv += ["-u", config.username]
-        if config.password is not None:
-            run_argv += ["-p", config.password]
-        subprocess.run(run_argv, check=False, timeout=self.timeout)
-        subprocess.run([config.aranum_bin, "report", "-o", str(out)],
-                       check=False, timeout=self.timeout)
-        return out / "findings.json"
+            argv += ["-u", config.username]
+        if config.nt_hash:
+            argv += ["-H", config.nt_hash]
+        elif config.password is not None:
+            argv += ["-p", config.password]  # PRIVATE, never a report/preview
+        return argv
+
+    def _invoke(self, argv, config, stage):
+        """Bound the process AND its descendants; discard all tool text.
+
+        A timed-out shell must not leave its recursive tools running. No raw
+        exception (which can include argv/credentials) escapes this boundary.
+        """
+        if any(not math.isfinite(value) or value <= 0 for value in (self.timeout, config.tool_timeout_s)):
+            raise aranum_enum.AranumFailure("aranum_invalid_timeout")
+        timeout = min(self.timeout, config.tool_timeout_s)
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=timeout)
+            raise aranum_enum.AranumFailure(f"aranum_{stage}_timeout") from None
+        if rc != 0:
+            raise aranum_enum.AranumFailure(f"aranum_{stage}_exit")
+
+    def findings_path(self, config: ValidationConfig) -> Optional[Path]:
+        """Return ONLY a validated file, or None plus a fixed reason code.
+
+        Each invocation owns a fresh private directory, so old successful
+        findings can never mask a failed run. --aranum resolves both scripts
+        through the vendored resource resolver rather than an ambient CLI.
+        """
+        self.reason = "aranum_not_started"
+        try:
+            path = self._findings_path(config)
+            aranum_enum.read_findings(path)
+        except aranum_enum.AranumFailure as exc:
+            self.reason = exc.args[0]
+            return None
+        except subprocess.TimeoutExpired:
+            self.reason = "aranum_timeout"
+            return None
+        except Exception:
+            self.reason = "aranum_error"
+            return None
+        self.reason = "aranum_complete"
+        return path
+
+    def _findings_path(self, config):
+        if not config.aranum and config.findings_json is not None:
+            return config.findings_json
+        if config.nmap_input is None and config.findings_json is None:
+            raise aranum_enum.AranumFailure("aranum_input_required")
+        if not config.authorized:
+            raise aranum_enum.AranumFailure("aranum_not_authorized")
+        if config.aranum and (config.local_auth_host or config.service_auth_host
+                              or config.use_kerberos_cache or (config.aes_key and not
+                                                             (config.password or config.nt_hash))):
+            raise aranum_enum.AranumFailure("aranum_auth_unsupported")
+        root = config.output_dir / "enum"
+        root.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(prefix="run-", dir=root))
+        auth = self._auth(config)
+        if config.aranum:
+            auto_script = resource("aranumtoolkit", "network", "auto-enum.sh")
+            iterative_script = resource("aranumtoolkit", "network", "iterative-enum.sh")
+            report_script = resource("aranumtoolkit", "network", "report.py")
+            if not all(p.is_file() for p in (auto_script, iterative_script, report_script)):
+                raise aranum_enum.AranumFailure("aranum_resource_unavailable")
+            report_argv = [sys.executable, str(report_script)]
+        else:
+            report_argv = [config.aranum_bin, "report", "-o"]
+        if config.nmap_input is not None:
+            first = out / "auto" if config.aranum else out
+            first.mkdir(exist_ok=True)
+            prefix = ["bash", str(auto_script)] if config.aranum else [config.aranum_bin, "run"]
+            self._invoke(prefix + ["-i", str(config.nmap_input.resolve()), "-o", str(first.resolve())]
+                         + auth, config, "auto")
+            self._invoke(report_argv + [str(first.resolve())]
+                         + (["--findings-only"] if config.aranum else []), config, "report")
+            path = first / "findings.json"
+        else:
+            path = config.findings_json
+            first = path.parent
+        raw = aranum_enum.read_findings(path)
+        if not config.aranum:
+            return path
+        # A supplied findings.json stands for an existing auto-enum first pass.
+        # Never recover command lines/input paths from its untrusted metadata.
+        inventory = aranum_enum.read_inventory(first / "inventory.json")
+        iterative = out / "iterative"
+        self._invoke(["bash", str(iterative_script), "--enum-output", str(first.resolve()),
+                      "-o", str(iterative.resolve())] + auth, config, "iterative")
+        iterative_inventory = aranum_enum.read_inventory(iterative / "inventory.json")
+        view = out / "recursive-report"
+        extra = aranum_enum.iterative_report_tree(iterative, view, iterative_inventory)
+        self._invoke(report_argv + [str(view.resolve()), "--findings-only"], config, "iterative_report")
+        raw += aranum_enum.read_findings(view / "findings.json") + extra
+        (out / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+        path = out / "findings.json"
+        path.write_text(json.dumps({"findings": raw}), encoding="utf-8")
+        return path
 
 
 # ------------------------------------------------------------------ scoring
@@ -194,6 +296,7 @@ class ValidationOrchestrator:
         self.authorizer = authorizer or AuthorizedLabProvider(config.authorized)
         self.confirmer = confirmer or (AutoConfirm() if config.auto_confirm else DeclineAll())
         self.aranum = aranum or CliAranumRunner()
+        self.aranum_section = None
         self.scorer = scorer or CliProofScorer()
         # ADR-001 chassis extension: the shared background listener manager for
         # the listener-based executors (COERCION, NTLM-RELAY, UNCONSTRAINED-DELEG).
@@ -215,8 +318,30 @@ class ValidationOrchestrator:
     # -- step 2 -----------------------------------------------------------
     def enumerate(self) -> list[NormalizedFinding]:
         """Run detection (or load a provided findings.json) -> mapped findings."""
-        path = self.aranum.findings_path(self.config)
-        return load_findings(path)
+        self._aranum_inventory = {}
+        try:
+            path = self.aranum.findings_path(self.config)
+            if path is None:
+                # Only trust codes from our runner, never injected runner text.
+                reason = getattr(self.aranum, "reason", None)
+                reason = reason if reason in aranum_enum.REASONS else "aranum_error"
+                self.aranum_section = aranum_enum.section([], {}, [], self.config,
+                                                        status="inconclusive", reason=reason)
+                return []
+            path = Path(path)
+            raw = aranum_enum.read_findings(path)
+            findings = [map_finding(row) for row in raw]
+            if self.config.aranum:
+                self._aranum_inventory = aranum_enum.read_inventory(path.parent / "inventory.json")
+            self.aranum_section = aranum_enum.section(findings, self._aranum_inventory, [], self.config)
+            return findings
+        except aranum_enum.AranumFailure as exc:
+            reason = exc.args[0]
+        except Exception:
+            reason = "aranum_error"
+        self.aranum_section = aranum_enum.section([], {}, [], self.config,
+                                                status="inconclusive", reason=reason)
+        return []
 
     # -- step 3 (+ ADR-002 D1 precondition probing) -----------------------
     def plan(self, findings: list[NormalizedFinding]) -> list[PlannedValidation]:
@@ -317,6 +442,7 @@ class ValidationOrchestrator:
                           "terminal": bool(o.receipt.get("terminal_fact"))}
                          for o in outcomes],
             "score": score,
+            "aranum_enumeration": self.aranum_section,
         }
 
     # -- capability discovery (probe-all + opt-in auto-exploit) -----------
@@ -468,6 +594,11 @@ class ValidationOrchestrator:
                            hosts=hosts, **({"params": params} if params else {}),
                            **({"findings": cands} if observed else {}))
                      if proposal_selector else [])
+        if self.config.aranum:
+            findings = self.enumerate()
+            if self.aranum_section["status"] == "complete":
+                self.aranum_section = aranum_enum.section(
+                    findings, self._aranum_inventory, verdicts, self.config)
         return {
             "config": self.config.redacted(),
             "mode": "discover",
@@ -479,6 +610,7 @@ class ValidationOrchestrator:
                            "complete": o.receipt.get("complete"),
                            "terminal": bool(o.receipt.get("terminal_fact"))} for o in outcomes],
             "score": score,
+            **({"aranum_enumeration": self.aranum_section} if self.config.aranum else {}),
         }
 
     # -- report helpers ---------------------------------------------------
