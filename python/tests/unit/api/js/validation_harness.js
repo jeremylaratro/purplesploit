@@ -9,15 +9,15 @@ const els = {};
 function el(id) {
   if (els[id]) return els[id];
   const e = { id, value: '', textContent: '', checked: false, disabled: false, dataset: {},
-              options: [], style: {}, _cls: [], _h: {}, _html: '' };
+              options: [], children: [], style: {}, _cls: [], _h: {}, _html: '' };
   Object.defineProperty(e, 'innerHTML', {
     get() { return e._html; },
-    set(v) { e._html = v; if (v === '') e.options = []; } });
+    set(v) { e._html = v; if (v === '') { e.options = []; e.children = []; } } });
   Object.defineProperty(e, 'selectedOptions', {
     get() { return e.options.filter(o => o.value === e.value).slice(0, 1); } });
   e.classList = { toggle() {}, add() {}, remove() {}, contains: c => e._cls.indexOf(c) >= 0 };
   e.addEventListener = (ev, fn) => { e._h[ev] = fn; };
-  e.appendChild = o => { e.options.push(o); if (e.options.length === 1 && !e.value) e.value = o.value; };
+  e.appendChild = o => { e.children.push(o); e.options.push(o); if (e.options.length === 1 && !e.value) e.value = o.value; };
   e.focus = () => {};
   return (els[id] = e);
 }
@@ -25,8 +25,8 @@ const calls = [];
 let routes = [];
 function deferred() { let res; const p = new Promise(r => { res = r; }); return { p, res }; }
 const document = {
-  getElementById: el,
-  createElement: () => ({ dataset: {}, value: '', textContent: '' }),
+  getElementById: id => Object.values(els).reverse().find(e => e.id === id) || el(id),
+  createElement: tag => { const e = el('@' + Object.keys(els).length); e.tagName = tag; return e; },
   querySelectorAll: () => [],
   _h: {},
   addEventListener(ev, fn) { document._h[ev] = fn; },
@@ -38,10 +38,13 @@ function fetchStub(url, opts) {
   const out = route ? route.reply(url, opts) : { status: 404, json: { detail: 'no route ' + url } };
   return Promise.resolve(out.then ? out : out).then(o => ({
     ok: (o.status || 200) < 400, status: o.status || 200,
-    text: () => Promise.resolve(JSON.stringify(o.json === undefined ? {} : o.json)) }));
+    text: () => Promise.resolve(JSON.stringify(o.json === undefined ? {} : o.json)),
+    body: o.frames ? { getReader() { let n = 0; return { async read() {
+      return n < o.frames.length ? { done: false, value: new TextEncoder().encode(o.frames[n++]) } : { done: true };
+    } }; } } : null }));
 }
 const ctx = vm.createContext({ document, fetch: fetchStub, console, setTimeout, clearTimeout,
-  setInterval, clearInterval, JSON, Promise,
+  setInterval, clearInterval, JSON, Promise, TextDecoder, Map,
   localStorage: { getItem: () => null, setItem() {} } });
 vm.runInContext(fs.readFileSync(jsPath, 'utf8'), ctx, { filename: 'validation.js' });
 const run = code => vm.runInContext(code, ctx);
@@ -51,6 +54,60 @@ const unesc = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;
 const TECHS = { techniques: [{ technique: 'KERBEROAST', target_param: 'principal' }, { technique: 'RBCD', target_param: 'delegate_to' }], count: 2 };
 
 const S = {
+  async adcs_inventory_real_counts() {
+    routes = [{ match: '/adcs/inventory', reply: () => ({ json: { status: 'complete', ca_count: 1, template_count: 60, vulnerable_template_count: 6,
+      certificate_authorities: [{ name: 'Issuing CA', dns_name: 'ca.local', esc: ['ESC6', 'ESC8', 'ESC11'] }],
+      certificate_templates: Array.from({ length: 60 }, (_, i) => ({ name: i === 7 ? '<unsafe>' : 'Template' + i, certificate_authorities: ['Issuing CA'], esc: i < 6 ? ['ESC1'] : [] })) } }) }];
+    await run('doAdcs(false)'); return { html: el('adcs-out').innerHTML };
+  },
+  async adcs_ca_reference_counts() {
+    routes = [{ match: '/adcs/ca-info', reply: () => ({ json: { status: 'complete', ca_count: 2, published_template_refs: 40, certificate_authorities: [] } }) }];
+    await run('doCaInfo()'); return { html: el('adcs-out').innerHTML };
+  },
+  async registry_catalog_and_form() {
+    const caps = [{ id: 'validation/LAPS', name: 'LAPS', category: 'secrets', surface_kind: 'technique', execution_mode: 'sync' },
+      { id: 'aranum/fleet-privesc', name: 'Fleet', category: 'local_privesc', surface_kind: 'aranum', execution_mode: 'background' },
+      { id: 'custom/secrets-scan', name: 'Secrets scan', category: 'secrets', surface_kind: 'custom', execution_mode: 'sync' }];
+    routes = [{ match: '/capabilities', reply: () => ({ json: { capabilities: caps } }) },
+      { match: '/prepare', reply: () => ({ json: { id: 'validation/LAPS', cred_requirements: ['credential'], params: [
+        { name: 'host', kind: 'target_host', required: true, description: '<host>', default: null },
+        { name: 'count', kind: 'int', default: 2, description: 'Count' },
+        { name: 'enabled', kind: 'bool', default: false, description: 'Enabled' },
+        { name: 'mode', kind: 'str', choices: ['a', 'b'], default: 'b', description: 'Mode' },
+        { name: 'PASSWORD', kind: 'str', secret: true, default: 'SECRET-DEFAULT', resolved: true, description: 'Secret' },
+        { name: 'hosts', kind: 'list', default: ['dc01'], description: 'Hosts' }] } }) }];
+    await run('loadCatalog()');
+    const groups = el('capability').children.filter(e => e.tagName === 'optgroup').map(g => ({ label: g.label, ids: g.children.map(c => c.value) }));
+    el('capability').value = 'validation/LAPS'; el('domain').value = 'corp.local'; el('dc_ip').value = '10.0.0.1';
+    await run('prepareCapability()');
+    const fields = Array.from({ length: 6 }, (_, i) => { const e = document.getElementById('cap-param-' + i); return { value: e.value, type: e.type, tag: e.tagName, required: e.required }; });
+    return { groups, fields, enabled: !el('cap-run').disabled, headers: calls.map(c => c.headers) };
+  },
+  async registry_run_and_stream() {
+    await S.registry_catalog_and_form();
+    document.getElementById('cap-param-0').value = 'dc01'; document.getElementById('cap-param-4').value = 'INPUT-SECRET';
+    el('cap-credential').value = 'store'; el('cap-selector').value = '0';
+    await run('prepareCapability()');
+    document.getElementById('cap-param-0').value = 'dc01'; document.getElementById('cap-param-4').value = 'INPUT-SECRET';
+    const result = { capability_id: 'validation/LAPS', surface_kind: 'technique', job_id: 'public-id', status: 'complete', result: { terminal_ok: true, step_count: 1 } };
+    routes.push({ match: '/run', reply: () => ({ json: { id: 'job123', status: 'queued' } }) },
+      { match: '/stream', reply: () => ({ frames: ['event: step\ndata: {"message":"command ', 'started"}\n\nevent: done\ndata: {"message":"finished"}\n\n'] }) },
+      { match: '/jobs/job123', reply: () => ({ json: { status: 'complete', result } }) });
+    await run('runCapability()');
+    return { sent: JSON.parse(calls.find(c => c.url.endsWith('/run')).body), html: el('cap-result').innerHTML,
+      log: el('cap-log').textContent, urls: calls.map(c => c.url), disabled: el('cap-run').disabled };
+  },
+  async registry_stale_form_and_gate() {
+    await S.registry_catalog_and_form();
+    el('cap-target').value = 'other-host'; await run('runCapability()');
+    const error = el('cap-result').textContent;
+    run('registryFrame(\'event: gate\\ndata: {"message":"destructive op needs approval"}\', "gate123")');
+    routes.push({ match: '/approve', reply: () => ({ json: { ok: true } }) });
+    const buttons = el('cap-gate').children.filter(e => e.tagName === 'button');
+    await buttons[1]._h.click();
+    return { error, sent: calls.filter(c => c.url.endsWith('/run')).length,
+      approval: calls.find(c => c.url.endsWith('/approve')) };
+  },
   async boot_no_token() {                       // M3: techniques load with NO token
     routes = [{ match: '/techniques', reply: () => ({ json: TECHS }) }];
     await document._h.DOMContentLoaded(); await tick();

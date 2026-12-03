@@ -144,3 +144,56 @@ def test_js_no_longer_gates_technique_loading_on_a_token_or_truncates_json():
     assert "if (token()) loadTechniques()" not in js
     assert ".slice(0, 1600)" not in js
     assert "enter the API token" not in js
+
+
+@needs_node
+def test_m1_adcs_renders_ca_esc_all_templates_and_explicit_truncation():
+    h = run_js("adcs_inventory_real_counts")["html"]
+    assert "templates 60" in h and "vulnerable templates 6" in h
+    assert all(esc in h for esc in ("ESC6", "ESC8", "ESC11"))
+    assert "Template49" in h and "Template50" not in h
+    assert "showing 50 of 60" in h and "&lt;unsafe&gt;" in h
+
+
+@needs_node
+def test_m1_ca_info_uses_published_template_refs_without_inventing_zero_counts():
+    h = run_js("adcs_ca_reference_counts")["html"]
+    assert "published template refs 40" in h
+    assert "templates 0" not in h and "vulnerable 0" not in h
+
+
+@needs_node
+def test_registry_catalog_groups_every_surface_and_renders_bound_schema():
+    r = run_js("registry_catalog_and_form")
+    assert {g["label"] for g in r["groups"]} == {
+        "technique / secrets", "aranum / local_privesc", "custom / secrets"}
+    assert any("custom/secrets-scan" in g["ids"] for g in r["groups"])
+    assert r["fields"][0]["required"] is True
+    assert r["fields"][1]["type"] == "number" and r["fields"][1]["value"] == "2"
+    assert r["fields"][2]["tag"] == "select" and r["fields"][2]["value"] == "1"  # false
+    assert r["fields"][3]["value"] == "1"  # second choice
+    assert r["fields"][4]["type"] == "password" and r["fields"][4]["value"] == ""
+    assert r["fields"][5]["tag"] == "textarea"
+    assert r["enabled"] and all("Authorization" not in h for h in r["headers"])
+
+
+@needs_node
+def test_registry_submits_typed_params_credential_selector_and_streams_public_result():
+    r = run_js("registry_run_and_stream")
+    b = r["sent"]
+    assert b["id"] == "validation/LAPS" and b["credential"] == {"selector": "0"}
+    assert b["inputs"] == {"host": "dc01", "count": "2", "enabled": False,
+                           "mode": "b", "PASSWORD": "INPUT-SECRET", "hosts": ["dc01"]}
+    assert b["background"] is True and b["confirm_destructive"] is False
+    assert "terminal_ok" in r["html"] and "INPUT-SECRET" not in r["html"]
+    assert "command started" in r["log"] and "finished" in r["log"]
+    assert any("/registry/jobs/job123/stream" in u for u in r["urls"])
+    assert r["disabled"] is False
+
+
+@needs_node
+def test_registry_rejects_stale_binding_and_gate_deny_uses_registry_endpoint():
+    r = run_js("registry_stale_form_and_gate")
+    assert "Load parameters" in r["error"] and r["sent"] == 0
+    assert r["approval"]["url"].endswith("/registry/jobs/gate123/approve")
+    assert json.loads(r["approval"]["body"]) == {"approve": False}
