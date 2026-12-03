@@ -58,6 +58,25 @@ def test_every_technique_can_be_explained(technique):
     assert 'PARAMETERS' in out and 'default=' in out and 'required=' in out
 
 
+@pytest.mark.parametrize(('command', 'guide'), sorted(cli._COMMAND_GUIDE.items()))
+def test_command_help_points_at_an_existing_operator_guide(command, guide, capsys):
+    # The CLI must connect each guided command's --help to its narrative guide,
+    # and the guide it names must actually exist in docs/.
+    import pathlib
+    out = _help([command, '--help'], capsys)
+    assert 'FULL GUIDE' in out
+    assert f'docs/{guide}' in out
+    repo_root = pathlib.Path(cli.__file__).resolve().parents[3]
+    assert (repo_root / 'docs' / guide).is_file(), f'missing docs/{guide}'
+
+
+def test_unguided_command_help_omits_the_guide_pointer(capsys):
+    # A command with no narrative guide must not advertise one.
+    assert 'chain' not in cli._COMMAND_GUIDE
+    out = _help(['chain', '--help'], capsys)
+    assert 'FULL GUIDE' not in out
+
+
 @pytest.mark.parametrize(('technique', 'guide'), [
     ('PASSWORD-SPRAY', 'PASSWORD-SPRAY'),
     ('ADCS-ESC14-C', 'ADCS-ESC14-SUBJECT'),

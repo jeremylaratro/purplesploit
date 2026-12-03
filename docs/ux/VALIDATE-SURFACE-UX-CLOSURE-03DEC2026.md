@@ -92,3 +92,41 @@ Recorded for a later pass; none are regressions:
 discoverable (goal-grouped root help), self-teaching (`--list`/`--explain`/structured
 per-command help), and documented (command-level operator guides). Remaining items are
 enhancements, not defects.
+
+---
+
+## Part F — Final pass (03DEC, post-v8.1.1)
+
+Closing the last review-coverage and gate items:
+
+1. **Full review coverage confirmed.** The complete UX review (per-command
+   help-quality table + prioritized P0–P2 list) was re-read and each item checked
+   against the live CLI. All of P0-1 (proposals print), P0-2/P1-1 (`--param` help +
+   `--list`/`--explain`), P1-2 (flag flood → `--help-all`), P1-3 (expanded help body
+   on **every** command incl. the previously-thin `pipeline`/`chain`/`ioc`/`adcs-*`),
+   P1-4 (goal-grouped root + `adcs-*` disambiguation), P1-5 (interlocks in flag help),
+   and P2-2/P2-3/P2-4 are implemented. `ioc --help` now defines IOC25, gate semantics,
+   and every column (P2-3).
+
+2. **CLI → guide pointer (new, implemented this pass).** The review's #1 theme was
+   "connect the command surface to knowledge already written." `discover`, `run`, and
+   `autopwn` help now end with a `FULL GUIDE: docs/<CMD>-OPERATOR.md` pointer
+   (`validation/cli.py` `_COMMAND_GUIDE`), with a test asserting the pointer appears
+   **and** the named guide exists on disk. Commands without a guide omit it.
+
+3. **`AUTOPWN-OPERATOR.md` rewritten** to the same 7-section structure as the
+   discover/run guides (purpose, when-to-use, inputs, workflow, worked examples,
+   output/proof, safety), preserving every verified flag and the retention/proof-only
+   cleanup contract.
+
+4. **Unification re-verified (goal 2).** `pyproject.toml [project.scripts]` exposes
+   exactly three primary entry points (`purplesploit-cli`/`-tui`/`-web`) plus seven
+   deprecated forwarding aliases; all three primaries install and run.
+
+5. **Test gate — honest green.** The one failing test (`test_kali_release_bundle`
+   relocatable-venv) was traced to the **test harness**, not the product: running the
+   gate with `PYTHONPYCACHEPREFIX` set redirects the built venv's `.pyc` into a mirror
+   whose relative `RECORD` path re-embeds the scratch build-dir name, tripping the
+   bundle's "no temporary build path" scan. Run without that env var the test passes;
+   the builder (`scripts/build-kali-release.py`) is unmodified and correct. The full
+   `tests/unit` suite is green under the corrected invocation.

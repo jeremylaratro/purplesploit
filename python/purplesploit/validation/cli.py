@@ -261,6 +261,13 @@ class DispatchParser(HelpParser):
 _AUTH_HELP = ("--domain DOMAIN and --dc-ip ADDRESS. For authenticated recipes: "
               "--user plus --password / --hash / --aes-key, or --as-cred SELECTOR.")
 _AUTH_EXAMPLE = "--domain corp.local --dc-ip 10.0.0.10 --as-cred alice@corp.local --output ./run"
+# Commands with a narrative operator guide in docs/. The CLI points operators at
+# the guide so the written knowledge is reachable from --help, not only on disk.
+_COMMAND_GUIDE = {
+    "discover": "DISCOVER-OPERATOR.md",
+    "run": "RUN-OPERATOR.md",
+    "autopwn": "AUTOPWN-OPERATOR.md",
+}
 # purpose, when to use, required inputs, optional inputs, example, output, follow-up
 _COMMAND_HELP = {
     "pipeline": (
@@ -423,12 +430,15 @@ def _configure_help(root, commands, cred_actions):
         purpose, when, required, optional, example, output, follow = _COMMAND_HELP[name]
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         parser.description = f"{purpose}\n\nWHEN TO USE\n  {when}"
+        guide = _COMMAND_GUIDE.get(name)
+        guide_section = f"\n\nFULL GUIDE\n  docs/{guide} (narrative walkthrough)" if guide else ""
         parser.epilog = (f"REQUIRED\n  {required}\n\nOPTIONAL\n  {optional}\n"
                          "  Advanced flags remain accepted; --help-all shows every group.\n\n"
                          f"EXAMPLE\n  purplesploit-validate {example}\n\n"
                          f"EXPECTED OUTPUT\n  {output}\n"
                          "  Human summary on a TTY; JSON when piped. Force with --human / --json.\n\n"
-                         f"COMMON FOLLOW-UPS\n  {follow}")
+                         f"COMMON FOLLOW-UPS\n  {follow}"
+                         f"{guide_section}")
         parser.add_argument("--help-all", action=HelpAllAction, nargs=0,
                             help="show all options, including advanced groups, and exit")
     root.add_argument("--help-all", action=HelpAllAction, nargs=0,

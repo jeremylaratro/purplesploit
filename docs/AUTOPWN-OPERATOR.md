@@ -1,64 +1,80 @@
 # Autopwn from the operator CLI
 
-Run a fenced dry plan with the low-privilege account you already have:
+Use `autopwn` to plan — and, when explicitly authorized, execute — an adaptive,
+fenced multi-hop capability path toward a goal. It probes current conditions,
+chooses an eligible hop, verifies the hop's receipt and rollback, rescans under
+any credential it gains, and repeats until the goal is reached or the run is
+bounded out. The default is a read-only dry plan; execution is gated behind an
+explicit scope fence and a typed risk acceptance.
 
-```sh
-purplesploit-validate autopwn --domain <domain> --dc-ip <dc-ip> \
-  --user <user> --password <password> \
-  --scope <dc-ip>,<ca-host>,<share-host> --scope-domain <domain> \
-  --output <run-dir>
-```
+## When to use this (vs. the other commands)
 
-Then use the same engagement settings to execute the discovered path:
+- Use `autopwn` for **adaptive multi-hop** validation: you want the engine to
+  discover and chain hops, rescanning after each identity gain.
+- Use `run` to prove **one** known technique against its primary object.
+- Use `discover` for **read-only** recon to choose techniques (it never executes
+  hops or changes identity).
+- Use `chain` to bind a **fixed** set of known targets into a path you specify.
+- Use `pipeline` for the legacy aranum-then-validate workflow.
 
-```sh
-purplesploit-validate autopwn --domain <domain> --dc-ip <dc-ip> \
-  --user <user> --password <password> \
-  --scope <dc-ip>,<ca-host>,<share-host> --scope-domain <domain> \
-  --output <run-dir> --execute --yes --allow-destructive
-```
+Reach for `autopwn` when you have a starting credential and an authorized scope
+and want a goal-directed path rather than a single proof.
 
-The execution command asks for typed risk acceptance. Add `--dangerous` only
-for an unattended run that has already accepted that warning. The execution
-loop probes current conditions, chooses an eligible hop, verifies its receipt
-and rollback, and scans again under a gained credential. It collects fresh
-DC-only BloodHound path data for each authenticated identity by default;
-temporary archives are removed. `--max-hops` and `--max-time` bound the run.
-The report lists each attempted hop and whether the goal was reached.
+## Inputs
 
-Successful mutating hops clean up by default. To keep proved access for later
-manual or automated use, add `--retain-access` to the execution command. The
-report records `access_lifecycle: retain` and marks retained hops with
-`rollback: retained`; it never labels intentional retention as verified
-cleanup. A failed hop or interruption still attempts cleanup. The current
-retention adapters cover ADCS ESC1, ESC2, ESC3, ESC5, ESC6, ESC10, ESC13,
-ESC14, and ESC15, plus ADD-MEMBER group membership. Other mutating techniques are
-skipped before their first write in retain mode and emit
-`retention_unsupported`.
+Invoke `purplesploit-validate autopwn`; the equivalent entry point is
+`purplesploit-cli validate autopwn`.
 
-For an automated chain whose gained credentials and share loot should not
-persist, add `--proof-only` to the execution command. The engine can use gained
-credentials and SHARE-LOOT findings during that invocation, but keeps their
-private stores in a temporary directory and removes it when execution ends,
-including on interruption. An existing credential store stays intact, and a
-selected `--as-cred` entry is copied into the temporary store for the run.
-`--proof-only` conflicts with `--retain-access`. Receipts and the public audit
-remain in `--output`; operator-supplied input files and tool-specific artifacts
-outside those private stores are outside this cleanup contract. For a single
-technique where no credential handoff is needed, `--no-collect-creds` also
-prevents credential collection.
+- **Connection / credentials:** `--domain`, `--dc-ip` (plus `--kdc-host`,
+  `--dns-server` as needed); authenticate with `--user` + `--password`/`--hash`/
+  `--aes-key`, or `--as-cred <principal@domain|index>` from the private store. A
+  run may start without a user if in-scope share content yields a usable
+  credential.
+- **Scope fence (required for execution):** `--scope HOST,...` (repeatable) and/or
+  `--scope-domain DOMAIN,...`; `--scope-enumerate DOMAIN` materializes computer
+  hosts via an explicitly fenced DC. The fence applies to every dispatched
+  destination. No lab hosts, accounts, or credentials are built in.
+- **Goal:** `--goal` (default `S_DA`). Valid values include `S0_user_creds`,
+  `S_DA`, `S_acl_control`, `S_ca_signing_key`, `S_domain_hashes`,
+  `S_rbcd_write`, `da_creds`, `dc_tgt`, `krbtgt`, and `cert:HOST,...` among
+  others (`autopwn --help` lists the full set).
+- **Bounds:** `--max-hops` and `--max-time` bound the run.
+- **BloodHound:** fresh DC-only path data is collected per authenticated identity
+  by default; `--no-bloodhound-rescan` disables it when the collector is
+  unavailable, and `--bloodhound-zip <archive>` uses an operator-owned snapshot.
+- **Public selectors:** `--param TECHNIQUE.KEY=VALUE` (repeatable; public
+  selectors only, no secrets or private paths); see `run TECHNIQUE --explain`.
 
-For ADD-MEMBER, a positive `memberOf` readback is required before membership
-is retained. When the added member is the operator account and authentication
-uses a password or NT hash, autopwn rescans that same account with fresh
-authentication. A retained membership for another account stays available
-for manual use, but does not cause the current account to rescan. A selected
-Kerberos cache is not rescanned for new group rights because its ticket may
-carry the earlier group state. Retained AD membership is a directory change;
-it is not a new entry in `creds list`.
+## Workflow
 
-Retained PFX and Kerberos ticket material is saved in the private credential
-store and can be inspected by metadata without exposing its value:
+1. **Dry plan** (read-only) with the low-privilege account you already have:
+
+   ```sh
+   purplesploit-validate autopwn --domain <domain> --dc-ip <dc-ip> \
+     --user <user> --password <password> \
+     --scope <dc-ip>,<ca-host>,<share-host> --scope-domain <domain> \
+     --output <run-dir>
+   ```
+
+2. Review the planned path and the hops it proposes.
+3. **Execute** the discovered path with the same engagement settings plus the
+   execution gate (see Safety):
+
+   ```sh
+   purplesploit-validate autopwn --domain <domain> --dc-ip <dc-ip> \
+     --user <user> --password <password> \
+     --scope <dc-ip>,<ca-host>,<share-host> --scope-domain <domain> \
+     --output <run-dir> --execute --yes --allow-destructive
+   ```
+
+4. Read the report: each attempted hop, its receipt, and whether the goal was
+   reached. Use `creds list --output <run-dir>` to inspect any recovered or
+   retained credentials for later use.
+
+## Worked examples
+
+Inspect retained PFX/ticket material by metadata without exposing its value, then
+start a follow-up execution from a stored credential:
 
 ```sh
 purplesploit-validate creds list --output <run-dir>
@@ -69,28 +85,62 @@ purplesploit-validate autopwn --execute --yes --allow-destructive \
   --output <run-dir> --as-cred <store-index>
 ```
 
-Use the same output directory or specify the same `--cred-store-dir` on each
-invocation. A retained certificate or ticket has its own expiry and can be
-revoked by the CA; the store preserves bearer bytes, while the issuing command
-also leaves its original files in the run directory with mode `0600`.
-`creds export` creates a new `0600` PFX or cache file and refuses an existing
-path. ESC10 retains a Schannel-proved PFX after restoring the account UPN;
-that PFX is available for manual certificate authentication. It is not
-selected by `--as-cred`, which currently accepts password, hash, AES key,
-and Kerberos cache credentials.
-Selecting a stored Kerberos ticket also authenticates subsequent NetExec
-discovery probes and SMB share searches, so the same ticket can be used for
-`run SHARE-LOOT --as-cred <principal@domain> --target <share-host>`.
-For an IP target, the operator host must resolve it to a DNS name so the SMB
-Kerberos service ticket uses the host name; otherwise the reader fails closed.
+Search an in-scope NFS export instead of SMB during the run:
 
-Use `--share-protocol nfs` to search an in-scope NFS export; SMB is the default
-share transport. A run may start without `--user` and `--password` if in-scope
-share content yields a usable credential. Use `--as-cred <principal@domain>`
-to start an execution from an existing private credential store entry.
-`--no-bloodhound-rescan` disables automatic graph collection when the
-collector is unavailable. `--bloodhound-zip <archive>` uses an operator-owned
-graph snapshot instead.
+```sh
+purplesploit-validate autopwn --execute --yes --allow-destructive \
+  --domain <domain> --dc-ip <dc-ip> --scope <share-host> --scope-domain <domain> \
+  --output <run-dir> --share-protocol nfs
+```
 
-The host and domain fence applies to each dispatched destination. No lab
-hosts, accounts, templates, or credentials are built into the command.
+Use the same `--output` (or the same `--cred-store-dir`) on each invocation so the
+private store is shared across hops.
+
+## Output & proof
+
+The report lists each attempted hop and whether the goal was reached, with a
+proof receipt and rollback status per hop. A terminal gets a readable summary;
+piped output defaults to JSON (force with `--human` / `--json`). Proof receipts
+are secret-free.
+
+- **Access lifecycle.** Successful mutating hops clean up by default. Add
+  `--retain-access` to keep proved access for later use; the report records
+  `access_lifecycle: retain` and marks retained hops `rollback: retained` — it
+  never labels intentional retention as verified cleanup. A failed or interrupted
+  hop still attempts cleanup. Retention adapters cover ADCS ESC1, ESC2, ESC3,
+  ESC5, ESC6, ESC10, ESC13, ESC14, and ESC15, plus ADD-MEMBER group membership;
+  other mutating techniques are skipped before their first write in retain mode
+  and emit `retention_unsupported`.
+- **Ephemeral credentials.** `--proof-only` lets the run use gained credentials
+  and SHARE-LOOT findings during that invocation but keeps their private stores
+  in a temporary directory removed when execution ends (including on
+  interruption); an existing store stays intact, and a selected `--as-cred` entry
+  is copied into the temporary store for the run. `--proof-only` conflicts with
+  `--retain-access`. `--no-collect-creds` prevents credential collection for a
+  single technique where no handoff is needed.
+- **Retained material details.** Retained PFX and Kerberos tickets are saved in
+  the private store and inspectable by metadata; `creds export` writes a new
+  `0600` file and refuses an existing path. ESC10 retains a Schannel-proved PFX
+  after restoring the account UPN (available for manual certificate auth; not
+  selected by `--as-cred`, which accepts password, hash, AES key, and Kerberos
+  cache credentials). For ADD-MEMBER, a positive `memberOf` readback is required
+  before membership is retained; a retained membership is a directory change, not
+  a new `creds list` entry.
+
+## Safety
+
+- **Execution is gated.** `--execute` auto-executes mutating AD techniques and
+  requires **all** of `--yes`, `--allow-destructive`, and a scope fence, **plus** a
+  typed risk acceptance. Add `--dangerous` only for an unattended run that has
+  already accepted that warning. Without these, autopwn produces a dry plan.
+- **Each destructive operation still prints a loud warning** — nothing is a silent
+  bypass.
+- **Kerberos targets by name.** For an IP target the operator host must resolve it
+  to a DNS name so the SMB Kerberos service ticket uses the host name; otherwise
+  the reader fails closed.
+- **Scope only owned assets.** The host/domain fence applies to each dispatched
+  destination; stay within the authorized owned-lab scope.
+
+See `run TECHNIQUE --explain` for per-technique inputs, and the integration guides
+(`FLEET-PRIVESC`, `SECRETS-SCAN`, `MANSPIDER`, `ARANUM-ENUM`) for the backends a
+path may use.
