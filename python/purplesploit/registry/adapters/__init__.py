@@ -3,6 +3,7 @@ from .executor_adapter import ExecutorCapabilityAdapter
 from .module_adapter import ModuleCapabilityAdapter
 from .aranum_spike import AranumEnumCapabilityAdapter
 from .aranum import AranumNetworkEnumProvider, AranumPrivescEnumProvider
+from .secrets_scan import SecretsScanProvider
 
 __all__ = [
     "ExecutorCapabilityAdapter",
@@ -10,4 +11,5 @@ __all__ = [
     "AranumEnumCapabilityAdapter",
     "AranumNetworkEnumProvider",
     "AranumPrivescEnumProvider",
+    "SecretsScanProvider",
 ]

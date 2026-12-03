@@ -11,6 +11,11 @@ out-of-band store (the loot). Categories are public labels; they never embed a v
 
 Design: high-signal, low-false-positive (owner: "curated secrets-first"); a broad pack
 is a future opt-in rule set. Rules are data, so the pack is swappable/extensible.
+
+SECRETS-SCAN (``registry/adapters/secrets_scan.py``) is a second, transport-agnostic
+consumer of this SAME pack: every candidate file any of its three readers (mounted/
+local path, winrm, ssh) fetches is scored through ``filename_findings``/
+``content_findings`` unchanged, so all three transports apply IDENTICAL rules.
 """
 from __future__ import annotations
 
@@ -37,6 +42,14 @@ _FILENAME_RULES: list[tuple[re.Pattern, str, bool]] = [
     (re.compile(r"(^|[\\/])groups\.xml$"), "gpp_groups", True),     # SYSVOL GPP cpassword
     (re.compile(r"(^|[\\/])\.aws[\\/]credentials$|(^|[\\/])\.git-credentials$"), "cloud_or_vcs_creds", True),
     (re.compile(r"(^|[\\/])vnc\.ini$|\.rdp$|(^|[\\/])\.pgpass$|(^|[\\/])\.my\.cnf$"), "service_config_creds", True),
+    # Common config/token/key classes (SECRETS-SCAN): the usual non-AD places a
+    # stray credential or API token ends up, shared by every transport.
+    (re.compile(r"(^|[\\/])\.netrc$"), "netrc_creds", True),
+    (re.compile(r"(^|[\\/])\.npmrc$"), "npm_token", True),
+    (re.compile(r"(^|[\\/])\.dockercfg$|(^|[\\/])\.docker[\\/]config\.json$"), "docker_registry_creds", True),
+    (re.compile(r"(^|[\\/])\.kube[\\/]config$|(^|[\\/])kubeconfig$"), "kube_config", True),
+    (re.compile(r"\.tfvars$|(^|[\\/])terraform\.tfstate$"), "terraform_state_or_vars", True),
+    (re.compile(r"(^|[\\/])\.htpasswd$"), "htpasswd_hash", True),
     (re.compile(r"(password|passwd|secret|creds|credential)"), "suggestive_name", True),
 ]
 
@@ -52,10 +65,28 @@ _CONTENT_RULES: list[tuple[re.Pattern, str]] = [
     # match prefixed fields too (db_password=, user_passwd:, pwd=) -- no leading \b,
     # require a 2+ char value so a bare "password=" placeholder is not a hit.
     (re.compile(rb"(?i)pass(?:word|wd)?\s*[=:]\s*\S{2,}"), "password_assignment"),
+    # Common config/token/key classes (SECRETS-SCAN): high-signal, curated --
+    # mirrors the filename additions above, applied to fetched content.
+    (re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "jwt_token"),
+    (re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{36,255}\b"), "github_token"),
+    (re.compile(rb"\bglpat-[A-Za-z0-9_-]{20,}\b"), "gitlab_token"),
+    (re.compile(rb"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"), "slack_webhook_url"),
+    (re.compile(rb"\bsk_(?:live|test)_[A-Za-z0-9]{10,}\b"), "stripe_api_key"),
+    (re.compile(rb"(?i)AccountKey=[A-Za-z0-9+/]{40,}={0,2}"), "azure_storage_account_key"),
+    (re.compile(rb"(?i)://[^/\s:@]{2,}:[^/\s@]{3,}@[^/\s]+"), "basic_auth_in_url"),
 ]
 
 # file-extension hint: skip CONTENT-scanning obvious binaries we don't fetch by name
 _BINARY_EXT = re.compile(r"\.(exe|dll|msi|cab|zip|7z|gz|tar|png|jpe?g|gif|ico|pdf|mp[34]|avi|iso|vhdx?|vmdk)$")
+
+
+def all_categories() -> list[str]:
+    """Every PUBLIC rule-class label this pack can emit (filename + content
+    rules). A capability (e.g. SECRETS-SCAN) uses this to advertise its rule
+    coverage without reaching into the rule tables directly -- the labels
+    themselves are fixed code constants, never provider/target text."""
+    cats = {cat for _, cat, _ in _FILENAME_RULES} | {cat for _, cat in _CONTENT_RULES}
+    return sorted(cats)
 
 
 def filename_findings(path: str) -> list[Finding]:

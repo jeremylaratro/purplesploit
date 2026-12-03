@@ -24,10 +24,10 @@ from .spec import (CapabilitySpec, PreparedCapability, JobResult, make_job_resul
 from .registry import CapabilityRegistry
 from .loader import (build_registry, register_validation_executors,
                      register_framework_modules, register_aranum_spike,
-                     register_aranum)
+                     register_aranum, register_secrets_scan)
 from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
                        AranumEnumCapabilityAdapter, AranumNetworkEnumProvider,
-                       AranumPrivescEnumProvider)
+                       AranumPrivescEnumProvider, SecretsScanProvider)
 
 __all__ = [
     # schema
@@ -46,8 +46,9 @@ __all__ = [
     # loader
     "build_registry", "register_validation_executors",
     "register_framework_modules", "register_aranum_spike", "register_aranum",
+    "register_secrets_scan",
     # adapters
     "ExecutorCapabilityAdapter", "ModuleCapabilityAdapter",
     "AranumEnumCapabilityAdapter", "AranumNetworkEnumProvider",
-    "AranumPrivescEnumProvider",
+    "AranumPrivescEnumProvider", "SecretsScanProvider",
 ]
