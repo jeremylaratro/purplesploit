@@ -5,6 +5,16 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.1.0] - 2026-12-03
+
+### Added
+- **Hybrid discover** — `discover --aranum` runs the native IOC25 technique probing *and* aranum's full recursive enumeration (auto-enum + iterative-enum passes), merging coded aranum findings into a separate, de-duplicated section (requires `--nmap` or `--findings-json`; discover never starts its own nmap).
+- **`purplesploit-cli registry`** — `list` / `explain` / `run` over the shared execution broker, bringing the CLI to parity with the TUI and web; fleet-privesc, secrets-scan, and aranum capabilities are now runnable from all three surfaces.
+- **Operator guides** for the new integrations: FLEET-PRIVESC, SECRETS-SCAN, MANSPIDER, ARANUM-ENUM.
+
+### Fixed
+- **auto-enum robustness** — the aranum enumeration path is now fail-closed: subprocesses are bounded (process-group kill on timeout), and a non-zero exit / timeout / missing / empty / malformed artifact yields a coded inconclusive result instead of a dangling findings path, a crash, or a fabricated finding.
+
 ## [8.0.0] - 2026-12-03
 
 ### Changed (breaking)
