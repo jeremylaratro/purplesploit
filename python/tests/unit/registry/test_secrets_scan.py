@@ -593,7 +593,7 @@ def test_build_registry_include_secrets_scan_wiring(tmp_path):
 def test_describe_metadata_lists_transports_and_rule_classes():
     reg = _reg()
     spec = reg.describe("validation/SECRETS-SCAN")
-    assert spec.metadata["transports"] == ["local_path", "winrm", "ssh"]
+    assert spec.metadata["transports"] == ["local_path", "winrm", "ssh", "manspider"]
     assert set(spec.metadata["rule_classes"]) >= {
         "jwt_token", "github_token", "gitlab_token", "slack_webhook_url",
         "stripe_api_key", "azure_storage_account_key", "basic_auth_in_url",

@@ -1,5 +1,5 @@
-"""SECRETS-SCAN -- one secret-safe redaction/detection layer over three bounded
-file-access transports (mounted/local path, winrm, ssh).
+"""SECRETS-SCAN -- one secret-safe redaction/detection layer over bounded
+file-access transports (mounted/local path, winrm, ssh, manspider).
 
 Every transport fetches candidate ``(path, bytes)`` pairs through its own
 bounded reader, then feeds them through the EXACT SAME
@@ -20,8 +20,9 @@ bounded reader, then feeds them through the EXACT SAME
   base64-shipped / nonce-framed / remote-bounded pattern in
   :mod:`purplesploit.registry.adapters.aranum`.
 
-A fourth, SMB content-spider transport is a separate later task and is
-deliberately NOT built here.
+* ``manspider`` invokes the optional external CLI in a private HOME, then feeds
+  its downloaded loot through the existing ``local_path`` scanner. No MANSPIDER
+  package code is imported; its output and command-line logs are never public.
 
 Hardening common to the remote transports (round-1 review of PR #341): every
 ``nxc`` run gets a private per-run ``NXC_PATH`` (the framed records are
@@ -49,17 +50,18 @@ from contextlib import ExitStack
 from dataclasses import replace
 from typing import Any, Optional
 
+from . import _secrets_scan_manspider as manspider_transport
 from . import _secrets_scan_ssh as ssh_transport
 from ._secrets_scan_common import (ScanBounds, ScanSession, isolated_nxc_env,
                                    relative_path)
 from ..schema import CanonicalParamSpec, SOURCE_VALIDATION
 from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
                     JobResult, Runtime, make_job_result, provider_guard,
-                    ProviderError)
+                    ProviderError, InputValidationError)
 from ...validation.executors import loot_rules, onhost_search
 from ...validation.executors import mount_reader
 
-_TRANSPORTS: tuple[str, ...] = ("local_path", "winrm", "ssh")
+_TRANSPORTS: tuple[str, ...] = ("local_path", "winrm", "ssh", "manspider")
 _DEFAULTS = ScanBounds()
 
 # A remote host/username is passed to nxc as a bare argv word: a leading "-"
@@ -160,27 +162,32 @@ def _schema() -> list[CanonicalParamSpec]:
     return [
         CanonicalParamSpec(name="transport", kind="str", required=True,
                            choices=_TRANSPORTS,
-                           description="Bounded reader to use (one detection pass behind all three).",
+                           description="Bounded reader to use (one shared detection pass).",
                            rationale="SAME loot_rules pack scores every transport identically.",
                            source=SOURCE_VALIDATION),
         CanonicalParamSpec(name="target_host", kind="target_host", required=False,
-                           description="Remote host (winrm/ssh transports only).",
+                           description="Single remote host (winrm/ssh/manspider).",
                            source=SOURCE_VALIDATION),
-        CanonicalParamSpec(name="root", kind="path", required=True,
-                           description="Root directory to scan (local path, absolute POSIX "
-                                       "path for ssh, Windows drive path for winrm).",
+        CanonicalParamSpec(name="root", kind="path", required=False,
+                           description="Required except for manspider: local path, absolute POSIX "
+                                       "path for ssh, Windows drive path for winrm.",
                            source=SOURCE_VALIDATION),
         CanonicalParamSpec(name="username", kind="str", required=False,
-                           description="Remote auth username (winrm/ssh).",
+                           description="Remote auth username (winrm/ssh/manspider).",
                            source=SOURCE_VALIDATION),
         CanonicalParamSpec(name="password", kind="str", required=False, secret=True,
-                           description="Remote auth password (winrm/ssh).",
+                           description="Remote auth password (winrm/ssh/manspider).",
                            source=SOURCE_VALIDATION),
         CanonicalParamSpec(name="nt_hash", kind="str", required=False, secret=True,
-                           description="Remote auth NT hash (winrm, or ssh via nxc -H).",
+                           description="Remote auth NT hash (winrm/ssh/manspider).",
                            source=SOURCE_VALIDATION),
         CanonicalParamSpec(name="domain", kind="str", required=False,
-                           description="Auth domain (winrm).", source=SOURCE_VALIDATION),
+                           description="Auth domain (winrm/manspider).", source=SOURCE_VALIDATION),
+        CanonicalParamSpec(name="dc_ip", kind="ip", required=False,
+                           description="Domain controller IP (manspider).", source=SOURCE_VALIDATION),
+        CanonicalParamSpec(name="threads", kind="int", required=False, default=4,
+                           description="MANSPIDER threads (clamped to 1..16).",
+                           source=SOURCE_VALIDATION),
         CanonicalParamSpec(name="max_depth", kind="int", required=False,
                            default=_DEFAULTS.max_depth,
                            description="Maximum directory depth.", source=SOURCE_VALIDATION),
@@ -203,7 +210,7 @@ def _schema() -> list[CanonicalParamSpec]:
 
 
 class SecretsScanProvider(CapabilityProvider):
-    """Secret-safe, transport-agnostic secrets scan (local path / winrm / ssh)."""
+    """Secret-safe scan over local path / winrm / ssh / optional manspider."""
 
     @property
     def id(self) -> str:
@@ -214,7 +221,7 @@ class SecretsScanProvider(CapabilityProvider):
             id=self.id, name="SECRETS-SCAN", category="loot",
             surface_kind="technique", execution_mode="sync",
             description="Bounded secret/credential scan over a shared loot_rules "
-                       "pack across local-path/winrm/ssh transports.",
+                       "pack across local-path/winrm/ssh/manspider transports.",
             cred_requirements=("username", "credential"),
             coarse_params=(),
             metadata={
@@ -243,6 +250,7 @@ class SecretsScanProvider(CapabilityProvider):
             "password": cred.get("password"),              # SECRET -> private only
             "nt_hash": cred.get("nt_hash") or cred.get("hash"),  # SECRET -> private only
             "domain": cred.get("domain"),
+            "dc_ip": cred.get("dc_ip") or tgt.get("dc_ip"),
         }
         prebound = {k: v for k, v in prebound.items() if v is not None}
         bound = []
@@ -259,6 +267,9 @@ class SecretsScanProvider(CapabilityProvider):
             values = {p.name: (prebound.get(p.name) if prebound.get(p.name) is not None
                                else p.default) for p in bound}
             values.update(provided)
+            if (str(values.get("transport") or "").strip().lower() != "manspider"
+                    and not values.get("root")):
+                raise InputValidationError("root: a value is required")
             return self._run(values, runner, authorizer, output_dir=output_dir)
 
         return PreparedCapability(spec, bound, execute,
@@ -273,7 +284,7 @@ class SecretsScanProvider(CapabilityProvider):
 
         if transport not in _TRANSPORTS:
             return self._inconclusive(transport or "unknown", host, "unsupported_transport")
-        if not root:
+        if transport != "manspider" and not root:
             return self._inconclusive(transport, host, "no_root")
 
         # Validate EVERY operator-supplied word that will reach a command line
@@ -299,7 +310,8 @@ class SecretsScanProvider(CapabilityProvider):
                 return make_job_result(
                     self.id, "technique", "incomplete",
                     public={"capability_id": self.id, "status": "incomplete",
-                            "transport": transport, "target_host": host,
+                            "transport": transport,
+                            **({"target_host": host} if transport != "manspider" else {}),
                             "error_code": "gate_denied"})
 
         bounds = ScanBounds.clamp(values)
@@ -310,6 +322,8 @@ class SecretsScanProvider(CapabilityProvider):
             return self._run_local(root, session)
         if transport == "winrm":
             return self._run_winrm(host, root, cred, runner, session, output_dir)
+        if transport == "manspider":
+            return manspider_transport.run(self, host, cred, values, runner, session, output_dir)
         return self._run_ssh(host, root, cred, runner, session, output_dir)
 
     @staticmethod
@@ -319,6 +333,9 @@ class SecretsScanProvider(CapabilityProvider):
         the public code (``invalid_target_host`` / ``invalid_username``)."""
         if transport == "local_path":
             return None                      # opened descriptor-anchored by _ContainedDir
+        if transport == "manspider":
+            reason = _target_error(host, username)
+            return ("target", reason) if reason else None
         if not isinstance(root, str):
             return ("root", "root_invalid")
         if transport == "ssh":
@@ -571,7 +588,9 @@ class SecretsScanProvider(CapabilityProvider):
         return make_job_result(
             self.id, "technique", "inconclusive",
             public={"capability_id": self.id, "status": "inconclusive",
-                    "transport": transport, "target_host": host, "error_code": code},
+                    "transport": transport,
+                    **({"target_host": host} if transport != "manspider" else {}),
+                    "error_code": code},
             private=private)
 
     def _envelope(self, transport: str, host, status: str, session: ScanSession,
