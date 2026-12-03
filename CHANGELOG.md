@@ -5,6 +5,28 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.0.0] - 2026-12-03
+
+### Changed (breaking)
+- **Console entrypoints consolidated to 3 commands**: `purplesploit-cli`, `purplesploit-tui`, `purplesploit-web`. The former `purplesploit`, `purplesploit-api`, `purplesploit-legacy-api`, `purplesploit-report`, `purplesploit-validate`, `purplesploit-playbook`, and `purplesploit-validate-web` remain for one release as deprecated aliases that print a warning and forward.
+
+### Added
+- **Unified capability registry / routing engine** — one `describe()/prepare()/submit()` contract over both the module framework and the IOC25 validation engine, with an enforced secret-safe public/private boundary; the CLI, TUI, and web all drive the same registry (new capabilities appear on every surface automatically).
+- **Web backbone + execution broker** — a single composition root with engagement-policy / authorizer / destructive-confirmation gates; insecure-by-default web portal with opt-in `--secure`.
+- **aranum vendored** under `purplesploit/` (wheel-safe) exposing network-enum and single-host privesc-enum as registry capabilities.
+- **Fleet privesc-audit engine** (`aranum/fleet-privesc`) — audits 100+ hosts over SSH/WinRM, de-duplicated and severity-ranked so signal isn't drowned in noise.
+- **Unified secrets scanner** (`SECRETS-SCAN`) over mounted-share, SSH, and WinRM, with an optional MANSPIDER SMB content-spider backend; proof.v1 secret-free.
+- **CLI / TUI / web parity** — registry catalog browsing, `run --list` and `run <TECH> --explain`, and parameter/credential forms on every surface.
+
+### Fixed
+- `discover --proposals` now prints each proposal's id and a copyable `run ... --proposal <id>` command (the documented follow-up path was previously a dead-end count).
+- SHARE-LOOT mount usability (sudo-elevated mount, repeatable `--share-local-path`) and SMB mount hardening; web auth/origin handling; and 10 TUI console bugs.
+
+### Security
+- Secrets never enter receipts, logs, or HTTP responses across the registry, broker, and every scanner transport; hardened mount/scan containment (TOCTOU, symlink, argument-injection); AGPL MANSPIDER incorporated at arm's length (subprocess-only, optional extra).
+
+_Releases 7.0.0–7.6.0 were interim and are omitted here; see the git history and PRs #334–#346._
+
 ## [6.9.0] - 2026-01-29
 
 ### Added
