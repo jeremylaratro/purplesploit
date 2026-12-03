@@ -5,6 +5,15 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.1.2] - 2026-12-03
+
+### Added
+- **CLI → guide pointers** — `discover`, `run`, and `autopwn` help now end with a `FULL GUIDE: docs/<CMD>-OPERATOR.md` pointer so the narrative walkthroughs are reachable from `--help`, not only on disk. A command with no guide omits the pointer (enforced by test).
+
+### Changed
+- **`AUTOPWN-OPERATOR.md` rewritten** to the same 7-section structure as the discover/run guides (purpose, when-to-use, inputs, workflow, worked examples, output/proof, safety), preserving every verified flag and the retention / proof-only cleanup contract.
+- **UX closure record extended** (`docs/ux/VALIDATE-SURFACE-UX-CLOSURE-03DEC2026.md`, Part F) — full review coverage confirmed against the live CLI; documents that the lone `test_kali_release_bundle` failure is a `PYTHONPYCACHEPREFIX` test-harness artifact (the builder is correct and unmodified), and the full `tests/unit` suite is green under the corrected invocation.
+
 ## [8.1.1] - 2026-12-03
 
 ### Added
