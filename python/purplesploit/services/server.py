@@ -21,7 +21,8 @@ from purplesploit.services.security import (
 )
 
 
-def _mount_web_surfaces(app, framework, services, data_dir: Path) -> None:
+def _mount_web_surfaces(app, framework, services, data_dir: Path, *,
+                        enforce_policy: bool = False) -> None:
     """Make this ONE app the composition root: mount the validation router and the
     registry-driven surface (broker) on it, under the SAME ``ApplicationSecurity``
     middleware ``create_app`` already installed. S2a wiring -- the web UI (S3) and
@@ -38,11 +39,15 @@ def _mount_web_surfaces(app, framework, services, data_dir: Path) -> None:
     validation_service = ValidationService(websvc_dir)
     app.include_router(create_validation_router(validation_service))
 
-    # Registry-driven surface: ONE broker over BOTH worlds, sharing the app's
-    # PolicyEngine so engagement authorization is enforced when an engagement_id is
-    # supplied. The credential store is shared with the validation surface.
+    # Registry-driven surface: ONE broker over BOTH worlds. Per the owner's
+    # insecure-by-default directive AND the security review, the broker's engagement
+    # PolicyEngine is DISABLED by default (the broker's enforced mode is
+    # fail-closed-or-off; complete per-capability destination enforcement is a future
+    # hardening sprint). Enforced authorization is opt-in via ``enforce_policy``
+    # (PURPLESPLOIT_ENFORCE_POLICY), and only then uses the app's PolicyEngine.
     registry = build_registry(framework)
-    broker = ExecutionBroker(registry, policy=services.policy)
+    broker_policy = services.policy if enforce_policy else None
+    broker = ExecutionBroker(registry, policy=broker_policy)
     surface = RegistrySurface(broker, framework, websvc_dir)
     app.include_router(create_registry_router(surface))
 
@@ -77,6 +82,7 @@ def build_application(
     agent_records: dict | None = None,
     bind_host: str | None = None,
     insecure: bool = False,
+    enforce_policy: bool | None = None,
 ):
     """Build the supported service -- the ONE composition root. No listener is started.
 
@@ -143,8 +149,11 @@ def build_application(
             TokenAuthority(api_token),
             audit=SecurityAuditLog(root / "application" / "security-audit.jsonl", services.redactor),
         )
+    if enforce_policy is None:
+        enforce_policy = str(os.getenv("PURPLESPLOIT_ENFORCE_POLICY", "")).strip().lower() \
+            in {"1", "true", "yes", "on"}
     app = create_app(services, security)
-    _mount_web_surfaces(app, framework, services, root)
+    _mount_web_surfaces(app, framework, services, root, enforce_policy=bool(enforce_policy))
     return app
 
 

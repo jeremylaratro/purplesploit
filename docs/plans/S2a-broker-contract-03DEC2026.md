@@ -54,15 +54,19 @@ returns a `PublicJobResult`; never raises** (one outer guard records unexpected
 detail to the private diagnostic sink and returns a fixed `run_failed` code —
 HIGH-5). Gates, fail-closed:
 
-1. **Destructive-confirmation gate.** If `describe().metadata["destructive"] is True`
-   or `["mutating"] is True` and `confirm_destructive is True` is **not** satisfied
-   (STRICT — a truthy string/int does not confirm, HIGH-2) ⇒ safe *incomplete*
-   (`reason="destructive_unconfirmed"`), nothing runs. Module posture is unknown at
-   `describe` time (`None`), so modules are governed instead by the risk-based
-   `PolicyEngine`. When confirmed for a **mutating/destructive technique**, the broker
-   lifts `allow_destructive` on a *per-run* `ValidationConfig` copy only (shared base
-   untouched) so the engine's own fail-closed `DestructiveConfirmationProvider` can
-   proceed.
+1. **Destructive-confirmation gate.** A capability is treated as destructive/mutating
+   when `describe().metadata["destructive"]`/`["mutating"] is True` **or** it is a
+   known dynamic-variant-mutating technique (`_VARIANT_MUTATING`, currently
+   `{"NTLM-RELAY"}` — statically `mutating=False` but `mutating_for(mode=ldap_rbcd)`
+   mutates; the broker gates on static metadata before inputs resolve, so this set is
+   the fail-safe — HIGH-1). If so and `confirm_destructive is True` is **not**
+   satisfied (STRICT — a truthy string/int does not confirm, HIGH-2) ⇒ safe
+   *incomplete* (`reason="destructive_unconfirmed"`), nothing runs. Module posture is
+   unknown at `describe` time (`None`), so modules are governed instead by the
+   risk-based `PolicyEngine`. When confirmed for a mutating/destructive technique, the
+   broker lifts `allow_destructive` on a *per-run* `ValidationConfig` copy only (shared
+   base untouched) so the engine's own fail-closed `DestructiveConfirmationProvider`
+   can proceed.
 2. **Validation authorizer gate** (technique world). An **explicit**
    `runtime.authorizer` is REQUIRED (HIGH-1 — a missing one ⇒
    `reason="authorizer_required"`, no implicit `AuthorizedLabProvider(True)`). Only
@@ -72,19 +76,29 @@ HIGH-5). Gates, fail-closed:
 3. **Engagement authorization.** Bound to the invocation AFTER `prepare`, so policy
    sees the EFFECTIVE execution state (BLOCKER-1/2):
    - **3a target-conflict:** a submitted PRIMARY target (module `RHOST/TARGET/URL/…`
-     or a technique `target_host` param) that disagrees with the authorized target
-     context ⇒ `reason="target_conflict"` (rejects authorize-one / run-another).
-   - **3b policy:** whenever `policy` is configured AND `policy.enforce` is true,
-     EVERY run is authorized — policy is NOT skipped on a missing `engagement_id`
-     (that fails closed via the policy's own `missing_engagement`, BLOCKER-1). The
-     `ExecutionRequest` carries a **registry-owned risk** (`destructive→critical`,
-     `mutating→high`, else the name-heuristic floor — HIGH-3), `side_effects`, the
-     optional `approval_id`, and is authorized against EVERY effective target derived
-     from module inputs + target context + credential domain/dc_ip + the
-     `ValidationConfig` dc_ip/domain + bound `target_host` params (BLOCKER-2). A
-     `PolicyViolation` ⇒ safe incomplete (`reason="policy_denied"`, `code=<code>`). The
-     reservation is taken immediately before `submit` and always released
-     (exception-safe).
+     or a technique `target_host` param) with ANY value outside the authorized target
+     context ⇒ `reason="target_conflict"`. The check rejects when `submitted − context`
+     is non-empty (a partial `{in_scope, out_of_scope}` overlap is rejected, not only a
+     wholly-disjoint set). Broker-level, runs even with no policy.
+   - **3b policy** (when `policy` is configured AND `policy.enforce` is true): EVERY run
+     is authorized — policy is NOT skipped on a missing `engagement_id` (that fails
+     closed via the policy's own `missing_engagement`, BLOCKER-1). First, the broker
+     **fails closed on any target-bearing input it cannot classify** into the authorized
+     set (`reason="unclassified_target"`) — free-form module target options
+     (`HOSTS`/`TARGET_FILE`/`*PORT*`/… via `_DEST_SIGNAL`, not in `TARGET_KEYS`) and
+     destination-bearing `spn`/`share` technique params — so it NEVER authorizes only
+     the visible subset (BLOCKER-2(b)). Then the `ExecutionRequest` carries a
+     **registry-owned risk** (`destructive→critical`, `mutating`/variant-mutating→high,
+     else the name-heuristic floor — HIGH-3), `side_effects`, the optional
+     `approval_id`, and is authorized against EVERY effective target: module inputs +
+     bound target-key defaults + target context + credential domain/dc_ip + the
+     `ValidationConfig` `dc_ip`/`domain`/`kdc_host`/`dns_server`/`service_auth_host`/
+     `local_auth_host`/`extra_targets` + bound `target_host` params (BLOCKER-2). A
+     `PolicyViolation` ⇒ `reason="policy_denied"`, `code=<code>`. A non-raising return
+     is NOT implicit authorization — a decision without `allowed is True` (or a
+     malformed one) ⇒ `policy_denied`/`code="malformed_decision"` and any reservation it
+     took is released (HIGH-2). The reservation is taken immediately before `submit` and
+     always released (exception-safe).
 
    Policy is skipped ONLY when it is absent (`policy is None`) or explicitly disabled
    (`policy.enforce` false, e.g. `PolicyEngine.disabled()`).
@@ -174,7 +188,12 @@ under a single `ApplicationSecurity`:
   `/api/v1/validation/*`;
 - the registry-driven surface (`registry_api.create_registry_router`) at
   `/api/v1/registry/*`, driven by one `ExecutionBroker` over `build_registry(framework)`,
-  sharing the app's `PolicyEngine` and the validation surface's credential store.
+  sharing the validation surface's credential store. Per the owner's
+  insecure-by-default directive and the security review, the broker's engagement
+  `PolicyEngine` is **DISABLED by default** (lab-open); it is enabled only via
+  `build_application(enforce_policy=True)` / `PURPLESPLOIT_ENFORCE_POLICY`, and only
+  then uses the app's `PolicyEngine`. The composition root injects the explicit
+  production authorizer for technique runs (`AuthorizedLabProvider(config.authorized)`).
 
 It never imports the legacy `api.server.app`. `app.state` exposes `registry`,
 `broker`, `validation` for embedders.
@@ -233,6 +252,36 @@ Structural fixes, each with a proving test in `tests/unit/services/test_broker_s
 - **HIGH-5** — the whole lifecycle is under one outer guard (detail → private
   diagnostic sink, fixed `run_failed` code); reservation cleanup is exception-safe.
 
+Round-2 verification closed a further 1 BLOCKER + 3 HIGH residuals:
+
+- **BLOCKER-2 (round 2)** — effective-target authorization completed + conflict
+  strengthened: (a) `_target_conflict` rejects when `submitted − context` is non-empty
+  (partial overlap), not only a wholly-disjoint set; (b) under enforced policy the
+  broker FAILS CLOSED (`unclassified_target`) on any target-bearing input it cannot
+  classify (free-form module target options, `*PORT*`, `TARGET_FILE`, `spn`/`share`
+  params) rather than authorizing only the visible subset; the `ValidationConfig`
+  destination fields (`kdc_host`/`dns_server`/`service_auth_host`/`local_auth_host`/
+  `extra_targets`) are now folded into the authorized set; (c) the composition root
+  defaults the broker's policy to DISABLED (opt-in via `enforce_policy`).
+- **HIGH-1 (round 2)** — `_VARIANT_MUTATING` (`{"NTLM-RELAY"}`) treats dynamic-variant
+  mutators as mutating/destructive for both the confirmation gate and the risk floor.
+  *Long-term fix (routed separately as an engine change):* correct those executors'
+  STATIC `mutating` metadata to be conservative. Technique ids found with a dynamic
+  `mutating_for` override today: **NTLM-RELAY** only.
+- **HIGH-2 (round 2)** — a non-raising policy return is not implicit authorization:
+  `allowed is True` is required; missing/false/malformed ⇒ `policy_denied` /
+  `malformed_decision`, and any reservation the decision took is released.
+- **HIGH-3 (round 2)** — diagnostic rendering (`_safe_repr`/`_safe_detail`) is itself
+  exception-safe (a raising `__repr__`/`__str__` cannot escape); `run()` can never raise.
+
+**Future hardening sprint (documented limitation).** COMPLETE engagement-scope
+enforcement requires each capability to expose a resolved destination set (all hosts,
+`extra_targets`, KDC/DNS, SPN hosts, Nmap `TARGET_FILE`, and ports). Until then the
+broker's enforced mode is **fail-closed-or-off**: it authorizes only what it can
+classify and refuses the rest (`unclassified_target`), and the default deployment runs
+with the engagement policy OFF. S3/S4 and the engine sprint will add per-capability
+destination resolution.
+
 ## Contract gaps S3 / S4 must know
 
 1. **Destructive is two-layer and strict.** `confirm_destructive is True` is the BROKER
@@ -248,15 +297,18 @@ Structural fixes, each with a proving test in `tests/unit/services/test_broker_s
    `PolicyViolation` becomes a `policy_denied` envelope; anything unexpected becomes a
    fixed `run_failed` error with detail private. The HTTP surface maps missing/invalid
    request shape to a fixed 422 before the broker.
-3. **Policy is enforced, not opt-in** (BLOCKER-1). Whenever the broker has a configured
-   enforcing `PolicyEngine`, EVERY run is authorized and a missing `engagement_id`
-   fails closed (`missing_engagement`). The composition root wires `services.policy`
-   (`PolicyEngine()`, enforce=True), so the registry `/run` surface requires a
-   registered engagement contract + an `engagement_id` (and the contract must include
-   the technique's dc_ip/domain as scope targets). A deliberately lab-open deployment
-   must construct the broker with `policy=None` or `PolicyEngine.disabled()`; the
-   validation-dashboard path (`build_validation_app`) is unchanged and does not route
-   through the broker/policy.
+3. **Policy: fail-closed-or-off.** The composition root defaults the broker's engagement
+   policy to **OFF** (lab-open, owner directive); the default `/run` surface therefore
+   has no engagement scope to under-enforce. When enabled (`enforce_policy=True` /
+   `PURPLESPLOIT_ENFORCE_POLICY`), the broker uses `services.policy` (`PolicyEngine()`,
+   enforce=True): EVERY run is authorized (a missing `engagement_id` fails closed via
+   `missing_engagement`), targets it cannot classify are refused (`unclassified_target`),
+   and the engagement contract must include every effective destination
+   (host + dc_ip/domain + extra_targets/KDC/DNS) as scope rules — so many real
+   capabilities (any with ports/free-form host lists) deliberately fail closed until the
+   future per-capability destination-enumeration sprint lands. The validation-dashboard
+   path (`build_validation_app`) is unchanged and does not route through the
+   broker/policy.
 4. **Credential UPN normalization.** The resolver maps store/supplied identity
    directly; deep UPN/`DOMAIN\\SAM` normalization (`identity.derive_config`,
    `credential_scope` + `KRB5CCNAME`) stays on the validation discover path and is not

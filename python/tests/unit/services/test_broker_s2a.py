@@ -17,6 +17,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from purplesploit.core.module import BaseModule
 from purplesploit.core.policy import PolicyEngine
 from purplesploit.registry import CapabilityRegistry
 from purplesploit.registry.adapters import (ExecutorCapabilityAdapter,
@@ -57,6 +58,63 @@ class _DestructiveTech(ValidationExecutor):
         return {"steps": [], "gate": {"classifier": "not_required", "op": None},
                 "mutation": {"applied": True}, "terminal_fact": {"ok": True},
                 "complete": True, "errors": []}
+
+
+class _ScopeModule(BaseModule):
+    """RHOST-only module (no port/free-form option) for engagement-scope tests, so
+    the broker's fail-closed unclassified-target guard does not trip on it."""
+
+    @property
+    def name(self) -> str:
+        return "Scope Module"
+
+    @property
+    def description(self) -> str:
+        return "RHOST-only module for scope tests"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def _init_options(self):
+        self.options = {"RHOST": {"value": None, "required": True,
+                                  "description": "host", "default": None, "type": "ip"}}
+
+    def run(self):
+        return {"success": True, "data": {"rhost": self.get_option("RHOST")}}
+
+
+class _FreeformHostsModule(BaseModule):
+    """A free-form ``HOSTS`` target option the broker cannot classify into TARGET_KEYS
+    (the SHARE-LOOT hazard). Under enforced policy it must fail closed."""
+
+    @property
+    def name(self) -> str:
+        return "Freeform Hosts Module"
+
+    @property
+    def description(self) -> str:
+        return "Free-form hosts list the broker cannot classify"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def _init_options(self):
+        self.options = {"HOSTS": {"value": None, "required": False,
+                                  "description": "free-form host list",
+                                  "default": None, "type": "string"}}
+
+    def run(self):
+        return {"success": True, "data": {}}
 
 
 def _tech_runtime(tmp_path, *, runner=None, authorized=True, **cfg):
@@ -143,18 +201,22 @@ def test_destructive_gate_denies_unless_confirmed(tmp_path):
     assert confirmed.status == "complete"
 
 
-def test_engagement_policy_denies_out_of_scope(tmp_path):
+def _scope_broker(tmp_path, include, **eng):
     fw = make_framework(tmp_path)
-    fw.register_module("test/slice_enum", SliceEnumModule)
+    fw.register_module("test/scope", _ScopeModule)
     reg = CapabilityRegistry()
-    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
-                                         operation="scan"))
-    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), ["10.0.0.0/24"]))
-    ok = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+    reg.register(ModuleCapabilityAdapter("test/scope", _ScopeModule))
+    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), include, **eng))
+    return fw, broker
+
+
+def test_engagement_policy_denies_out_of_scope(tmp_path):
+    fw, broker = _scope_broker(tmp_path, ["10.0.0.0/24"])
+    ok = broker.run("module/test/scope", Runtime(framework=fw),
                     inputs={"RHOST": "10.0.0.5"}, engagement_id="e1",
                     target_or_finding={"ip": "10.0.0.5"})
     assert ok.status == "success"
-    denied = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+    denied = broker.run("module/test/scope", Runtime(framework=fw),
                         inputs={"RHOST": "192.168.1.9"}, engagement_id="e1",
                         target_or_finding={"ip": "192.168.1.9"})
     body = denied.to_dict()["result"]
@@ -166,13 +228,8 @@ def test_engagement_policy_denies_out_of_scope(tmp_path):
 def test_blocker1_policy_always_enforced_without_engagement_id(tmp_path):
     """A configured enforcing policy must gate EVERY run; a missing engagement_id
     fails closed (not silently executes)."""
-    fw = make_framework(tmp_path)
-    fw.register_module("test/slice_enum", SliceEnumModule)
-    reg = CapabilityRegistry()
-    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
-                                         operation="scan"))
-    broker = ExecutionBroker(reg, policy=PolicyEngine())     # enforce=True default
-    result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+    fw, broker = _scope_broker(tmp_path, ["10.0.0.0/24"])
+    result = broker.run("module/test/scope", Runtime(framework=fw),
                         inputs={"RHOST": "10.0.0.5"})         # NO engagement_id
     assert result.status == "incomplete"
     body = result.to_dict()["result"]
@@ -182,18 +239,42 @@ def test_blocker1_policy_always_enforced_without_engagement_id(tmp_path):
 def test_blocker2_submitted_input_target_is_authorized(tmp_path):
     """An out-of-scope target supplied via module INPUTS (not the authorized target
     context) must be caught -- old code only authorized the target context."""
-    fw = make_framework(tmp_path)
-    fw.register_module("test/slice_enum", SliceEnumModule)
-    reg = CapabilityRegistry()
-    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
-                                         operation="scan"))
-    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), ["10.0.0.0/24"]))
-    denied = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+    fw, broker = _scope_broker(tmp_path, ["10.0.0.0/24"])
+    denied = broker.run("module/test/scope", Runtime(framework=fw),
                         inputs={"RHOST": "192.168.1.9"}, engagement_id="e1")
     assert denied.to_dict()["result"]["code"] == "out_of_scope"
-    ok = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+    ok = broker.run("module/test/scope", Runtime(framework=fw),
                     inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
     assert ok.status == "success"
+
+
+def test_blocker2_partial_overlap_target_conflict_is_rejected(tmp_path):
+    """A submitted target set that is only PARTIALLY in the bound context
+    ({in_scope, out_of_scope}) must be rejected (not pass the old isdisjoint check)."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/scope", _ScopeModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/scope", _ScopeModule))
+    broker = ExecutionBroker(reg)                      # broker-level guard, no policy
+    result = broker.run("module/test/scope", Runtime(framework=fw),
+                        target_or_finding={"ip": "10.0.0.5"},
+                        inputs={"RHOST": "10.0.0.5,203.0.113.99"})
+    assert result.status == "incomplete"
+    assert result.to_dict()["result"]["reason"] == "target_conflict"
+
+
+def test_blocker2_unclassified_target_fails_closed_under_policy(tmp_path):
+    """A free-form target-bearing input the broker cannot classify must FAIL CLOSED
+    under enforced policy -- never authorize only the visible subset."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/hosts", _FreeformHostsModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/hosts", _FreeformHostsModule))
+    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), ["10.0.0.0/24"]))
+    denied = broker.run("module/test/hosts", Runtime(framework=fw),
+                        inputs={"HOSTS": "203.0.113.99"}, engagement_id="e1")
+    assert denied.status == "incomplete"
+    assert denied.to_dict()["result"]["reason"] == "unclassified_target"
 
 
 def test_blocker2_validation_config_target_is_authorized(tmp_path):
@@ -305,10 +386,9 @@ def test_high5_run_never_raises_and_releases_reservation(tmp_path):
     """An unexpected (non-RegistryError) failure in the lifecycle becomes a fixed
     coded result with detail kept private; nothing escapes and no secret leaks."""
     fw = make_framework(tmp_path)
-    fw.register_module("test/slice_enum", SliceEnumModule)
+    fw.register_module("test/scope", _ScopeModule)
     reg = CapabilityRegistry()
-    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
-                                         operation="scan"))
+    reg.register(ModuleCapabilityAdapter("test/scope", _ScopeModule))
 
     class _ExplodingPolicy:
         enforce = True
@@ -318,25 +398,101 @@ def test_high5_run_never_raises_and_releases_reservation(tmp_path):
             pass
 
     broker = ExecutionBroker(reg, policy=_ExplodingPolicy())
-    result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+    result = broker.run("module/test/scope", Runtime(framework=fw),
                         inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
     body = result.to_dict()["result"]
     assert result.status == "error" and body["error_code"] == "run_failed"
     assert "boom" not in json.dumps(result.to_dict())
 
 
+def test_high3_run_never_raises_on_unrenderable_exception(tmp_path):
+    """Even an exception whose __repr__/__str__ themselves raise must not escape
+    run(): diagnostic rendering is exception-safe and a coded result is returned."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/scope", _ScopeModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/scope", _ScopeModule))
+
+    class _BadExc(Exception):
+        def __repr__(self):
+            raise RuntimeError("repr boom")
+        def __str__(self):
+            raise RuntimeError("str boom")
+
+    class _ReprRaisingPolicy:
+        enforce = True
+        def authorize(self, request, *, targets=None, reserve=True):
+            raise _BadExc()
+        def release(self, *a, **k):
+            pass
+
+    broker = ExecutionBroker(reg, policy=_ReprRaisingPolicy())
+    result = broker.run("module/test/scope", Runtime(framework=fw),
+                        inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
+    assert result.status == "error"
+    assert result.to_dict()["result"]["error_code"] == "run_failed"
+
+
+def test_high2_malformed_policy_decision_fails_closed(tmp_path):
+    """A non-raising policy return is NOT implicit authorization; allowed-False and a
+    malformed decision both DENY, and any reservation is released."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/scope", _ScopeModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/scope", _ScopeModule))
+
+    class _FakePolicy:
+        enforce = True
+        def __init__(self, decision):
+            self.decision = decision
+            self.released = []
+        def authorize(self, request, *, targets=None, reserve=True):
+            return self.decision
+        def release(self, engagement_id, reservation):
+            self.released.append((engagement_id, reservation))
+
+    # allowed: False (with a reservation that must be released)
+    p1 = _FakePolicy({"allowed": False, "reservation": "res-1"})
+    r1 = ExecutionBroker(reg, policy=p1).run(
+        "module/test/scope", Runtime(framework=fw),
+        inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
+    assert r1.status == "incomplete"
+    assert r1.to_dict()["result"]["reason"] == "policy_denied"
+    assert p1.released == [("e1", "res-1")]
+
+    # malformed decision (not a dict) -> denied, nothing executed
+    p2 = _FakePolicy(None)
+    r2 = ExecutionBroker(reg, policy=p2).run(
+        "module/test/scope", Runtime(framework=fw),
+        inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
+    assert r2.status == "incomplete"
+    assert r2.to_dict()["result"]["code"] == "malformed_decision"
+    assert p2.released == []
+
+
+def test_high1_variant_mutating_requires_confirmation_and_elevated_risk(tmp_path):
+    """NTLM-RELAY is statically mutating=False but mutates for mode=ldap_rbcd, so the
+    broker treats it as mutating for BOTH the confirmation gate and the risk floor."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("NTLM-RELAY", EXECUTORS["NTLM-RELAY"]))
+    broker = ExecutionBroker(reg)
+    rt = _tech_runtime(tmp_path)
+    denied = broker.run("validation/NTLM-RELAY", rt,
+                        target_or_finding={"host": "dc01.lab.local"},
+                        confirm_destructive=False)
+    assert denied.to_dict()["result"]["reason"] == "destructive_unconfirmed"
+    # risk floor: the static-read-only technique is risk-elevated by the broker
+    spec = reg.describe("validation/NTLM-RELAY")
+    assert ExecutionBroker._is_mutating(spec) is True
+    assert ExecutionBroker._risk(spec) == "high"
+
+
 def test_reservation_is_released_between_sequential_runs(tmp_path):
     """A successful run releases its policy reservation, so a concurrency budget of 1
     does not block the next run."""
-    fw = make_framework(tmp_path)
-    fw.register_module("test/slice_enum", SliceEnumModule)
-    reg = CapabilityRegistry()
-    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
-                                         operation="scan"))
-    policy = _engagement(PolicyEngine(), ["10.0.0.0/24"], max_concurrency=1)
-    broker = ExecutionBroker(reg, policy=policy)
+    fw, broker = _scope_broker(tmp_path, ["10.0.0.0/24"], max_concurrency=1)
     for _ in range(3):
-        result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+        result = broker.run("module/test/scope", Runtime(framework=fw),
                             inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
         assert result.status == "success"
 
@@ -498,6 +654,17 @@ def test_build_application_mounts_validation_and_registry_under_one_security(com
     body = cat.json()
     assert "technique" in body["surfaces"] and "module" in body["surfaces"]
     assert any(c["id"] == "validation/LAPS" for c in body["capabilities"])
+    # BLOCKER-2(c): the default lab-open build has the broker's engagement policy OFF.
+    assert composed_client.app.state.broker.policy is None
+
+
+def test_build_application_enforce_policy_opt_in_wires_the_engine(tmp_path):
+    from purplesploit.services.server import build_application
+    app = build_application(api_token="production-fixture-token", data_dir=tmp_path,
+                            agent_records={}, enforce_policy=True)
+    broker = app.state.broker
+    assert broker.policy is app.state.services.policy
+    assert broker.policy is not None and broker.policy.enforce is True
 
 
 def test_build_application_registry_run_is_coded_and_fail_closed(composed_client):

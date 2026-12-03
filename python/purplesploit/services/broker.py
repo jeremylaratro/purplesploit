@@ -68,13 +68,46 @@ _TARGET_PARAM_KINDS = frozenset({"target_host"})
 _PRIMARY_TARGET_KEYS = frozenset({"RHOST", "RHOSTS", "TARGET", "TARGETS", "URL",
                                   "HOST", "ENDPOINT"})
 
+# Techniques whose STATIC ``mutating`` is False but which mutate for some resolved
+# variant (e.g. NTLM-RELAY mode=ldap_rbcd, ntlm_relay.py mutating_for). The broker
+# gates on static metadata before inputs resolve, so it treats these as
+# mutating/destructive for BOTH the confirmation gate and the risk floor. The proper
+# long-term fix is conservative STATIC metadata in those executors (engine change);
+# this set is the fail-safe until then. Found by scanning executors for a dynamic
+# ``mutating_for`` override: only NTLM-RELAY qualifies today.
+_VARIANT_MUTATING = frozenset({"NTLM-RELAY"})
+
+# A destination-bearing option/param NAME the broker's classified target set
+# (TARGET_KEYS + target_host + folded config fields) does NOT cover. Under ENFORCED
+# policy any such input with a live value fails closed (unclassified_target) rather
+# than letting the broker authorize only the visible subset. Bounded + conservative;
+# complete per-capability destination enumeration is a future hardening sprint.
+_DEST_SIGNAL = re.compile(
+    r"HOSTS|HOSTFILE|HOSTLIST|TARGET_?FILE|LHOST|SRVHOST|SMBHOST|SERVER|ADDR|"
+    r"SUBNET|CIDR|RANGE|SPN|PORT", re.I)
+
 _DETAIL_MAX = 200
 
 
+def _safe_text(fn, value) -> str:
+    """Render ``value`` via ``fn`` (repr/str) without ever letting a raising
+    ``__repr__``/``__str__`` escape (HIGH-3)."""
+    try:
+        return fn(value)
+    except Exception:
+        return ""
+
+
+def _safe_repr(exc: BaseException) -> str:
+    """Exception-safe repr for the private diagnostic sink (never raises)."""
+    text = _safe_text(repr, exc) or _safe_text(str, exc)
+    return text or "<unrenderable>"
+
+
 def _safe_detail(exc: BaseException) -> str:
-    """A capped, whitespace-collapsed message. Registry input errors are controlled
-    (they name fields / choices, never values), so this carries no secret."""
-    text = " ".join(str(exc).split())
+    """A capped, whitespace-collapsed message, rendered exception-safely. Registry
+    input errors are controlled (they name fields/choices, never values)."""
+    text = " ".join(_safe_text(str, exc).split())
     return text[:_DETAIL_MAX]
 
 
@@ -174,7 +207,7 @@ class ExecutionBroker:
         except RegistryError:
             return self._coded(cap_id, state.surface, "error", "registry_error")
         except Exception as exc:                          # HIGH-5: nothing escapes
-            record_diagnostic(repr(exc))
+            record_diagnostic(_safe_repr(exc))            # diagnostic render is safe
             return self._coded(cap_id, state.surface, "error", "run_failed")
         finally:
             self._safe_release(state.decision)
@@ -264,10 +297,21 @@ class ExecutionBroker:
             return list(self._tracked)
 
     # -- gate helpers -------------------------------------------------------
-    @staticmethod
-    def _is_mutating(spec) -> bool:
+    @classmethod
+    def _is_mutating(cls, spec) -> bool:
         meta = spec.metadata or {}
-        return meta.get("destructive") is True or meta.get("mutating") is True
+        if meta.get("destructive") is True or meta.get("mutating") is True:
+            return True
+        return cls._variant_mutating(spec)              # HIGH-1: dynamic-variant fail-safe
+
+    @staticmethod
+    def _variant_mutating(spec) -> bool:
+        """True for a technique whose STATIC posture is read-only but which mutates
+        for some resolved variant (``_VARIANT_MUTATING``)."""
+        cap_id = spec.id or ""
+        if not cap_id.startswith("validation/"):
+            return False
+        return cap_id.split("/", 1)[1] in _VARIANT_MUTATING
 
     @staticmethod
     def _authorizer_verdict(runtime, spec) -> str:
@@ -306,6 +350,10 @@ class ExecutionBroker:
         if self.policy is None or not getattr(self.policy, "enforce", False):
             return BrokerDecision(True, "authorized")
         from purplesploit.core.policy import PolicyViolation
+        # BLOCKER-2(b): fail closed on ANY target-bearing input the broker cannot
+        # classify into the authorized set -- never authorize only the visible subset.
+        if self._unclassified_targets(spec, prepared, inputs):
+            return BrokerDecision(False, "unclassified_target")
         targets = self._effective_targets(spec, prepared, runtime, target_or_finding,
                                           credential_ref, inputs)
         request = self._execution_request(spec, engagement_id, credential_ref,
@@ -314,6 +362,17 @@ class ExecutionBroker:
             result = self.policy.authorize(request, targets=targets, reserve=True)
         except PolicyViolation as exc:
             return BrokerDecision(False, "policy_denied", code=exc.code)
+        # HIGH-2: a non-raising return is NOT implicit authorization -- require a
+        # well-formed decision with allowed is True; release any reservation a
+        # malformed/false decision may have taken.
+        if not isinstance(result, dict) or result.get("allowed") is not True:
+            reservation = result.get("reservation") if isinstance(result, dict) else None
+            if reservation is not None:
+                try:
+                    self.policy.release(engagement_id, reservation)
+                except Exception:
+                    pass
+            return BrokerDecision(False, "policy_denied", code="malformed_decision")
         return BrokerDecision(True, "authorized",
                               reservation=result.get("reservation"),
                               engagement_id=engagement_id)
@@ -349,13 +408,13 @@ class ExecutionBroker:
             approval_id=approval_id,
         )
 
-    @staticmethod
-    def _risk(spec) -> Optional[str]:
+    @classmethod
+    def _risk(cls, spec) -> Optional[str]:
         meta = spec.metadata or {}
         if meta.get("destructive") is True:
             return _RISK_DESTRUCTIVE
-        if meta.get("mutating") is True:
-            return _RISK_MUTATING
+        if meta.get("mutating") is True or cls._variant_mutating(spec):
+            return _RISK_MUTATING      # HIGH-1/HIGH-3: dynamic variant floors at high
         return None                    # name heuristic applies as a floor
 
     # -- effective targets (BLOCKER-2) --------------------------------------
@@ -384,10 +443,16 @@ class ExecutionBroker:
                     add(param.default)
         else:
             config = getattr(runtime, "validation_config", None)
-            for attr in ("dc_ip", "domain"):
+            # BLOCKER-2: the ValidationConfig destination surface -- dc_ip + domain
+            # plus the DNSHARDEN/auth hosts and every extra target -- is authorized,
+            # not just dc_ip/domain.
+            for attr in ("dc_ip", "domain", "kdc_host", "dns_server",
+                         "service_auth_host", "local_auth_host"):
                 value = getattr(config, attr, None)
                 if value:
                     add(value)
+            for item in (getattr(config, "extra_targets", None) or []):
+                add(item)
             for param in prepared.schema():
                 if param.kind in _TARGET_PARAM_KINDS:
                     value = inputs.get(param.name)
@@ -396,6 +461,39 @@ class ExecutionBroker:
                     if value not in (None, ""):
                         add(value)
         return list(dict.fromkeys(str(t) for t in targets if t))
+
+    def _unclassified_targets(self, spec, prepared, inputs) -> bool:
+        """True when a target-bearing input/param carries a live value the broker
+        cannot fold into the authorized target set (BLOCKER-2(b), enforced mode only).
+
+        Module world: a submitted input or bound param whose NAME signals a
+        destination (``_DEST_SIGNAL``) but is NOT a classified ``TARGET_KEYS`` key
+        (free-form host lists, target files, SPNs, PORTS, ...). Technique world: the
+        config destination fields are folded into the effective set, so only a
+        destination-bearing ``spn``/``share`` param remains unclassifiable."""
+        inputs = inputs or {}
+        if spec.surface_kind == "module":
+            effective: dict[str, Any] = {}
+            for param in prepared.schema():
+                effective[param.name] = param.default
+            effective.update(inputs)
+            for name, value in effective.items():
+                up = str(name).upper()
+                if up in TARGET_KEYS:
+                    continue
+                if value in (None, ""):
+                    continue
+                if _DEST_SIGNAL.search(up):
+                    return True
+            return False
+        for param in prepared.schema():
+            if param.kind in ("spn", "share"):
+                value = inputs.get(param.name)
+                if value in (None, ""):
+                    value = param.default
+                if value not in (None, ""):
+                    return True
+        return False
 
     def _target_conflict(self, spec, prepared, target_or_finding, inputs) -> bool:
         """True when a submitted PRIMARY target disagrees with the authorized target
@@ -419,7 +517,9 @@ class ExecutionBroker:
         submitted.discard("")
         if not submitted:
             return False
-        return context.isdisjoint(submitted)
+        # Reject if ANY submitted destination is outside the bound context (not only
+        # when wholly disjoint) -- {in_scope, out_of_scope} must still be rejected.
+        return bool(submitted - context)
 
     @staticmethod
     def _context_targets(target_or_finding) -> list[str]:
