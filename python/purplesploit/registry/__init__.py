@@ -24,14 +24,11 @@ from .spec import (CapabilitySpec, PreparedCapability, JobResult, make_job_resul
 from .registry import CapabilityRegistry
 from .loader import (build_registry, register_validation_executors,
                      register_framework_modules, register_aranum_spike,
-                     register_aranum, register_secrets_scan)
+                     register_aranum, register_secrets_scan, register_fleet)
 from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
                        AranumEnumCapabilityAdapter, AranumNetworkEnumProvider,
-                       AranumPrivescEnumProvider, SecretsScanProvider)
-                     register_aranum, register_fleet)
-from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
-                       AranumEnumCapabilityAdapter, AranumNetworkEnumProvider,
-                       AranumPrivescEnumProvider, FleetPrivescProvider)
+                       AranumPrivescEnumProvider, SecretsScanProvider,
+                       FleetPrivescProvider)
 from . import fleet
 
 __all__ = [
@@ -51,16 +48,11 @@ __all__ = [
     # loader
     "build_registry", "register_validation_executors",
     "register_framework_modules", "register_aranum_spike", "register_aranum",
-    "register_secrets_scan",
+    "register_secrets_scan", "register_fleet",
     # adapters
     "ExecutorCapabilityAdapter", "ModuleCapabilityAdapter",
     "AranumEnumCapabilityAdapter", "AranumNetworkEnumProvider",
-    "AranumPrivescEnumProvider", "SecretsScanProvider",
-    "register_fleet",
-    # adapters
-    "ExecutorCapabilityAdapter", "ModuleCapabilityAdapter",
-    "AranumEnumCapabilityAdapter", "AranumNetworkEnumProvider",
-    "AranumPrivescEnumProvider", "FleetPrivescProvider",
+    "AranumPrivescEnumProvider", "SecretsScanProvider", "FleetPrivescProvider",
     # fleet engine module
     "fleet",
 ]
