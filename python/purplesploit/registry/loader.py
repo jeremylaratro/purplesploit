@@ -15,6 +15,7 @@ from .adapters.module_adapter import ModuleCapabilityAdapter
 from .adapters.aranum_spike import AranumEnumCapabilityAdapter
 from .adapters.aranum import (AranumNetworkEnumProvider,
                               AranumPrivescEnumProvider)
+from .adapters.secrets_scan import SecretsScanProvider
 from .adapters.fleet_privesc import FleetPrivescProvider
 
 
@@ -58,6 +59,11 @@ def register_aranum(registry: CapabilityRegistry) -> int:
     return 2
 
 
+def register_secrets_scan(registry: CapabilityRegistry) -> int:
+    """Register the SECRETS-SCAN capability (one loot_rules pass shared by the
+    local-path/winrm/ssh transports). Public-only envelope; see
+    ``adapters/secrets_scan.py`` for the PUBLIC/PRIVATE boundary."""
+    registry.register(SecretsScanProvider())
 def register_fleet(registry: CapabilityRegistry) -> int:
     """Register the S7 fleet privesc-audit capability (``aranum/fleet-privesc``).
 
@@ -71,6 +77,7 @@ def register_fleet(registry: CapabilityRegistry) -> int:
 
 def build_registry(framework=None, *, include_validation: bool = True,
                    include_modules: bool = True, include_aranum: bool = False,
+                   include_secrets_scan: bool = False,
                    include_fleet: bool = False,
                    discover: bool = True) -> CapabilityRegistry:
     """Build a registry enumerating both first-class worlds.
@@ -83,6 +90,10 @@ def build_registry(framework=None, *, include_validation: bool = True,
     ``include_aranum=True`` -- the default build still ships NO ``aranum`` surface
     (BLOCKER-2), so a surface opts in explicitly. The throwaway spike remains
     reachable via ``register_aranum_spike`` for the S1 contract-slice test only.
+
+    SECRETS-SCAN is likewise opt-in (``include_secrets_scan=True``, default
+    ``False``) -- same posture as aranum: a surface must explicitly choose to
+    expose it rather than it appearing in every default build.
     """
     registry = CapabilityRegistry()
     if include_validation:
@@ -93,6 +104,8 @@ def build_registry(framework=None, *, include_validation: bool = True,
         register_framework_modules(registry, framework)
     if include_aranum:
         register_aranum(registry)
+    if include_secrets_scan:
+        register_secrets_scan(registry)
     if include_fleet:
         register_fleet(registry)
     return registry

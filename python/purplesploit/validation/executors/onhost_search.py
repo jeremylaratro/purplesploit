@@ -43,10 +43,7 @@ while($q.Count -gt 0 -and -not $halt) {
         else {$partial=$true}
         continue
       }
-      $name=[IO.Path]::GetFileName($path).ToLowerInvariant()
-      $ext=[IO.Path]::GetExtension($name)
-      if($ext -notin @('.txt','.xml','.ini','.env','.config') -and
-         $name -ne '.env' -and -not $name.StartsWith('.env.')) {continue}
+__PREFILTER__
       $files++
       if($files -gt [int]$c.max_files) {$partial=$true; $halt=$true; break}
       try {
@@ -73,6 +70,18 @@ while($q.Count -gt 0 -and -not $halt) {
 }
 Write-Output ($c.nonce+'|D|'+$entries+'|'+$files+'|'+$partial.ToString().ToLowerInvariant())
 """
+
+
+# The name/extension prefilter ``_SEARCH_PS`` applies BEFORE a file is opened,
+# kept as a replaceable segment (``__PREFILTER__``) so a second consumer
+# (SECRETS-SCAN, which drives this same bounded reader) can substitute a
+# rule-pack-driven filter without forking the traversal/limits/framing. The
+# DEFAULT (this segment) is byte-for-byte what ``_SEARCH_PS`` always contained,
+# so HOST-FILE-SEARCH's command is unchanged.
+_PS_PREFILTER_LEGACY = r"""      $name=[IO.Path]::GetFileName($path).ToLowerInvariant()
+      $ext=[IO.Path]::GetExtension($name)
+      if($ext -notin @('.txt','.xml','.ini','.env','.config') -and
+         $name -ne '.env' -and -not $name.StartsWith('.env.')) {continue}"""
 
 
 def _positive_bounded(limit: int):
@@ -104,7 +113,16 @@ def _search_command(
     max_total_bytes: int,
     deadline: int,
     nonce: str,
+    prefilter=None,
+    extra_settings=None,
 ) -> str:
+    """Build the bounded search command.
+
+    ``prefilter`` / ``extra_settings`` are the extension point for another
+    consumer of this reader (see ``_PS_PREFILTER_LEGACY``): a replacement
+    prefilter PowerShell segment and any extra JSON settings it reads. Both
+    default to None, which yields the original HOST-FILE-SEARCH command
+    unchanged; ``extra_settings`` can never override a core setting."""
     settings = {
         "root": root,
         "max_depth": max_depth,
@@ -115,8 +133,12 @@ def _search_command(
         "deadline": deadline,
         "nonce": nonce,
     }
+    for key, value in (extra_settings or {}).items():
+        settings.setdefault(key, value)
     payload = base64.b64encode(json.dumps(settings).encode("utf-8")).decode("ascii")
-    return _SEARCH_PS.replace("__CONFIG__", payload)
+    script = _SEARCH_PS.replace(
+        "__PREFILTER__", _PS_PREFILTER_LEGACY if prefilter is None else prefilter)
+    return script.replace("__CONFIG__", payload)
 
 
 def _parse_output(stdout: str, nonce: str, max_files: int, max_bytes: int, max_total_bytes: int):
