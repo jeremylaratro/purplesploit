@@ -28,6 +28,11 @@ from .loader import (build_registry, register_validation_executors,
 from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
                        AranumEnumCapabilityAdapter, AranumNetworkEnumProvider,
                        AranumPrivescEnumProvider, SecretsScanProvider)
+                     register_aranum, register_fleet)
+from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
+                       AranumEnumCapabilityAdapter, AranumNetworkEnumProvider,
+                       AranumPrivescEnumProvider, FleetPrivescProvider)
+from . import fleet
 
 __all__ = [
     # schema
@@ -51,4 +56,11 @@ __all__ = [
     "ExecutorCapabilityAdapter", "ModuleCapabilityAdapter",
     "AranumEnumCapabilityAdapter", "AranumNetworkEnumProvider",
     "AranumPrivescEnumProvider", "SecretsScanProvider",
+    "register_fleet",
+    # adapters
+    "ExecutorCapabilityAdapter", "ModuleCapabilityAdapter",
+    "AranumEnumCapabilityAdapter", "AranumNetworkEnumProvider",
+    "AranumPrivescEnumProvider", "FleetPrivescProvider",
+    # fleet engine module
+    "fleet",
 ]

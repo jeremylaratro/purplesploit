@@ -16,7 +16,7 @@ function tab(name) {
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'p-' + name));
   if (name !== 'jobs' && jobsTimer) { clearTimeout(jobsTimer); jobsTimer = null; }
   // Jobs / Credentials are populated on open (no manual Refresh needed).
-  if (name === 'jobs') doJobs(); else if (name === 'creds') doCreds();
+  if (name === 'jobs') { doJobs(); loadRegistryJobs(); } else if (name === 'creds') doCreds();
 }
 // Identity guard: a username with an empty secret runs UNAUTHENTICATED -- say so loudly.
 function authWarning() {
@@ -43,17 +43,214 @@ function loadEng() {
   try { const e = JSON.parse(localStorage.getItem('ps_val_eng') || '{}');
     Object.keys(e).forEach(k => { if ($(k) != null) $(k).value = e[k]; }); } catch (_) {}
 }
-async function api(path, method, body) {
+async function api(path, method, body, base = '/api/v1/validation') {
   // Token is OPTIONAL: sent when present, omitted when the server runs --insecure.
   const t = token();
   const headers = { 'Content-Type': 'application/json' };
   if (t) headers['Authorization'] = 'Bearer ' + t;
-  const r = await fetch('/api/v1/validation' + path, { method: method || 'GET', headers,
+  const r = await fetch(base + path, { method: method || 'GET', headers,
     body: body ? JSON.stringify(body) : undefined });
   const txt = await r.text(); let d; try { d = JSON.parse(txt); } catch (_) { d = txt; }
   if (!r.ok) { const m = (d && (d.detail || d.reason)) || txt || ('HTTP ' + r.status);
     throw new Error(typeof m === 'string' ? m : JSON.stringify(m)); }
   return d;
+}
+const registryApi = (path, method, body) => api(path, method, body, '/api/v1/registry');
+
+// One catalog and one bound schema; capability names/parameters never select an
+// execution implementation in the browser. The server always calls the broker.
+let catalog = [], capabilityForm = null, capabilityBinding = '', formRevision = 0, registryRunning = false;
+const registryActive = ['queued', 'running', 'awaiting_approval'];
+async function loadCatalog() {
+  try {
+    const d = await registryApi('/capabilities'); catalog = d.capabilities || [];
+    const sel = $('capability'), cur = sel.value; sel.innerHTML = '';
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '— select a capability —'; sel.appendChild(placeholder);
+    const groups = new Map();
+    catalog.forEach(c => { const k = c.surface_kind + ' / ' + c.category; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
+    Array.from(groups.keys()).sort().forEach(k => {
+      const group = document.createElement('optgroup'); group.label = k;
+      groups.get(k).forEach(c => { const o = document.createElement('option'); o.value = c.id; o.textContent = c.name + ' [' + c.execution_mode + ']'; group.appendChild(o); });
+      sel.appendChild(group);
+    });
+    sel.value = catalog.some(c => c.id === cur) ? cur : '';
+    invalidateCapability(); $('cap-description').textContent = catalog.length + ' registered capabilities';
+  } catch (e) { $('cap-description').textContent = 'Catalog unavailable: ' + e.message; }
+}
+function invalidateCapability() {
+  formRevision++; capabilityForm = null; capabilityBinding = ''; $('cap-params').innerHTML = ''; $('cap-run').disabled = true;
+  $('cap-requirements').textContent = 'Load parameters after changing target, credential, or engagement context.';
+}
+function capabilityBody() {
+  const b = { id: $('capability').value, config: { domain: $('domain').value.trim(), dc_ip: $('dc_ip').value.trim() } };
+  if ($('dns_server').value.trim()) b.config.dns_server = $('dns_server').value.trim();
+  const target = $('cap-target').value.trim();
+  if (target) {
+    if (/^[{\[]/.test(target)) {
+      try { b.target = JSON.parse(target); } catch (_) { throw new Error('Target must be valid JSON or a host / scope'); }
+    } else b.target = b.id.startsWith('module/') ? { ip: target } : target;
+  }
+  const mode = $('cap-credential').value;
+  if (mode === 'store') {
+    if (!$('cap-selector').value.trim()) throw new Error('Enter a stored credential selector');
+    b.credential = { selector: $('cap-selector').value.trim() };
+  } else if (mode === 'supplied' || mode === 'engagement') {
+    const supplied = mode === 'supplied';
+    const username = $(supplied ? 'cap-user' : 'user').value.trim();
+    const secret = $(supplied ? 'cap-secret' : 'secret').value;
+    const domain = $(supplied ? 'cap-domain' : 'domain').value.trim();
+    const kind = $(supplied ? 'cap-secret-kind' : 'authkind').value || 'password';
+    if (username || secret) {
+      b.credential = { username, domain }; if (secret) b.credential[kind] = secret;
+    }
+  }
+  return b;
+}
+// Fingerprint non-secret context only. Secret edits invalidate the form via
+// input/change listeners; no passwords/hashes are retained in browser state.
+function bindingOf(b) {
+  const c = b.credential || {};
+  return JSON.stringify([b.id, b.config, b.target, c.selector, c.username, c.domain, $('cap-credential').value]);
+}
+async function prepareCapability() {
+  invalidateCapability(); const revision = formRevision;
+  if (!$('capability').value) return;
+  try {
+    const b = capabilityBody(), form = await registryApi('/prepare', 'POST', b);
+    if (revision !== formRevision) return; // a late response must not bind a different selection
+    capabilityForm = form; capabilityBinding = bindingOf(b);
+    const spec = catalog.find(c => c.id === b.id) || {};
+    $('cap-description').textContent = (spec.description || spec.name || b.id) + ' · ' + (spec.execution_mode || '');
+    $('cap-requirements').textContent = 'Credential requirements: ' + (form.cred_requirements || []).join(', ');
+    (form.params || []).forEach((p, i) => {
+      const box = document.createElement('div'); box.className = 'field';
+      const label = document.createElement('label'); label.htmlFor = 'cap-param-' + i;
+      label.textContent = p.name + (p.required ? ' *' : '') + (p.resolved ? ' (resolved)' : ''); box.appendChild(label);
+      const choices = p.secret ? null : p.choices;
+      const input = document.createElement(!p.secret && ((choices && choices.length) || p.kind === 'bool') ? 'select' : p.kind === 'list' && !p.secret ? 'textarea' : 'input');
+      input.id = 'cap-param-' + i;
+      if (!p.secret && ((choices && choices.length) || p.kind === 'bool')) {
+        const values = p.kind === 'bool' ? [true, false] : choices;
+        const empty = document.createElement('option'); empty.value = ''; empty.textContent = '— default / unset —'; input.appendChild(empty);
+        values.forEach((v, n) => { const option = document.createElement('option'); option.value = String(n); option.textContent = String(v); input.appendChild(option); });
+        input.value = p.default == null ? '' : String(values.indexOf(p.default));
+      } else {
+        input.type = p.secret ? 'password' : (['int', 'port'].includes(p.kind) ? 'number' : 'text');
+        input.autocomplete = p.secret ? 'new-password' : 'off';
+        input.value = p.secret || p.default == null ? '' : (p.kind === 'list' && Array.isArray(p.default) ? JSON.stringify(p.default) : String(p.default));
+        if (p.kind === 'port') { input.min = '1'; input.max = '65535'; }
+        if (['int', 'port'].includes(p.kind)) input.step = '1';
+      }
+      input.required = !!p.required && !p.resolved && p.default == null;
+      box.appendChild(input);
+      const hint = document.createElement('div'); hint.className = 'hint'; hint.textContent = p.description + (p.rationale ? ' — ' + p.rationale : '') + (p.kind === 'list' ? ' (JSON array or comma-separated)' : ''); box.appendChild(hint);
+      $('cap-params').appendChild(box);
+    });
+    $('cap-run').disabled = registryRunning;
+  } catch (e) { if (revision === formRevision) $('cap-requirements').textContent = e.message; }
+}
+function capabilityInputs() {
+  const inputs = {};
+  (capabilityForm.params || []).forEach((p, i) => {
+    const raw = $('cap-param-' + i).value; if (raw === '') return;
+    if (!p.secret && p.kind === 'bool') inputs[p.name] = [true, false][Number(raw)];
+    else if (!p.secret && p.choices && p.choices.length) inputs[p.name] = p.choices[Number(raw)];
+    else if (p.kind === 'list') {
+      try { inputs[p.name] = raw.trim().startsWith('[') ? JSON.parse(raw) : raw.split(',').map(v => v.trim()).filter(Boolean); }
+      catch (_) { throw new Error('Invalid list: ' + p.name); }
+      if (!Array.isArray(inputs[p.name])) throw new Error('Expected a list: ' + p.name);
+    } else inputs[p.name] = raw; // canonical coercion/validation belongs to the broker
+  });
+  return inputs;
+}
+function renderCapabilityResult(result) {
+  // Only the PUBLIC JobResult endpoint feeds this renderer. No private retrieval,
+  // raw provider artifacts, command output, or credential values are requested.
+  $('cap-result').innerHTML = '<div class="verdict">' + E(result.capability_id) + ' · ' + E(result.status) + '</div><pre class="log">' + E(boundedJson(result).text) + '</pre>';
+  setStatus(result.status);
+}
+async function runCapability(event) {
+  if (event) event.preventDefault();
+  if (registryRunning) return;
+  try {
+    const b = capabilityBody();
+    if (!capabilityForm || capabilityForm.id !== b.id || bindingOf(b) !== capabilityBinding) throw new Error('Load parameters for the current context first');
+    b.inputs = capabilityInputs(); b.background = true; b.confirm_destructive = $('cap-confirm').checked;
+    if ($('cap-engagement').value.trim()) b.engagement_id = $('cap-engagement').value.trim();
+    if ($('cap-approval').value.trim()) b.approval_id = $('cap-approval').value.trim();
+    registryRunning = true; $('cap-run').disabled = true; $('cap-log').textContent = ''; $('cap-gate').innerHTML = '';
+    $('cap-result').textContent = 'Submitting…';
+    const d = await registryApi('/run', 'POST', b);
+    if (d.capability_id) renderCapabilityResult(d);
+    else { $('cap-result').textContent = d.status || 'queued'; await watchCapabilityJob(d.id); }
+  } catch (e) { $('cap-result').textContent = e.message; setStatus(e.message); }
+  finally { registryRunning = false; $('cap-run').disabled = !capabilityForm; $('cap-job-actions').innerHTML = ''; }
+}
+function registryLog(message) { $('cap-log').textContent += message + '\n'; $('cap-log').scrollTop = $('cap-log').scrollHeight; }
+function registryGate(jid, message) {
+  const out = $('cap-gate'); out.innerHTML = '';
+  const label = document.createElement('p'); label.textContent = message; out.appendChild(label);
+  [true, false].forEach(approve => { const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-secondary'; btn.textContent = approve ? 'Approve run' : 'Deny';
+    btn.addEventListener('click', async () => {
+      try { await registryApi('/jobs/' + encodeURIComponent(jid) + '/approve', 'POST', { approve }); out.textContent = approve ? 'Approved' : 'Denied'; }
+      catch (e) { setStatus(e.message); }
+    }); out.appendChild(btn);
+  });
+}
+async function registryCancel(jid) { try { await registryApi('/jobs/' + encodeURIComponent(jid) + '/cancel', 'POST', {}); registryLog('cancel requested; current work must return'); } catch (e) { setStatus(e.message); } }
+async function watchCapabilityJob(jid) {
+  const actions = $('cap-job-actions'); actions.innerHTML = '';
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn btn-secondary'; cancel.textContent = 'Cancel job'; cancel.addEventListener('click', () => registryCancel(jid)); actions.appendChild(cancel);
+  const headers = {}; if (token()) headers.Authorization = 'Bearer ' + token();
+  try {
+    const response = await fetch('/api/v1/registry/jobs/' + encodeURIComponent(jid) + '/stream', { headers });
+    if (!response.ok || !response.body) throw new Error('Stream unavailable');
+    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
+    while (true) {
+      const r = await reader.read(); if (r.done) break;
+      buffer += decoder.decode(r.value, { stream: true }).replace(/\r\n/g, '\n');
+      let pos; while ((pos = buffer.indexOf('\n\n')) >= 0) {
+        registryFrame(buffer.slice(0, pos), jid); buffer = buffer.slice(pos + 2);
+      }
+    }
+  } catch (e) { registryLog(e.message + '; polling job status'); }
+  // Poll after interruption as well as after a normal end. A broken stream is
+  // never treated as a completed job, and pending gates remain actionable.
+  while (true) {
+    const snapshot = await registryApi('/jobs/' + encodeURIComponent(jid));
+    if (!registryActive.includes(snapshot.status)) {
+      if (snapshot.result) renderCapabilityResult(snapshot.result);
+      else $('cap-result').textContent = snapshot.error || snapshot.status;
+      $('cap-gate').innerHTML = ''; return;
+    }
+    $('cap-result').textContent = snapshot.status;
+    if (snapshot.pending_gate) registryGate(jid, 'Destructive capability needs per-run approval');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+}
+function registryFrame(frame, jid) {
+  let event = '', data = '';
+  frame.split('\n').forEach(line => { if (line.startsWith('event:')) event = line.slice(6).trim(); if (line.startsWith('data:')) data += line.slice(5).trim(); });
+  let d; try { d = JSON.parse(data); } catch (_) { return; }
+  if (['status', 'step', 'gate', 'done'].includes(event)) registryLog(d.message || event);
+  if (event === 'status') { $('cap-result').textContent = d.message; setStatus(d.message); }
+  if (event === 'gate') {
+    if (String(d.message).includes('needs approval')) registryGate(jid, 'Destructive capability needs per-run approval');
+    else $('cap-gate').textContent = d.message;
+  }
+}
+async function loadRegistryJobs() {
+  try {
+    const d = await registryApi('/jobs'), out = $('registry-jobs-out'); if (!out) return;
+    out.innerHTML = '<h4>Capability jobs</h4>';
+    (d.jobs || []).forEach(job => { const row = document.createElement('div'); row.textContent = job.technique + ' · ' + job.status + ' ';
+      const open = document.createElement('button'); open.className = 'btn btn-secondary'; open.textContent = 'Open';
+      open.addEventListener('click', async () => { if (registryRunning) return; tab('catalog'); registryRunning = true; $('cap-run').disabled = true;
+        try { await watchCapabilityJob(job.id); } catch (e) { setStatus(e.message); }
+        finally { registryRunning = false; $('cap-run').disabled = !capabilityForm; $('cap-job-actions').innerHTML = ''; }
+      }); row.appendChild(open); out.appendChild(row);
+    });
+  } catch (_) { /* Older standalone validation servers have no registry router. */ }
 }
 function table(cols, rows) {
   let h = '<table class="data-table"><thead><tr>' + cols.map(c => '<th>' + E(c) + '</th>').join('') + '</tr></thead><tbody>';
@@ -193,14 +390,31 @@ async function doAutopwn() { const stop = busy('autopwn-out', 'planning', 'btn-a
   $('autopwn-out').innerHTML = h; setStatus('done'); } catch (e) { stop(); setStatus(e.message); $('autopwn-out').innerHTML = '<p class="bad">' + E(e.message) + '</p>'; } }
 
 async function doAdcs(vuln) { const stop = busy('adcs-out', 'querying ADCS'); try { const d = await api('/adcs/inventory', 'POST', Object.assign(engBody(), { vulnerable_only: vuln })); stop();
-  let h = '<p class="mut">status: <b>' + E(d.status) + '</b>' + (d.reason ? ' — ' + E(d.reason) : '')
-    + ' · CAs ' + (d.ca_count || 0) + ' · templates ' + (d.template_count || 0) + ' · vulnerable ' + (d.vulnerable_template_count || 0) + '</p>';
-  const tmpls = (d.certificate_templates || []).filter(t => (t.esc || []).length);
-  if (tmpls.length) h += table(['template','ESC'], tmpls.map(t => ['<span class="bad">' + E(t.name || t.cn || '?') + '</span>', E((t.esc || []).join(', '))]));
+  let h = adcsSummary(d);
+  const cas = d.certificate_authorities || [], tmpls = d.certificate_templates || [];
+  if (cas.length) h += '<h4>Certificate authorities</h4>' + adcsShowing(cas.length, d.ca_count)
+    + table(['CA', 'host', 'ESC'], cas.slice(0, 50).map(c => [E(c.name || c.cn || '?'), E(c.dns_name || c.dns_host_name || ''), E((c.esc || []).join(', '))]));
+  if (tmpls.length) h += '<h4>Certificate templates</h4>' + adcsShowing(tmpls.length, d.template_count)
+    + table(['template','CA','ESC'], tmpls.slice(0, 50).map(t => [E(t.name || t.cn || '?'), E((t.certificate_authorities || []).join(', ')), E((t.esc || []).join(', '))]));
   $('adcs-out').innerHTML = h; setStatus('done'); } catch (e) { stop(); setStatus(e.message); $('adcs-out').innerHTML = '<p class="bad">' + E(e.message) + '</p>'; } }
+function adcsShowing(length, total) {
+  const shown = Math.min(length, 50), count = total == null ? length : Math.max(length, total);
+  return shown < count ? '<p class="hint">showing ' + shown + ' of ' + E(count) + '</p>' : '';
+}
+function adcsSummary(d) {
+  const templates = d.certificate_templates;
+  let h = '<p class="mut">status: <b>' + E(d.status) + '</b>' + (d.reason ? ' — ' + E(d.reason) : '')
+    + ' · CAs ' + E(d.ca_count == null ? (d.certificate_authorities || []).length : d.ca_count);
+  if (d.published_template_refs != null) h += ' · published template refs ' + E(d.published_template_refs);
+  if (templates || d.template_count != null) h += ' · templates ' + E(d.template_count == null ? templates.length : d.template_count)
+    + ' · vulnerable templates ' + E(d.vulnerable_template_count == null ? (templates || []).filter(t => (t.esc || []).length).length : d.vulnerable_template_count);
+  const cas = d.certificate_authorities || [];
+  if (cas.some(c => (c.esc || []).length)) h += ' · CAs with ESC ' + cas.filter(c => (c.esc || []).length).length;
+  return h + '</p>';
+}
 async function doCaInfo() { const stop = busy('adcs-out', 'querying CA'); try { const d = await api('/adcs/ca-info', 'POST', engBody()); stop();
   const j = boundedJson(d);
-  $('adcs-out').innerHTML = '<p class="mut">status: <b>' + E(d.status) + '</b>' + (d.reason ? ' — ' + E(d.reason) : '') + '</p><pre class="log">'
+  $('adcs-out').innerHTML = adcsSummary(d) + '<pre class="log">'
     + E(j.text) + '</pre>' + (j.cut ? '<p class="hint">' + j.cut + ' long list(s)/string(s) abbreviated; the JSON above is complete and valid.</p>' : '');
   setStatus('done'); } catch (e) { stop(); setStatus(e.message); $('adcs-out').innerHTML = '<p class="bad">' + E(e.message) + '</p>'; } }
 
@@ -235,4 +449,11 @@ document.addEventListener('DOMContentLoaded', () => {
   ['user', 'secret', 'authkind'].forEach(id => { const el = $(id); if (el) el.addEventListener('input', updateEngWarn); });
   updateEngWarn();
   loadTechniques();          // read-only metadata: loads with or without a token (Discover -> Run prefill)
+  loadCatalog();
+  $('cap-form').addEventListener('submit', runCapability);
+  $('capability').addEventListener('change', prepareCapability);
+  ['domain', 'dc_ip', 'dns_server', 'user', 'secret', 'authkind', 'cap-target', 'cap-selector', 'cap-user', 'cap-domain', 'cap-secret', 'cap-secret-kind'].forEach(id => {
+    $(id).addEventListener('input', invalidateCapability); $(id).addEventListener('change', invalidateCapability);
+  });
+  $('cap-credential').addEventListener('change', () => { $('cap-supplied').hidden = $('cap-credential').value !== 'supplied'; invalidateCapability(); });
 });

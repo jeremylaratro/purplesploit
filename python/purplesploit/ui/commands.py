@@ -11,6 +11,7 @@ from typing import Dict, List, Callable, Any
 from pathlib import Path
 from .display import Display
 from .interactive import InteractiveSelector
+from .input_validation import is_ip, is_hostname, valid_target, valid_credential
 
 
 def split_command_line(command_line: str) -> List[str]:
@@ -31,10 +32,10 @@ def redact_command_line(command_line: str) -> str:
     if not parts:
         return command_line
     command = parts[0].lower()
-    if command == "validate":
-        # This passthrough accepts credential-bearing CLI switches. Keep the
-        # entire invocation out of persistent console history.
-        return "validate [redacted]"
+    if command in {"validate", "registry"}:
+        # Keep sensitive switches and even malformed registry invocations out
+        # of persistent console history. Form answers are never recorded.
+        return f"{command} [redacted]"
     if command in {"cred", "credential"} and any(":" in value for value in parts[1:]):
         return f"{parts[0]} [redacted]"
     if command == "set" and len(parts) > 2:
@@ -66,6 +67,8 @@ class CommandHandler:
         self.last_search_results = []  # Store last search results for number selection
         self.current_operation_index = None  # Track selected operation
         self.webserver_process = None  # Track background webserver process
+        self._recent_modules = []
+        self._registry_console = None
 
         # Service name shortcuts - maps service names to module paths
         self.service_shortcuts = {
@@ -140,6 +143,7 @@ class CommandHandler:
             "deploy": self.cmd_deploy,            # Deploy payloads/tools to targets
             "defaults": self.cmd_defaults,        # Manage module default options
             "parse": self.cmd_parse,              # Parse nmap XML results
+            "registry": self.cmd_registry,        # Shared capability catalog and broker
             "validate": self.cmd_validate,        # Validation scan, hop, and autopwn CLI
 
             # Phase 2: Findings & Workflow commands
@@ -280,6 +284,9 @@ class CommandHandler:
         # Utility Commands Panel
         utility_help = """[blue]validate <command>[/blue]     Validation scan, reviewed hop, and autopwn
 [blue]validate --help[/blue]         Show validation CLI options
+[blue]registry list[/blue]          List unified registry capabilities
+[blue]registry explain <id>[/blue]  Explain a capability
+[blue]registry run <id>[/blue]      Prompt for inputs and run through broker
 [blue]clear[/blue]                  Clear the screen
 [blue]history[/blue]                Show command history
 [blue]stats[/blue]                  Show statistics
@@ -290,7 +297,7 @@ class CommandHandler:
 [blue]webserver stop[/blue]         Stop web portal
 [blue]webserver status[/blue]       Check web portal status
 [blue]ligolo[/blue]                 Launch ligolo-ng (CTRL+D to return)
-[blue]ligolo auto[/blue]            Start proxy, foothold tunnel, routes, and session agents
+[blue]ligolo auto[/blue]            Start proxy and configure tunnels/routes
 [blue]shell[/blue]                  Drop to localhost shell (CTRL+D to return)
 [blue]exit, quit[/blue]             Exit framework"""
 
@@ -329,6 +336,23 @@ class CommandHandler:
         self.display.console.print()
 
         return True
+
+    def cmd_registry(self, args: List[str]) -> bool:
+        """Interactive capability registry surface, sharing the execution broker."""
+        from .registry_commands import RegistryConsole
+
+        if self._registry_console is None:
+            self._registry_console = RegistryConsole(
+                self.framework, self.display, services=self.services)
+        return self._registry_console.execute(args)
+
+    def _use_module(self, path):
+        """Remember only successfully loaded modules, using their canonical paths."""
+        module = self.framework.use_module(path)
+        if module:
+            self._recent_modules = [path] + [p for p in self._recent_modules if p != path]
+            del self._recent_modules[10:]
+        return module
 
     def cmd_validate(self, args: List[str]) -> bool:
         """Run the same validation CLI and gates from inside the console."""
@@ -413,7 +437,7 @@ class CommandHandler:
                 return True
 
             # Load the module
-            module = self.framework.use_module(selected_module.path)
+            module = self._use_module(selected_module.path)
             if not module:
                 self.display.print_error(f"Failed to load module: {selected_module.path}")
                 return True
@@ -471,7 +495,7 @@ class CommandHandler:
                 results = self.framework.search_modules(potential_module)
             if len(results) == 1:
                 module_path = results[0].path
-                module = self.framework.use_module(module_path)
+                module = self._use_module(module_path)
 
                 if module:
                     self.display.print_success(f"Loaded module: {module.name}")
@@ -547,7 +571,7 @@ class CommandHandler:
         else:
             module_path = module_identifier
 
-        module = self.framework.use_module(module_path)
+        module = self._use_module(module_path)
 
         if module:
             self.display.print_success(f"Loaded module: {module.name}")
@@ -729,7 +753,11 @@ class CommandHandler:
         if module.set_option(option, value):
             self.display.print_success(f"{option} => {value}")
         else:
-            self.display.print_error(f"Failed to set option: {option}")
+            if option not in module.options:
+                self.display.print_error(f"Unknown option: {option}")
+                self.display.print_info("Valid options: " + ", ".join(sorted(module.options)))
+            else:
+                self.display.print_error(f"Module rejected option {option}; check its type and choices with 'options'")
 
         return True
 
@@ -954,8 +982,12 @@ class CommandHandler:
             identifier = args[1]
             name = args[2] if len(args) > 2 else None
 
+            if not valid_target(identifier) or (name and not is_hostname(name)):
+                self.display.print_error("Invalid target: expected an IP, CIDR, hostname, or HTTP(S) URL and a valid hostname")
+                return True
+
             # Detect type
-            target_type = "web" if identifier.startswith("http") else "network"
+            target_type = "web" if "://" in identifier else "network"
 
             # Check if this will be the first target
             was_empty = len(self.framework.session.targets.list()) == 0
@@ -1221,6 +1253,10 @@ class CommandHandler:
 
             domain = args[2] if len(args) > 2 else None
 
+            if not valid_credential(username, password):
+                self.display.print_error("Credential requires a nonempty username and password; use username:password")
+                return True
+
             if self.framework.add_credential(username, password, domain):
                 self.display.print_success(f"Added credential: {username}")
             else:
@@ -1434,7 +1470,9 @@ class CommandHandler:
         """Manage wordlists by category."""
         if not args or args[0] == "list":
             # Show all wordlists organized by category
-            all_wordlists = self.framework.session.wordlists.list()
+            category = args[1] if len(args) > 1 else None
+            all_wordlists = (self.framework.session.wordlists.list(category) if category
+                             else self.framework.session.wordlists.list())
             self._display_wordlists(all_wordlists)
             self.display.print_info("\nCategories: web_dir, dns_vhost, username, password, subdomain, parameter, api, general")
             self.display.print_info("Usage: wordlists [list|add|remove|set|select] <category> [args]")
@@ -2090,13 +2128,15 @@ class CommandHandler:
             for target in targets:
                 ip = target.get('ip')
                 name = target.get('name')
+                if name == ip:
+                    name = None
 
-                if ip:
+                if is_ip(ip) and (not name or is_hostname(name)):
                     if name:
                         entries.append(f"{ip}\t{name}")
                     else:
                         # Generate a default name from IP
-                        hostname = f"target-{ip.replace('.', '-')}"
+                        hostname = f"target-{ip.replace('.', '-').replace(':', '-')}"
                         entries.append(f"{ip}\t{hostname}")
 
             if entries:
@@ -2133,12 +2173,14 @@ class CommandHandler:
             for target in targets:
                 ip = target.get('ip')
                 name = target.get('name')
+                if name == ip:
+                    name = None
 
-                if ip:
+                if is_ip(ip) and (not name or is_hostname(name)):
                     if name:
                         entries.append(f"{ip}\t{name}")
                     else:
-                        hostname = f"target-{ip.replace('.', '-')}"
+                        hostname = f"target-{ip.replace('.', '-').replace(':', '-')}"
                         entries.append(f"{ip}\t{hostname}")
 
             if entries:
@@ -2173,12 +2215,14 @@ class CommandHandler:
             for target in targets:
                 ip = target.get('ip')
                 name = target.get('name')
+                if name == ip:
+                    name = None
 
-                if ip:
+                if is_ip(ip) and (not name or is_hostname(name)):
                     if name:
                         entries.append(f"{ip}\t{name}")
                     else:
-                        hostname = f"target-{ip.replace('.', '-')}"
+                        hostname = f"target-{ip.replace('.', '-').replace(':', '-')}"
                         entries.append(f"{ip}\t{hostname}")
 
             if entries:
@@ -2208,17 +2252,23 @@ class CommandHandler:
             for target in targets:
                 ip = target.get('ip')
                 name = target.get('name')
+                if name == ip:
+                    name = None
 
-                if ip:
+                if is_ip(ip) and (not name or is_hostname(name)):
                     if name:
                         entries.append(f"{ip}\t{name}")
                     else:
-                        hostname = f"target-{ip.replace('.', '-')}"
+                        hostname = f"target-{ip.replace('.', '-').replace(':', '-')}"
                         entries.append(f"{ip}\t{hostname}")
 
             if entries:
                 self.display.print_warning("This will modify /etc/hosts and requires sudo privileges")
-                confirm = input("Continue? (y/n): ")
+                try:
+                    confirm = input("Continue? (y/n): ")
+                except (EOFError, KeyboardInterrupt):
+                    self.display.print_info("Operation cancelled")
+                    return True
 
                 if confirm.lower() != 'y':
                     self.display.print_info("Operation cancelled")
@@ -2367,7 +2417,11 @@ class CommandHandler:
             self.display.print_warning(
                 f"This will delete all custom defaults for '{module_name}'"
             )
-            confirm = input("Continue? [y/N]: ")
+            try:
+                confirm = input("Continue? [y/N]: ")
+            except (EOFError, KeyboardInterrupt):
+                self.display.print_info("Operation cancelled")
+                return True
 
             if confirm.lower() == 'y':
                 success = self.framework.database.delete_all_module_defaults(module_name)
@@ -2549,24 +2603,9 @@ class CommandHandler:
 
     def cmd_recent(self, args: List[str]) -> bool:
         """Show recently used modules."""
-        history = self.framework.session.command_history[-50:]  # Last 50 commands
-
-        # Extract 'use' commands
-        recent_modules = []
-        recent_module_objects = []
-        for entry in reversed(history):
-            cmd = entry.get('command', '')
-            if cmd.startswith('use '):
-                parts = cmd.split()
-                if len(parts) >= 2 and not parts[1].isdigit():
-                    module_path = parts[1]
-                    if module_path not in recent_modules:
-                        recent_modules.append(module_path)
-                        # Get module metadata if available
-                        if module_path in self.framework.modules:
-                            recent_module_objects.append(self.framework.modules[module_path])
-                    if len(recent_modules) >= 10:
-                        break
+        recent_modules = self._recent_modules
+        recent_module_objects = [self.framework.modules[path] for path in recent_modules
+                                 if path in self.framework.modules]
 
         # Check for 'select' subcommand
         if args and args[0].lower() == "select":
@@ -2611,8 +2650,12 @@ class CommandHandler:
 
         identifier = args[0]
 
+        if not valid_target(identifier):
+            self.display.print_error("Invalid target: expected an IP, CIDR, hostname, or HTTP(S) URL")
+            return True
+
         # Detect type
-        target_type = "web" if identifier.startswith("http") else "network"
+        target_type = "web" if "://" in identifier else "network"
 
         # Add target
         self.framework.add_target(target_type, identifier)
@@ -2653,6 +2696,10 @@ class CommandHandler:
                 self.display.print_info("No credential set")
             return True
 
+        if ":" not in args[0]:
+            self.display.print_error("Usage: cred <username>:<password> [domain]; both fields are required")
+            return True
+
         # Parse username:password
         if ":" in args[0]:
             username, password = args[0].split(":", 1)
@@ -2661,6 +2708,10 @@ class CommandHandler:
             password = None
 
         domain = args[1] if len(args) > 1 else None
+
+        if not valid_credential(username, password):
+            self.display.print_error("Credential requires a nonempty username and password")
+            return True
 
         # Add credential
         self.framework.add_credential(username, password, domain)
@@ -2966,7 +3017,7 @@ class CommandHandler:
 
         # Load module
         module_path = quick_map[module_type]
-        module = self.framework.use_module(module_path)
+        module = self._use_module(module_path)
 
         if not module:
             self.display.print_error(f"Failed to load module: {module_path}")
@@ -3427,6 +3478,13 @@ class CommandHandler:
             idx = args.index("--template")
             if idx + 1 < len(args):
                 template = args[idx + 1]
+            else:
+                self.display.print_error("--template requires a template ID")
+                return True
+            valid_templates = [t["id"] for t in self._workflow_engine.list_templates()]
+            if template not in valid_templates:
+                self.display.print_error("Unknown workflow template. Valid templates: " + ", ".join(valid_templates))
+                return True
 
         workflow = self._workflow_engine.create_workflow(
             name=name,
@@ -3681,7 +3739,7 @@ class CommandHandler:
                 self.display.print_error(f"Unknown jobs subcommand: {subcommand}")
                 return True
         except (KeyError, ValueError) as exc:
-            self.display.print_error(str(exc))
+            self.display.print_error(str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc))
             return True
         self.display.console.print_json(data=job)
         return True
@@ -4255,6 +4313,10 @@ class CommandHandler:
 
         if not targets:
             self.display.print_error("No targets specified")
+            return True
+
+        if scope not in {item.value for item in EnumScope}:
+            self.display.print_error("Invalid scope. Valid scopes: " + ", ".join(item.value for item in EnumScope))
             return True
 
         # Create pipeline
@@ -5450,7 +5512,7 @@ class CommandHandler:
             title = "All Sessions"
 
         if not sessions:
-            self.display.print_warning(f"No {filter_type} sessions")
+            self.display.print_warning("No sessions" if filter_type == "all" else f"No {filter_type} sessions")
             return True
 
         self.display.console.print()

@@ -4,6 +4,7 @@ from .module_adapter import ModuleCapabilityAdapter
 from .aranum_spike import AranumEnumCapabilityAdapter
 from .aranum import AranumNetworkEnumProvider, AranumPrivescEnumProvider
 from .secrets_scan import SecretsScanProvider
+from .fleet_privesc import FleetPrivescProvider
 
 __all__ = [
     "ExecutorCapabilityAdapter",
@@ -12,4 +13,5 @@ __all__ = [
     "AranumNetworkEnumProvider",
     "AranumPrivescEnumProvider",
     "SecretsScanProvider",
+    "FleetPrivescProvider",
 ]

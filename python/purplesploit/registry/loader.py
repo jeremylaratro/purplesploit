@@ -16,6 +16,7 @@ from .adapters.aranum_spike import AranumEnumCapabilityAdapter
 from .adapters.aranum import (AranumNetworkEnumProvider,
                               AranumPrivescEnumProvider)
 from .adapters.secrets_scan import SecretsScanProvider
+from .adapters.fleet_privesc import FleetPrivescProvider
 
 
 def register_validation_executors(registry: CapabilityRegistry) -> int:
@@ -63,12 +64,21 @@ def register_secrets_scan(registry: CapabilityRegistry) -> int:
     local-path/winrm/ssh transports). Public-only envelope; see
     ``adapters/secrets_scan.py`` for the PUBLIC/PRIVATE boundary."""
     registry.register(SecretsScanProvider())
+def register_fleet(registry: CapabilityRegistry) -> int:
+    """Register the S7 fleet privesc-audit capability (``aranum/fleet-privesc``).
+
+    Fans the secret-safe ``aranum/privesc-enum`` (S5) out across a host scope
+    (CIDR / VLAN / host-list, 100+) under a bounded pool + budgets and emits a
+    de-noised, ranked cross-host signal. Opt-in like the other aranum surfaces.
+    """
+    registry.register(FleetPrivescProvider())
     return 1
 
 
 def build_registry(framework=None, *, include_validation: bool = True,
                    include_modules: bool = True, include_aranum: bool = False,
                    include_secrets_scan: bool = False,
+                   include_fleet: bool = False,
                    discover: bool = True) -> CapabilityRegistry:
     """Build a registry enumerating both first-class worlds.
 
@@ -96,4 +106,6 @@ def build_registry(framework=None, *, include_validation: bool = True,
         register_aranum(registry)
     if include_secrets_scan:
         register_secrets_scan(registry)
+    if include_fleet:
+        register_fleet(registry)
     return registry
