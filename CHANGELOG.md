@@ -5,6 +5,11 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.1.4] - 2026-12-03
+
+### Verified
+- **MANSPIDER network-share crawling confirmed live end to end.** The `validation/SECRETS-SCAN` manspider adapter was driven through the real registry with the real `SubprocessRunner` against a live SMB share: `manspider` crawled and looted 5 files, the content scanner reported 3 findings (`aws_access_key_id`, `password_assignment`, `dotenv`), and the result was `status: complete` with a secret-free public envelope (opaque `hits`/`loot_ref`). Recorded in the UX closure doc Part I, with the AD-lab boundary stated.
+
 ## [8.1.3] - 2026-12-03
 
 ### Fixed

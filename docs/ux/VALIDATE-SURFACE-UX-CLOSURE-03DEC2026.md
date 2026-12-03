@@ -180,3 +180,41 @@ Verified by **running** the commands, not by inspecting config:
 - **"auto own" is `autopwn`.** There is no separate auto-own command; `autopwn` is
   the auto-own path (plan a fenced path, or `--execute` the gated rescan-and-hop
   loop), documented in `AUTOPWN-OPERATOR.md`.
+
+---
+
+## Part I — MANSPIDER network-share crawling, verified LIVE end to end (goal 1)
+
+The MANSPIDER integration was exercised against a **real SMB server over the
+network** (not a config/string grep), in two layers:
+
+1. **Raw tool crawl.** The installed `manspider` console script crawled a local
+   impacket SMB share (`man_spider`'s `host:port` support → an unprivileged port,
+   no root): it authenticated, recursed into a subdirectory, matched files by
+   filename regex, and **downloaded the loot** (`PUB\groups.xml` and
+   `PUB\sub\groups.xml`).
+
+2. **Full `validation/SECRETS-SCAN` adapter.** Driven through the real registry
+   with `command_runner=None` (the real `SubprocessRunner`) against a Samba share
+   published on port 445 (via a throwaway container, so the adapter's by-design
+   single-host/port-445 validator was satisfied with a bare `127.0.0.1`). One
+   invocation did the whole pipeline live:
+
+   - real `manspider` subprocess crawled the share and **looted 5 files**;
+   - the local content scanner scanned them and reported **3 findings**
+     (`aws_access_key_id`, `password_assignment`, `dotenv`) from a planted
+     `deploy.env`;
+   - the result was `status: complete` with `files_scanned: 5`, `findings: 3`,
+     an opaque `hits` reference and a `loot_ref` — and **no secret value** anywhere
+     in the public envelope (secrets held out of band, per the adapter contract).
+
+This confirms the end-to-end path — crawl → loot → content detection → secret-free
+public result — works against a live SMB target. The arm's-length contract holds
+(no `import man_spider`; subprocess-only), and the 47 `manspider`/`secrets-scan`
+unit tests plus this live run together cover both the tool↔network and
+adapter↔tool↔scan halves.
+
+**Boundary.** Full live-fire against a production AD lab (GOAD: domain creds, ADCS,
+delegation, relay) still requires the owner's lab and is out of reach from an
+ephemeral cloud container; the local Samba target above substitutes only for the
+SMB-crawl path.
