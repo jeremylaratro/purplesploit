@@ -95,11 +95,16 @@ the web background path. TUI `explain` requires legacy technique metadata
 absent from this provider, so it cannot explain SECRETS-SCAN. The prepared
 `run` form or web prepare response is the authoritative parameter list.
 
-The CLI command family `purplesploit-cli registry list`,
-`purplesploit-cli registry explain <id>`, and
-`purplesploit-cli registry run <id>` is not implemented in this checkout.
-The legacy technique `run` command is not a substitute for registry dispatch.
-There is no stock CLI switch to enable SECRETS-SCAN.
+The unified CLI enables SECRETS-SCAN in its shared registry:
+`purplesploit-cli registry list --category loot` and
+`purplesploit-cli registry explain validation/SECRETS-SCAN` expose the catalog
+and bound schema. Execute with `purplesploit-cli registry run
+validation/SECRETS-SCAN --domain example.test --dc-ip DC_IP --allow-destructive
+--param transport=local_path --param root=/owned/evidence`. Use repeatable
+`--param KEY=VALUE` or `--prompt` for bound inputs, and `--as-cred SELECTOR`
+with `--output`, `--cred-store-dir`, or `--cred-store-file` for stored credentials.
+`--password` without a value prompts with hidden input. Runs use the shared
+ExecutionBroker gates and print only its public result.
 
 ## Built-in transport recipes
 

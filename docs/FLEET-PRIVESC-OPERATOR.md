@@ -65,11 +65,15 @@ per-host audits there return `no_command_runner` outcomes. Use the web
 background path for live transport execution; it supplies the subprocess
 runner. Listing or explaining a provider does not establish transport readiness.
 
-The unified CLI command family, `purplesploit-cli registry list`,
-`purplesploit-cli registry explain <id>`, and `purplesploit-cli registry run <id>`,
-is not implemented in this checkout's CLI dispatcher/parser. Do not substitute
-`purplesploit-cli run aranum/fleet-privesc`: that command accepts validation
-techniques, not registry IDs. No CLI enablement flag exists for this provider.
+The unified CLI enables fleet and aranum capabilities automatically:
+`purplesploit-cli registry list --surface aranum`,
+`purplesploit-cli registry explain aranum/fleet-privesc`, and
+`purplesploit-cli registry run aranum/fleet-privesc --allow-destructive
+--as-cred SELECTOR --param scope=192.0.2.10,192.0.2.11` use the shared registry
+and ExecutionBroker gates. Select the engagement credential store with `--output`,
+`--cred-store-dir`, or `--cred-store-file`; supply other bound inputs with
+repeatable `--param KEY=VALUE` or `--prompt`. The CLI supplies the subprocess
+runner for live audits, waits for completion, and prints only the public result.
 
 The web registry also exposes read-only catalog and description requests
 (against the loopback lab server above):
