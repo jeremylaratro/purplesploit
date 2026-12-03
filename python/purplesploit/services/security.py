@@ -294,15 +294,23 @@ class ApplicationSecurity:
             config.rate_requests, config.rate_window_seconds
         )
 
-    def origin_allowed(self, origin: str | None, host_header: str | None = None) -> bool:
+    def origin_allowed(self, origin: str | None, host_header: str | None = None,
+                       request_scheme: str | None = None) -> bool:
         """Whether a browser ``Origin`` is acceptable for this request.
 
-        Match on scheme + host, ignoring the port. Accepted when the origin matches a
-        configured allowed origin, a configured allowed host (the bind host), or is an
-        IP-literal naming the very host the request was sent to (same-origin LAN access
-        such as http://192.168.1.5:5100 when bound to 0.0.0.0). A DNS name is never
-        accepted merely because it equals the Host header, which would defeat the check
-        against DNS rebinding. A foreign / ``null`` / non-http origin is rejected."""
+        Match on scheme + host, ignoring the port (``http://h:1`` and ``http://h:2`` are
+        distinct browser origins but the same host; the scheme is NOT optional). Accepted
+        when the origin matches a configured allowed origin, a configured allowed host
+        (the bind host), or is an IP-literal naming the very host the request was sent
+        to (same-origin LAN access such as http://192.168.1.5:5100 when bound to
+        0.0.0.0). The bind-host and IP-literal branches have no scheme of their own, so
+        they require the origin's scheme to equal ``request_scheme`` - the scheme this
+        server was actually reached on (the ASGI scope scheme, which uvicorn only
+        rewrites from forwarded headers it is configured to trust). With no
+        ``request_scheme`` those two branches cannot be proven and are refused. A DNS
+        name is never accepted merely because it equals the Host header, which would
+        defeat the check against DNS rebinding. A foreign / ``null`` / non-http origin is
+        rejected."""
         parsed = _origin_parts(origin)
         if parsed is None:
             return False
@@ -310,6 +318,8 @@ class ApplicationSecurity:
         for allowed in self.config.allowed_origins:
             if _origin_parts(allowed) == (scheme, host):
                 return True
+        if not request_scheme or request_scheme.lower() != scheme:
+            return False                  # bind-host / same-host branches are scheme-bound
         bind_hosts = {_norm_host(h) for h in self.config.allowed_hosts
                       if _norm_host(h) not in _WILDCARD_HOSTS}
         if host in bind_hosts:
@@ -356,7 +366,8 @@ class ApplicationSecurity:
                 if not supplied or not hmac.compare_digest(supplied, session["csrf"]):
                     raise HTTPException(403, "CSRF token is missing or invalid")
             origin = request.headers.get("origin")
-            if origin and not self.origin_allowed(origin, request.headers.get("host")):
+            if origin and not self.origin_allowed(
+                    origin, request.headers.get("host"), request.url.scheme):
                 raise HTTPException(403, "Origin is not allowed")
         except HTTPException as exc:
             self.audit.record(

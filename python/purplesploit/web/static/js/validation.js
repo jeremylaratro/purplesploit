@@ -121,6 +121,7 @@ async function doDiscover() {
     const rows = (d.discovery || []).slice().sort((a, c) => (a.unknown ? 1 : a.viable ? 0 : 2) - (c.unknown ? 1 : c.viable ? 0 : 2));
     const s = d.summary || {};
     let h = warns.map(x => '<p class="warn">' + E(x) + '</p>').join('');
+    if (d.acting_as) h += '<p class="mut">scanned as the stored credential <b>' + E(d.acting_as) + '</b> (the as_cred selector, not the form secret)</p>';
     h += '<p class="mut">viable ' + (s.viable || 0) + ' · eligible ' + (s.eligible_for_autoexploit || 0) + '</p>';
     h += table(['technique','viable','why',''], rows.map(r => [E(r.technique),
       r.unknown ? BADGE(null) : BADGE(!!r.viable), E(r.reason || ''),

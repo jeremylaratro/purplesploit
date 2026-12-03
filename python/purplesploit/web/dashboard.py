@@ -3,8 +3,6 @@ Web Dashboard
 Interactive web interface for PurpleSploit
 """
 
-import base64
-import binascii
 import os
 import secrets
 from pathlib import Path
@@ -46,8 +44,16 @@ app.add_middleware(
 # ============================================================================
 # The dashboard serves with NO authentication by default (lab use; loud stderr warning
 # from main()). ``--secure`` / PURPLESPLOIT_SECURE=1 / a configured PURPLESPLOIT_API_TOKEN
-# requires that token on every request: ``Authorization: Bearer <token>``,
-# ``X-API-Key: <token>`` or HTTP Basic with the token as the password (browser prompt).
+# requires that token on every request, supplied ONLY in a header a browser never attaches
+# on its own: ``Authorization: Bearer <token>`` or ``X-API-Key: <token>``.
+#
+# HTTP Basic is deliberately NOT accepted. After a browser Basic prompt the credential is
+# cached and re-sent automatically to this origin, so a foreign page could drive the
+# state-changing POST routes below (cross-site request forgery) with the operator's
+# ambient credential. A custom header cannot be set by a cross-site form or simple
+# request, and a preflighted request is refused by the CORS policy above, so there is
+# no ambient-credential path. Browser access in secure mode therefore needs a client that
+# injects the header (curl, a script, or a reverse proxy / extension).
 SECURE = not resolve_insecure()
 
 
@@ -57,12 +63,6 @@ def _supplied_token(request: Request):
     value = value.strip()
     if scheme.lower() == "bearer" and value:
         return value
-    if scheme.lower() == "basic" and value:
-        try:
-            decoded = base64.b64decode(value, validate=True).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError):
-            return None
-        return decoded.partition(":")[2] or None
     return request.headers.get("x-api-key") or None
 
 
@@ -77,8 +77,10 @@ async def require_token_when_secure(request: Request, call_next):
     supplied = _supplied_token(request)
     if supplied and secrets.compare_digest(supplied.encode(), expected.encode()):
         return await call_next(request)
+    # `Bearer`, never `Basic`: a Basic challenge would make the browser prompt for, and
+    # then ambiently re-send, a credential (see the note above).
     return Response("Authentication required", status_code=401, media_type="text/plain",
-                    headers={"WWW-Authenticate": 'Basic realm="PurpleSploit"'})
+                    headers={"WWW-Authenticate": 'Bearer realm="PurpleSploit"'})
 
 
 # ============================================================================
@@ -312,7 +314,8 @@ def run(argv=None):
     parser.add_argument("--port", type=int, default=8000, help="bind port (default 8000)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--secure", action="store_true",
-                      help="require PURPLESPLOIT_API_TOKEN on every request "
+                      help="require PURPLESPLOIT_API_TOKEN on every request, sent as "
+                           "'Authorization: Bearer' or 'X-API-Key' (no Basic auth) "
                            "(default is INSECURE: no token, lab use only)")
     mode.add_argument("--insecure", action="store_true",
                       help="no token (already the default; overrides a token in the environment)")

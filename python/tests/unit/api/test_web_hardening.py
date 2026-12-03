@@ -66,14 +66,56 @@ def _sec(tmp_path, **cfg):
     ("http://localhost.evil.invalid", None, False),              # suffix confusion
 ])
 def test_origin_allowed_matches_scheme_and_host_ignoring_port(tmp_path, origin, host, ok):
-    assert _sec(tmp_path).origin_allowed(origin, host) is ok
+    assert _sec(tmp_path).origin_allowed(origin, host, "http") is ok
 
 
-def test_bind_host_is_accepted_on_either_scheme_but_wildcards_are_not(tmp_path):
+def test_bind_host_wildcards_and_other_hosts_are_not_origins(tmp_path):
     sec = _sec(tmp_path, allowed_hosts=("lab.example", "0.0.0.0", ""))
-    assert sec.origin_allowed("http://lab.example:5100") and sec.origin_allowed("https://lab.example")
-    assert not sec.origin_allowed("http://0.0.0.0:5100")         # a wildcard bind is not an origin
-    assert not sec.origin_allowed("http://other.example:5100")
+    assert sec.origin_allowed("http://lab.example:5100", None, "http")
+    assert not sec.origin_allowed("http://0.0.0.0:5100", None, "http")   # a wildcard bind is not an origin
+    assert not sec.origin_allowed("http://other.example:5100", None, "http")
+
+
+# ---- MEDIUM-1: the bind-host and same-host IP-literal branches are SCHEME-bound ----------
+# http://h and https://h are distinct browser origins; port-insensitivity is kept.
+@pytest.mark.parametrize("origin, request_scheme, host, ok", [
+    ("http://lab.example:5100", "http", None, True),             # bind host, same scheme (any port)
+    ("https://lab.example", "https", None, True),
+    ("https://lab.example:5100", "http", None, False),           # http bind, https Origin
+    ("http://lab.example:5100", "https", None, False),           # https bind, http Origin
+    (f"http://{LAN}:5100", "http", f"{LAN}:5100", True),         # same-host IP literal, same scheme
+    (f"https://{LAN}:5100", "http", f"{LAN}:5100", False),       # http server, https Origin
+    (f"http://{LAN}:5100", "https", f"{LAN}:5100", False),       # https server, http Origin
+    (f"http://{LAN}:5100", None, f"{LAN}:5100", False),          # no trusted scheme => cannot prove
+    ("http://lab.example:5100", "", None, False),
+])
+def test_bind_host_and_ip_literal_branches_require_the_request_scheme(tmp_path, origin, request_scheme, host, ok):
+    sec = _sec(tmp_path, allowed_hosts=("lab.example",))
+    assert sec.origin_allowed(origin, host, request_scheme) is ok
+
+
+def test_configured_origins_stay_scheme_strict_regardless_of_request_scheme(tmp_path):
+    sec = _sec(tmp_path)
+    assert sec.origin_allowed("http://localhost:9", None, "https") is True   # configured http origin
+    assert sec.origin_allowed("https://localhost:9", None, "http") is False  # https is not configured
+
+
+@pytest.mark.parametrize("base, origin, status", [
+    ("http://lab.example", "http://lab.example:5100", 200),
+    ("http://lab.example", "https://lab.example", 403),          # http bind + https Origin
+    ("https://lab.example", "https://lab.example", 200),
+    ("https://lab.example", "http://lab.example", 403),          # https bind + http Origin (reverse)
+    (f"http://{LAN}:5100", f"https://{LAN}:5100", 403),          # same-host IP literal, scheme flipped
+    (f"https://{LAN}:5100", f"http://{LAN}:5100", 403),
+    (f"https://{LAN}:5100", f"https://{LAN}:5100", 200),
+])
+def test_secure_app_enforces_scheme_on_bind_host_and_same_host_origins(tmp_path, base, origin, status):
+    """End to end through the middleware: the effective request scheme is the one the
+    server was actually reached on (ASGI scope scheme)."""
+    app = va.build_validation_app(api_token=TOKEN, data_dir=str(tmp_path), bind_host="lab.example")
+    client = TestClient(app, base_url=base)
+    r = client.get("/api/v1/validation/techniques", headers=dict(AUTH, Origin=origin))
+    assert r.status_code == status, r.text
 
 
 # ---- validation app: secure mode (token + Origin guard) ---------------------------------
@@ -179,14 +221,69 @@ def test_dashboard_is_open_by_default_and_token_gated_when_secure(monkeypatch):
     monkeypatch.setattr(dashboard, "SECURE", True)
     monkeypatch.setenv("PURPLESPLOIT_API_TOKEN", TOKEN)
     r = c.get("/reports")
-    assert r.status_code == 401 and "Basic" in r.headers["www-authenticate"]
+    # `Bearer`, never `Basic`: a Basic challenge would make a browser prompt for (and then
+    # ambiently re-send) a credential.
+    assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Bearer")
+    assert "Basic" not in r.headers["www-authenticate"]
     assert c.get("/reports", headers=AUTH).status_code == 200                       # Bearer
     assert c.get("/reports", headers={"X-API-Key": TOKEN}).status_code == 200      # API key
     basic = "Basic " + base64.b64encode(b"operator:" + TOKEN.encode()).decode()
-    assert c.get("/reports", headers={"Authorization": basic}).status_code == 200  # browser prompt
+    assert c.get("/reports", headers={"Authorization": basic}).status_code == 401  # HIGH-1: no Basic
     assert c.get("/reports", headers={"Authorization": "Bearer wrong-token-value-1"}).status_code == 401
     monkeypatch.delenv("PURPLESPLOIT_API_TOKEN")
     assert c.get("/reports").status_code == 503                   # fail closed: secure but no token
+
+
+def test_dashboard_secure_mode_has_no_ambient_credential_csrf_path(monkeypatch):
+    """HIGH-1: a foreign page can fire a cross-origin SIMPLE POST at a mutation route and the
+    browser will attach any ambient credential (HTTP Basic after a prompt, cookies). Secure
+    mode therefore accepts ONLY headers a browser never adds on its own, so such a request
+    is refused before the route runs."""
+    import base64
+    from purplesploit.web import dashboard
+    touched = []
+
+    class _Session:
+        def query(self, *a, **k):
+            touched.append("query")
+            return self
+
+        def filter(self, *a, **k):
+            return self
+
+        def first(self):
+            return object()
+
+        def all(self):
+            return []
+
+        def delete(self, obj):
+            touched.append("delete")
+
+        def commit(self):
+            touched.append("commit")
+
+        def close(self):
+            pass
+
+    fake_db = SimpleNamespace(get_credentials_session=lambda: _Session(),
+                              get_targets_session=lambda: _Session())
+    monkeypatch.setattr(dashboard, "db_manager", fake_db)
+    monkeypatch.setattr(dashboard, "SECURE", True)
+    monkeypatch.setenv("PURPLESPLOIT_API_TOKEN", TOKEN)
+    c = TestClient(dashboard.app, follow_redirects=False)
+    foreign = {"Origin": "https://evil.invalid", "Content-Type": "application/x-www-form-urlencoded"}
+    basic = "Basic " + base64.b64encode(b"operator:" + TOKEN.encode()).decode()
+    for path in ("/credentials/delete/0", "/targets/delete/10.0.0.5"):
+        for ambient in ({}, {"Authorization": basic}, {"Cookie": "session=abc; token=" + TOKEN}):
+            r = c.post(path, headers=dict(foreign, **ambient))
+            assert r.status_code == 401, (path, ambient)
+            assert "Bearer" in r.headers["www-authenticate"]
+    assert touched == []                                           # no mutation was attempted
+    # Positive control: the same route IS reachable with the header token (a client that
+    # sets Authorization/X-API-Key explicitly - which a cross-site form cannot).
+    ok = c.post("/credentials/delete/0", headers=dict(foreign, **AUTH))
+    assert ok.status_code == 303 and "delete" in touched
 
 
 def test_dashboard_main_flags(monkeypatch, capsys):
@@ -220,11 +317,13 @@ def test_production_entry_accepts_bind_host_origin(tmp_path):
         assert client.get("/api/v1/modules").status_code == 401                    # still token-gated
 
 
-# ---- M4: as_cred validation + empty-secret warning (discover) ---------------------------
+# ---- M4: as_cred validation + resolution + typed fields (discover) ----------------------
 class _SpyOrch:
     calls: list = []
+    cfgs: list = []
 
     def __init__(self, cfg, confirmer=None):
+        type(self).cfgs.append(cfg)
         self.context = SimpleNamespace(_private_errors=[], on_capabilities=None)
 
     def discover(self, targets, **kw):
@@ -234,7 +333,7 @@ class _SpyOrch:
 
 @pytest.fixture
 def spy(monkeypatch):
-    _SpyOrch.calls = []
+    _SpyOrch.calls, _SpyOrch.cfgs = [], []
     monkeypatch.setattr(va, "ValidationOrchestrator", _SpyOrch)
     return _SpyOrch
 
@@ -245,21 +344,67 @@ def _discover(client, **body):
     return client.post("/api/v1/validation/discover", json=base)
 
 
+def _seed(client, user="alice", domain="corp.local", secret="s3cret-from-store"):
+    r = client.post("/api/v1/validation/creds/add",
+                    json={"user": user, "domain": domain, "secret": secret})
+    assert r.status_code == 201, r.text
+
+
 @pytest.mark.parametrize("as_cred", ["@corp.local", "", "   ", "@", "a b@corp.local", "alice@", "a/b@d.local", None])
-def test_discover_rejects_unresolvable_as_cred_before_anything_runs(insecure_client, spy, as_cred):
+def test_discover_rejects_malformed_as_cred_before_anything_runs(insecure_client, spy, as_cred):
     body = {"proposals": True}
     if as_cred is not None:
         body["as_cred"] = as_cred
     r = _discover(insecure_client, **body)
     assert r.status_code == 422 and "as_cred" in r.json()["detail"]
-    assert spy.calls == []                                        # the scan never started
+    assert spy.calls == [] and spy.cfgs == []                     # the scan never started
 
 
-@pytest.mark.parametrize("as_cred", ["alice@corp.local", "alice", "svc_sql$@corp.local", "3"])
-def test_discover_accepts_resolvable_selectors(insecure_client, spy, as_cred):
+@pytest.mark.parametrize("as_cred", ["3", "alice@corp.local", "alice", "svc_sql$@corp.local", "0"])
+def test_discover_rejects_a_well_formed_selector_that_resolves_to_nothing(insecure_client, spy, as_cred):
+    """MEDIUM-2: syntax is not resolution. With an EMPTY credential store no selector can
+    resolve, so nothing may run and no proposal may be written."""
     r = _discover(insecure_client, proposals=True, as_cred=as_cred, username="alice", password="pw")
+    assert r.status_code == 422 and "as_cred_not_found" in r.json()["detail"]
+    assert spy.calls == [] and spy.cfgs == []
+
+
+def test_discover_selector_not_in_a_populated_store_is_also_rejected(insecure_client, spy):
+    _seed(insecure_client)
+    for selector in ("bob", "bob@corp.local", "alice@other.local", "5"):
+        r = _discover(insecure_client, proposals=True, as_cred=selector)
+        assert r.status_code == 422 and "as_cred_not_found" in r.json()["detail"], selector
+    assert spy.calls == []
+
+
+def test_discover_ambiguous_selector_is_rejected(insecure_client, spy):
+    _seed(insecure_client, domain="corp.local")
+    _seed(insecure_client, domain="other.local")
+    r = _discover(insecure_client, proposals=True, as_cred="alice")
+    assert r.status_code == 422 and "as_cred_ambiguous" in r.json()["detail"]
+    assert spy.calls == []
+    assert _discover(insecure_client, proposals=True, as_cred="alice@other.local").status_code == 200
+
+
+@pytest.mark.parametrize("as_cred", ["alice@corp.local", "alice", "ALICE", "0"])
+def test_discover_resolves_the_selector_and_runs_under_the_stored_identity(insecure_client, spy, as_cred):
+    _seed(insecure_client)
+    r = _discover(insecure_client, proposals=True, as_cred=as_cred)
     assert r.status_code == 200
     assert spy.calls[-1]["proposal_selector"] == as_cred
+    ran_as = spy.cfgs[-1]
+    assert (ran_as.username, ran_as.domain, ran_as.password) == ("alice", "corp.local", "s3cret-from-store")
+    assert r.json()["acting_as"] == "alice@corp.local"
+    assert "s3cret-from-store" not in r.text                       # the secret is never echoed
+
+
+def test_discover_form_identity_does_not_override_the_resolved_credential(insecure_client, spy):
+    _seed(insecure_client)
+    r = _discover(insecure_client, proposals=True, as_cred="alice@corp.local",
+                  username="mallory", password="mallory-pw", nt_hash="b" * 32)
+    ran_as = spy.cfgs[-1]
+    assert (ran_as.username, ran_as.password, ran_as.nt_hash) == ("alice", "s3cret-from-store", None)
+    assert any("mallory" in w and "ignored" in w for w in r.json()["warnings"])
 
 
 def test_discover_without_proposals_ignores_as_cred(insecure_client, spy):
@@ -270,12 +415,60 @@ def test_discover_without_proposals_ignores_as_cred(insecure_client, spy):
 def test_discover_warns_on_username_without_secret(insecure_client, spy):
     warn = _discover(insecure_client, username="alice").json()["warnings"]
     assert len(warn) == 1 and "UNAUTHENTICATED" in warn[0] and "alice" in warn[0]
+    assert len(_discover(insecure_client, username="alice", password="").json()["warnings"]) == 1
+    assert len(_discover(insecure_client, username="alice", password=None).json()["warnings"]) == 1
     assert "warnings" not in _discover(insecure_client, username="alice", password="pw").json()
     assert "warnings" not in _discover(insecure_client, username="alice", nt_hash="a" * 32).json()
+    assert "warnings" not in _discover(insecure_client, username="alice", use_kerberos_cache=True).json()
     assert "warnings" not in _discover(insecure_client).json()                  # anonymous, no user
 
 
-# ---- M2: a failed async job carries the REAL message (secrets scrubbed) ------------------
+@pytest.mark.parametrize("field, value", [
+    ("password", {"x": 1}), ("password", ["pw"]), ("password", 12345), ("password", True),
+    ("nt_hash", {"a": "b"}), ("aes_key", ["k"]),
+    ("use_kerberos_cache", "false"), ("use_kerberos_cache", "true"), ("use_kerberos_cache", 1),
+    ("authorized", "no"), ("allow_destructive", "false"), ("collect_creds", 0),
+    ("tool_timeout_s", "30"), ("tool_timeout_s", True), ("share_max_files", 1.5),
+    ("extra_targets", "10.0.0.2"), ("extra_targets", [1, 2]),
+    ("username", ["alice"]), ("domain", 7), ("dc_ip", ["10.0.0.1"]),
+    ("share_protocol", "ftp"), ("share_access_mode", "mount-all"),
+    ("proposals", "false"), ("bloodhound_rescan", "false"), ("targets", "10.0.0.2"),
+    ("scope_domain", ["x"]), ("bloodhound_zip", 5), ("as_cred", ["alice"]),
+])
+def test_discover_rejects_wrong_typed_fields_instead_of_coercing(insecure_client, spy, field, value):
+    """MEDIUM-2: `password: {"x": 1}` / `use_kerberos_cache: "false"` are truthy and used to
+    suppress the empty-secret warning (and change what runs). They are rejected outright."""
+    r = _discover(insecure_client, **{"username": "alice", field: value})
+    assert r.status_code == 422, r.text
+    assert field in r.json()["detail"] and ("field_type_invalid" in r.json()["detail"]
+                                            or "field_value_invalid" in r.json()["detail"])
+    assert spy.calls == [] and spy.cfgs == []
+
+
+def test_wrong_typed_secret_cannot_suppress_the_no_secret_warning(insecure_client, spy):
+    for bad in ({"password": {"x": 1}}, {"use_kerberos_cache": "false"}):
+        r = _discover(insecure_client, username="alice", **bad)
+        assert r.status_code == 422                                 # not 200-without-warning
+    assert spy.calls == []
+    ok = _discover(insecure_client, username="alice", use_kerberos_cache=False)
+    assert ok.status_code == 200 and "UNAUTHENTICATED" in ok.json()["warnings"][0]
+
+
+def test_other_endpoints_reject_wrong_typed_bodies_too(insecure_client):
+    c = insecure_client
+    base = {"domain": "corp.local", "dc_ip": "10.0.0.1"}
+    assert c.post("/api/v1/validation/jobs/run/KERBEROAST", json=dict(base, password={"x": 1})).status_code == 422
+    assert c.post("/api/v1/validation/jobs/run/KERBEROAST", json=dict(base, params="x")).status_code == 422
+    assert c.post("/api/v1/validation/run/KERBEROAST", json=dict(base, target=["a"])).status_code == 422
+    assert c.post("/api/v1/validation/autopwn", json=dict(base, max_hops="9")).status_code == 422
+    assert c.post("/api/v1/validation/autopwn", json=dict(base, max_time=True)).status_code == 422
+    assert c.post("/api/v1/validation/adcs/inventory", json=dict(base, vulnerable_only="false")).status_code == 422
+    assert c.post("/api/v1/validation/creds/add", json={"user": ["a"], "domain": "d.local", "secret": "x"}).status_code == 422
+    assert c.post("/api/v1/validation/creds/list", json={"domain": 5}).status_code == 422
+    assert c.get("/api/v1/validation/jobs").json() == {"jobs": []}   # a rejected body never became a job
+
+
+# ---- M2 / HIGH-2: a failed job's PUBLIC error is allowlist-gated, not scrubbed ------------
 def _fail_with(monkeypatch, exc):
     class Edge:
         technique = "KERBEROAST"
@@ -310,27 +503,108 @@ def _wait_terminal(client, jid):
     return s
 
 
-def test_failed_job_surfaces_real_message_in_snapshot_and_list(insecure_client, monkeypatch):
-    _fail_with(monkeypatch, ValueError("target is required: --target principal"))
-    jid = insecure_client.post("/api/v1/validation/jobs/run/KERBEROAST",
-                               json={"domain": "d.local", "dc_ip": "10.0.0.1"}).json()["id"]
-    s = _wait_terminal(insecure_client, jid)
+def _run_job(client, **extra):
+    body = {"domain": "d.local", "dc_ip": "10.0.0.1"}
+    body.update(extra)
+    jid = client.post("/api/v1/validation/jobs/run/KERBEROAST", json=body).json()["id"]
+    return _wait_terminal(client, jid)
+
+
+def test_known_public_error_message_is_surfaced_in_snapshot_and_list(insecure_client, monkeypatch):
+    from purplesploit.validation.inputs import InputError
+    _fail_with(monkeypatch, InputError("missing_required_params: principal"))
+    s = _run_job(insecure_client)
     assert s["status"] == "failed" and s["result"] is None
-    assert s["error"] == "ValueError: target is required: --target principal"   # not just "ValueError"
+    assert s["error"] == "missing_required_params: principal"        # the REAL, actionable message
     listed = insecure_client.get("/api/v1/validation/jobs").json()["jobs"]
-    assert [j["error"] for j in listed if j["id"] == jid] == [s["error"]]
+    assert [j["error"] for j in listed if j["id"] == s["id"]] == [s["error"]]
 
 
-def test_failed_job_error_scrubs_submitted_secrets_and_is_bounded(insecure_client, monkeypatch):
-    pw = "Sup3r-Secret-PW"
-    _fail_with(monkeypatch, RuntimeError(f"auth failed for alice with {pw}\nstack " + "x" * 2000))
-    jid = insecure_client.post("/api/v1/validation/jobs/run/KERBEROAST",
-                               json={"domain": "d.local", "dc_ip": "10.0.0.1",
-                                     "username": "alice", "password": pw}).json()["id"]
-    s = _wait_terminal(insecure_client, jid)
-    assert pw not in s["error"] and "***" in s["error"]
-    assert "\n" not in s["error"] and len(s["error"]) < 450
-    assert pw not in insecure_client.get("/api/v1/validation/jobs").text
+@pytest.mark.parametrize("exc_factory", [
+    lambda: __import__("purplesploit.validation.proposals", fromlist=["x"]).ProposalError("proposal_stale"),
+    lambda: __import__("purplesploit.validation.identity", fromlist=["x"]).CredentialScopeError("as_cred_not_found"),
+    lambda: va.PublicError("credential_index_invalid"),
+])
+def test_every_allowlisted_error_type_surfaces_its_code(insecure_client, monkeypatch, exc_factory):
+    exc = exc_factory()
+    _fail_with(monkeypatch, exc)
+    assert _run_job(insecure_client)["error"] == str(exc)
+
+
+def test_short_password_in_an_arbitrary_exception_never_reaches_the_public_job(insecure_client, monkeypatch, caplog):
+    """HIGH-2: the old denylist skipped secrets < 3 chars (and nested / exception-born ones),
+    so a password 'pw' survived verbatim. The public error is now a class-only code."""
+    import logging
+    _fail_with(monkeypatch, RuntimeError("ldap bind failed for alice with pw (connection refused)"))
+    with caplog.at_level(logging.WARNING, logger="purplesploit.validation.jobs"):
+        s = _run_job(insecure_client, username="alice", password="pw")
+    assert s["status"] == "failed"
+    assert s["error"] == "internal_error: RuntimeError (details are in the server log)"
+    for surface in (str(s), insecure_client.get("/api/v1/validation/jobs").text,
+                    insecure_client.get(f"/api/v1/validation/jobs/{s['id']}").text,
+                    insecure_client.get(f"/api/v1/validation/jobs/{s['id']}/stream").text):
+        assert "pw" not in surface.replace("password", "").replace("pwd", ""), surface[:200]
+        assert "connection refused" not in surface and "ldap bind" not in surface
+    # the detail is kept PRIVATELY (server log), best-effort redacted of the submitted secret
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "connection refused" in log and "RuntimeError" in log
+    assert " with pw " not in log and "with ***" in log
+
+
+@pytest.mark.parametrize("exc", [
+    ValueError("target is required"),
+    KeyError("password"),
+    OSError("cannot open /home/op/.secrets/id_rsa passphrase=hunter2"),
+    RuntimeError("Authorization: Bearer abc123"),
+])
+def test_non_allowlisted_exceptions_expose_only_the_class_name(insecure_client, monkeypatch, exc):
+    _fail_with(monkeypatch, exc)
+    s = _run_job(insecure_client)
+    assert s["error"] == f"internal_error: {type(exc).__name__} (details are in the server log)"
+
+
+def test_subclass_of_an_allowlisted_type_is_not_allowlisted(insecure_client, monkeypatch):
+    """The allowlist is by EXACT type, so a subclass that might carry arbitrary text is not trusted."""
+    from purplesploit.validation.inputs import InputError
+
+    class Sneaky(InputError):
+        pass
+
+    _fail_with(monkeypatch, Sneaky("token=hunter2"))
+    s = _run_job(insecure_client)
+    assert "hunter2" not in s["error"] and s["error"].startswith("internal_error: Sneaky")
+
+
+def test_param_validation_error_text_is_not_public(insecure_client, monkeypatch):
+    from purplesploit.validation.recommend import ParamValidationError
+    _fail_with(monkeypatch, ParamValidationError("new_password: 'Sup3r-S3cret' fails policy"))
+    s = _run_job(insecure_client)
+    assert "Sup3r-S3cret" not in s["error"] and s["error"].startswith("internal_error: ParamValidationError")
+
+
+def test_nested_param_secret_and_exception_born_secret_stay_out_of_the_public_error(insecure_client, monkeypatch):
+    _fail_with(monkeypatch, RuntimeError("bad ticket ZZ9-minted-inside-the-exception and nested-pass"))
+    s = _run_job(insecure_client, params={"new_password": "nested-pass"})
+    assert "ZZ9" not in s["error"] and "nested-pass" not in s["error"]
+    assert "ZZ9" not in insecure_client.get("/api/v1/validation/jobs").text
+
+
+def test_sync_run_endpoint_only_echoes_allowlisted_error_text(insecure_client, monkeypatch):
+    from purplesploit.validation.inputs import InputError
+    _fail_with(monkeypatch, ValueError("bind failed for alice with pw"))
+    r = insecure_client.post("/api/v1/validation/run/KERBEROAST",
+                             json={"domain": "d.local", "dc_ip": "10.0.0.1", "password": "pw"})
+    assert r.status_code == 422 and "pw" not in r.text.replace("password", "")
+    assert "details are in the server log" in r.json()["detail"]
+    _fail_with(monkeypatch, InputError("missing_required_params: principal"))
+    r = insecure_client.post("/api/v1/validation/run/KERBEROAST", json={"domain": "d.local", "dc_ip": "10.0.0.1"})
+    assert r.status_code == 422 and r.json()["detail"] == "missing_required_params: principal"
+
+
+def test_failed_job_public_error_is_bounded_and_one_line(insecure_client, monkeypatch):
+    _fail_with(monkeypatch, va.PublicError("line one\nline two " + "x" * 2000))
+    s = _run_job(insecure_client)
+    assert "\n" not in s["error"] and len(s["error"]) < 450 and s["error"].endswith("...")
 
 
 # ---- standalone dashboard shell (GET / on the validation app) works with no token --------

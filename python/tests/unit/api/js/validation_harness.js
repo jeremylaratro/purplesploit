@@ -89,10 +89,18 @@ const S = {
     el('domain').value = 'corp.local'; el('dc_ip').value = '10.0.0.1'; el('user').value = 'alice'; el('secret').value = '';
     el('proposals').checked = true;
     routes = [{ match: '/discover', reply: () => ({ json: { discovery: [{ technique: 'KERBEROAST', viable: true, reason: 'r' }],
-      summary: {}, warnings: ['username alice was given with an empty secret: the run is UNAUTHENTICATED'] } }) }];
+      summary: {}, acting_as: 'alice@corp.local',
+      warnings: ['username alice was given with an empty secret: the run is UNAUTHENTICATED'] } }) }];
     await run("doDiscover()");
     const sent = JSON.parse(calls.find(c => c.url.indexOf('/discover') >= 0).body);
     return { sent, out: el('discover-out').innerHTML, warn: el('eng-warn').textContent, btn: el('btn-discover').disabled };
+  },
+  async discover_unresolved_selector_shows_server_reason() {   // MEDIUM-2: a 422 is shown, button released
+    el('domain').value = 'corp.local'; el('dc_ip').value = '10.0.0.1'; el('user').value = 'alice'; el('secret').value = 'x';
+    el('proposals').checked = true;
+    routes = [{ match: '/discover', reply: () => ({ status: 422, json: { detail: 'as_cred_not_found: as_cred must name a credential already in the credential store' } }) }];
+    await run("doDiscover()");
+    return { out: el('discover-out').innerHTML, btn: el('btn-discover').disabled };
   },
   async discover_progress_indicator() {         // L16: spinner + elapsed while pending, button locked then released
     el('domain').value = 'd.local'; el('dc_ip').value = '10.0.0.1'; el('user').value = ''; el('proposals').checked = false;

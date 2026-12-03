@@ -19,17 +19,21 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
-from purplesploit.services.api import _errors
+from purplesploit.services.validation_jobs import (
+    PublicError, PublicNotFound, log_private_failure, public_error_text)
 from purplesploit.services.validation_ui import DASHBOARD_HTML
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import is_implemented, get_executor, IMPLEMENTED
+from purplesploit.validation.identity import CredentialScopeError, credential_scope
 from purplesploit.validation.inputs import finding_from_inputs, TARGET_PARAM
 from purplesploit.validation.orchestrator import (ValidationOrchestrator, AutoConfirm,
                                                   ValidationOutcome)
@@ -59,31 +63,120 @@ def _public_receipt(receipt: dict) -> dict:
 
 
 # A credential selector (the --as-cred grammar): a principal, principal@domain, or a
-# zero-based credential-store index. A blank principal ("@corp.local") is NOT valid.
+# zero-based credential-store index. A blank principal ("@corp.local") is NOT valid. This
+# is only the SYNTAX gate; the selector is then RESOLVED against the pinned store
+# (identity.credential_scope) before anything runs.
 _SELECTOR_RE = re.compile(r"(?:\d+|[^@\s\\/]+(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?)")
 _SECRET_FIELDS = ("password", "nt_hash", "aes_key")
+_SECRET_KEY_RE = re.compile(r"pass|pwd|secret|hash|key|token|cred", re.I)
+
+# Process-wide: identity.credential_scope() swaps KRB5CCNAME in os.environ for the duration
+# of one scoped command, so two concurrent scoped discovers must not interleave.
+_SCOPE_LOCK = threading.Lock()
+
+# ---- typed request fields: a wrong-typed value is REJECTED, never coerced -----------------
+# (``password: {"x": 1}`` or ``use_kerberos_cache: "false"`` would otherwise be truthy and
+# silently change what the run does / suppress the no-secret warning.)
+_STR_FIELDS = frozenset({
+    "domain", "dc_ip", "netbios_domain", "kdc_host", "dns_server", "username", "password",
+    "nt_hash", "aes_key", "local_auth_host", "local_auth_realm", "service_auth_host",
+    "service_auth_class", "share_access_mode", "share_protocol"})
+_BOOL_FIELDS = frozenset({"use_kerberos_cache", "authorized", "allow_destructive",
+                          "retain_access", "collect_creds"})
+_INT_FIELDS = frozenset({"tool_timeout_s", "share_max_shares", "share_max_depth",
+                         "share_max_entries", "share_max_files"})
+_STRLIST_FIELDS = frozenset({"extra_targets"})
+_ENUMS = {"share_protocol": ("smb", "nfs"), "share_access_mode": ("crawl", "mount")}
+
+
+def _check_types(body: dict, *, str_=(), bool_=(), int_=(), strlist=(), obj=()) -> None:
+    """Reject wrong-typed request fields with a fixed code that names the FIELD only
+    (never the value). ``null`` is treated as 'not supplied'."""
+    def bad(name: str, want: str):
+        raise PublicError(f"field_type_invalid: {name} must be {want}")
+
+    for name in str_:
+        v = body.get(name)
+        if v is not None and not isinstance(v, str):
+            bad(name, "a string")
+    for name in bool_:
+        v = body.get(name)
+        if v is not None and not isinstance(v, bool):
+            bad(name, "a JSON boolean (true/false)")
+    for name in int_:
+        v = body.get(name)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool)):
+            bad(name, "an integer")
+    for name in strlist:
+        v = body.get(name)
+        if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) for x in v)):
+            bad(name, "a list of strings")
+    for name in obj:
+        v = body.get(name)
+        if v is not None and not isinstance(v, dict):
+            bad(name, "an object")
+    for name, allowed in _ENUMS.items():
+        if body.get(name) is not None and body[name] not in allowed:
+            raise PublicError(f"field_value_invalid: {name} must be one of {', '.join(allowed)}")
+
+
+def _secret_literals(value: Any, _key: str = "") -> list[str]:
+    """Every string/number the request submitted under a secret-looking key, at any depth
+    (nested ``params`` included). Used ONLY to best-effort scrub the private server log;
+    nothing public depends on it."""
+    out: list[str] = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            out.extend(_secret_literals(v, str(k)))
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            out.extend(_secret_literals(v, _key))
+    elif _key and _SECRET_KEY_RE.search(_key) and value not in (None, "", True, False):
+        out.append(str(value))
+    return out
+
+
+def _errors(function):
+    """HTTP mapping for the validation routes. Only an ALLOWLISTED exception type (see
+    ``validation_jobs.public_error_text``) has its message echoed to the client; any
+    other ValueError/TypeError/KeyError becomes a fixed generic detail and its full text
+    goes to the private server log, so engine/library error text can never leak."""
+    @wraps(function)
+    def call(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except (KeyError, FileNotFoundError, ValueError, TypeError) as exc:
+            status = 404 if isinstance(exc, (KeyError, FileNotFoundError)) else 422
+            text = public_error_text(exc)
+            if text is None:
+                log_private_failure(f"validation request {function.__name__}", exc,
+                                    _secret_literals(kwargs.get("body")))
+                text = "not_found" if status == 404 else "request_invalid (details are in the server log)"
+            raise HTTPException(status, text) from None
+    return call
 
 
 def _as_cred_selector(body: dict) -> str:
-    """Validate the proposal credential selector BEFORE any scan runs or proposal is
-    written. Raises ValueError (-> HTTP 422) for a missing / unresolvable selector, e.g.
-    a blank username turned into the literal ``@corp.local``."""
+    """Validate the proposal credential selector SYNTAX before any scan runs or proposal
+    is written. Raises PublicError (-> HTTP 422) for a missing / malformed selector, e.g.
+    a blank username turned into the literal ``@corp.local``. Resolution against the
+    credential store happens next, in :meth:`ValidationService.discover`."""
     selector = body.get("as_cred")
     if not isinstance(selector, str) or not selector.strip():
-        raise ValueError("as_cred_required: proposals need a credential selector "
-                         "(user, user@domain, or a credential-store index)")
+        raise PublicError("as_cred_required: proposals need a credential selector "
+                          "(user, user@domain, or a credential-store index)")
     selector = selector.strip()
     if not _SELECTOR_RE.fullmatch(selector):
-        raise ValueError(f"as_cred_unresolved: {selector!r} is not a valid credential selector "
-                         "(is the username blank?); use user, user@domain, or a store index")
+        raise PublicError(f"as_cred_unresolved: {selector!r} is not a valid credential selector "
+                          "(is the username blank?); use user, user@domain, or a store index")
     return selector
 
 
-def _auth_warnings(body: dict) -> list[str]:
-    """Non-fatal operator warnings about the identity the run will actually use."""
-    username = str(body.get("username") or "").strip()
-    has_secret = any(body.get(k) for k in _SECRET_FIELDS) or bool(body.get("use_kerberos_cache"))
-    if username and not has_secret:
+def _auth_warnings(cfg: ValidationConfig) -> list[str]:
+    """Non-fatal operator warnings about the identity the run will actually use. Works on
+    the TYPE-VALIDATED config, so a wrong-typed field cannot mask the empty secret."""
+    username = (cfg.username or "").strip()
+    if username and not cfg.has_credentials():
         return [f"username {username!r} was given with an empty secret: the run is "
                 "UNAUTHENTICATED (results differ from an authenticated run)"]
     return []
@@ -101,11 +194,15 @@ class ValidationService:
     # ---- config ---------------------------------------------------------------
     def _config(self, body: dict, subdir: str) -> ValidationConfig:
         if not isinstance(body, dict):
-            raise ValueError("request body must be a JSON object")
+            raise PublicError("request body must be a JSON object")
+        _check_types(body, str_=_STR_FIELDS, bool_=_BOOL_FIELDS, int_=_INT_FIELDS,
+                     strlist=_STRLIST_FIELDS)
         domain, dc_ip = body.get("domain"), body.get("dc_ip")
         if not domain or not dc_ip:
-            raise ValueError("domain and dc_ip are required")
-        kwargs: dict[str, Any] = {k: body[k] for k in _CONFIG_FIELDS if k in body}
+            raise PublicError("domain and dc_ip are required")
+        # null == "not supplied"; every present value has just been type-validated.
+        kwargs: dict[str, Any] = {k: body[k] for k in _CONFIG_FIELDS
+                                  if body.get(k) is not None}
         kwargs["domain"], kwargs["dc_ip"] = domain, dc_ip
         kwargs["output_dir"] = self.data_dir / "runs" / subdir
         # One SHARED credential store for the whole dashboard, so creds recovered by any
@@ -125,6 +222,7 @@ class ValidationService:
 
     def creds_list(self, body: dict) -> dict:
         # Only the store location matters here; domain/dc_ip are not required.
+        _check_types(body, str_=("domain", "dc_ip"))
         cfg = ValidationConfig(
             domain=body.get("domain") or "placeholder.local",
             dc_ip=body.get("dc_ip") or "0.0.0.0",
@@ -135,32 +233,60 @@ class ValidationService:
 
     # ---- discover (read-only) -------------------------------------------------
     def discover(self, body: dict) -> dict:
-        cfg = self._config(body, subdir="discover")
+        cfg = self._config(body, subdir="discover")        # also type-checks the config fields
+        _check_types(body, str_=("as_cred", "scope_domain", "bloodhound_zip"),
+                     bool_=("proposals", "bloodhound_rescan"), strlist=("targets",))
         targets = body.get("targets") or []
-        if not isinstance(targets, list):
-            raise ValueError("targets must be a list")
-        # Reject an unresolvable selector up front (M4): nothing runs, nothing is written.
         selector = _as_cred_selector(body) if body.get("proposals") else None
-        orch = ValidationOrchestrator(cfg, confirmer=AutoConfirm())
-        report = orch.discover(
-            targets,
-            exploit=False,                          # S1: discovery is strictly read-only
-            allow_destructive=False,
-            proposal_selector=selector,
-            scope_domain=body.get("scope_domain"),
-            bloodhound_source=body.get("bloodhound_zip"),
-            bloodhound_rescan=bool(body.get("bloodhound_rescan")))
+
+        def scan(active_cfg: ValidationConfig) -> dict:
+            orch = ValidationOrchestrator(active_cfg, confirmer=AutoConfirm())
+            return orch.discover(
+                targets,
+                exploit=False,                      # S1: discovery is strictly read-only
+                allow_destructive=False,
+                proposal_selector=selector,
+                scope_domain=body.get("scope_domain"),
+                bloodhound_source=body.get("bloodhound_zip"),
+                bloodhound_rescan=bool(body.get("bloodhound_rescan")))
+
+        warnings: list[str] = []
+        acting_as = None
+        if selector is None:
+            report = scan(cfg)
+            warnings = _auth_warnings(cfg)
+        else:
+            # Resolve the selector against the PINNED credential store BEFORE scanning and
+            # run the whole scan under the resolved identity (as `--as-cred` does on the
+            # CLI). An unresolvable / ambiguous selector is a 422 and nothing runs or is
+            # written. The request's own username/password are NOT what authenticates.
+            try:
+                with _SCOPE_LOCK, credential_scope(cfg, selector) as (active, credential):
+                    acting_as = f"{active.username}@{active.domain}"
+                    form_user = (cfg.username or "").strip()
+                    if form_user and form_user.casefold() not in (
+                            active.username.casefold(), acting_as.casefold()):
+                        warnings.append(
+                            f"username {form_user!r} in the form was ignored: the scan "
+                            f"ran as the stored credential {acting_as!r} selected by as_cred")
+                    report = scan(active)
+            except CredentialScopeError as exc:
+                raise PublicError(
+                    f"{exc}: as_cred must name a credential already in the credential "
+                    "store (add it on the Credentials tab, or use a store index)") from None
         report = _public_receipt(report)
-        warnings = _auth_warnings(body)
-        if warnings and isinstance(report, dict):
-            report["warnings"] = warnings
+        if isinstance(report, dict):
+            if acting_as:
+                report["acting_as"] = acting_as
+            if warnings:
+                report["warnings"] = warnings
         return report
 
     # ---- run one technique (sync in S1; streamed via a job in S2) --------------
     def run_technique(self, technique: str, body: dict, job=None) -> dict:
         technique = (technique or "").upper()
         if not is_implemented(technique):
-            raise KeyError(f"unknown or unimplemented technique: {technique}")
+            raise PublicNotFound(f"unknown or unimplemented technique: {technique}")
         cfg = self._config(body, subdir=f"run-{technique.lower()}")
         orch = ValidationOrchestrator(cfg, confirmer=AutoConfirm())
         if cfg.collect_creds:
@@ -179,9 +305,8 @@ class ValidationService:
             orch.context.runner = ValidationJobs.progress_runner(orch.context.runner, job)
             orch.context.destructive_confirmer = ValidationJobs.web_confirmer(job)
         edge = get_executor(technique)
+        _check_types(body, str_=("target",), obj=("params",))
         params = body.get("params") or {}
-        if not isinstance(params, dict):
-            raise ValueError("params must be an object")
         target = body.get("target")
         finding = finding_from_inputs(orch.context, edge, target, params)
         receipt = edge.run(orch.context, finding, params)
@@ -202,10 +327,14 @@ class ValidationService:
     def submit_run(self, technique: str, body: dict):
         technique = (technique or "").upper()
         if not is_implemented(technique):      # validate up front -> 404, not a failed job
-            raise KeyError(f"unknown or unimplemented technique: {technique}")
-        # Known secret values from this request are scrubbed from a failed job's error text.
-        redact = [str(body[k]) for k in _SECRET_FIELDS
-                  if isinstance(body, dict) and body.get(k)]
+            raise PublicNotFound(f"unknown or unimplemented technique: {technique}")
+        # A malformed / wrong-typed body is a synchronous 422, not a 202 + failed job.
+        self._config(body, subdir=f"run-{technique.lower()}")
+        _check_types(body, str_=("target",), obj=("params",))
+        # Secret values this request carries (at any depth) are best-effort scrubbed from
+        # the PRIVATE failure log; the public job error never depends on that (see
+        # validation_jobs: it is allowlist-gated, not scrubbed).
+        redact = _secret_literals(body)
         return self.jobs.submit(technique, lambda job: self.run_technique(technique, body, job=job),
                                 redact=redact)
 
@@ -213,6 +342,7 @@ class ValidationService:
     def reveal_credential(self, body: dict) -> dict:
         """Return ONE recovered secret value. Reachable only on the authenticated,
         localhost-bound server via this explicit per-item action (decision D3)."""
+        _check_types(body, str_=("domain", "dc_ip"))
         cfg = ValidationConfig(
             domain=body.get("domain") or "placeholder.local",
             dc_ip=body.get("dc_ip") or "0.0.0.0",
@@ -223,7 +353,7 @@ class ValidationService:
         idx = body.get("index")
         # bool is an int subclass -> reject true/false so they can't index 0/1.
         if not isinstance(idx, int) or isinstance(idx, bool) or not (0 <= idx < len(entries)):
-            raise ValueError("credential_index_invalid")
+            raise PublicError("credential_index_invalid")
         entry = entries[idx]
         return {"index": idx, "principal": entry.get("principal"),
                 "domain": entry.get("domain"), "secret_type": entry.get("secret_type"),
@@ -234,13 +364,13 @@ class ValidationService:
         from purplesploit.validation import states
         from purplesploit.validation.autopwn import plan
         cfg = self._config(body, subdir="autopwn")
+        _check_types(body, str_=("goal",), int_=("max_hops", "max_time"),
+                     strlist=("scope_enumerate",))
         scope_enum = body.get("scope_enumerate") or [cfg.domain]
-        if not isinstance(scope_enum, list):
-            raise ValueError("scope_enumerate must be a list")
         report = plan(cfg, scope_enumerate=tuple(scope_enum),
                       goal=body.get("goal") or states.S_DA,
-                      max_hops=int(body.get("max_hops") or 1000),
-                      max_time=int(body.get("max_time") or 300))
+                      max_hops=body.get("max_hops") or 1000,
+                      max_time=body.get("max_time") or 300)
         return _public_receipt(report)
 
     # ---- ADCS read-only inventory ---------------------------------------------
@@ -253,6 +383,7 @@ class ValidationService:
     def adcs_inventory(self, body: dict) -> dict:
         from purplesploit.validation.adcs_inventory import run_inventory
         cfg = self._config(body, subdir="adcs-inventory")
+        _check_types(body, bool_=("vulnerable_only",))
         return _public_receipt(run_inventory(self._adcs_ctx(cfg),
                                              vulnerable_only=bool(body.get("vulnerable_only"))))
 
@@ -266,17 +397,18 @@ class ValidationService:
         import re
         from purplesploit.validation.executors.base import Credential, CAP_PASSWORD, CAP_NT_HASH
         from purplesploit.validation import states
+        _check_types(body, str_=("user", "username", "domain", "secret", "type", "dc_ip"))
         principal = (body.get("user") or body.get("username") or "").strip()
         domain = (body.get("domain") or "").strip().lower()
         secret = body.get("secret")
         stype = body.get("type") or "password"
         if not principal or not domain or any(x in principal for x in "\\/@"):
-            raise ValueError("credential_identity_invalid")
+            raise PublicError("credential_identity_invalid")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", domain):
-            raise ValueError("credential_domain_invalid")
+            raise PublicError("credential_domain_invalid")
         if not secret or (stype == "nthash" and not re.fullmatch(
                 r"(?:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{32}", secret)):
-            raise ValueError("credential_value_invalid")
+            raise PublicError("credential_value_invalid")
         cfg = ValidationConfig(domain=domain, dc_ip=body.get("dc_ip") or "0.0.0.0",
                                output_dir=self.data_dir / "runs" / "creds",
                                cred_store_dir=str(self.data_dir / "cred-store"))

@@ -78,8 +78,16 @@ def test_m4_discover_sends_user_at_domain_selector_and_surfaces_server_warning()
     r = run_js("discover_sends_selector_and_shows_server_warning")
     assert r["sent"]["as_cred"] == "alice@corp.local" and r["sent"]["proposals"] is True
     assert "UNAUTHENTICATED" in r["out"]                                 # server warning rendered
+    assert "alice@corp.local" in r["out"] and "stored credential" in r["out"]   # resolved identity shown
     assert "UNAUTHENTICATED" in r["warn"]                                # live warning under Engagement
     assert r["btn"] is False                                             # button released
+
+
+@needs_node
+def test_m4_unresolved_selector_422_is_shown_and_button_released():
+    r = run_js("discover_unresolved_selector_shows_server_reason")
+    assert "as_cred_not_found" in r["out"] and "credential store" in r["out"]
+    assert r["btn"] is False
 
 
 @needs_node
