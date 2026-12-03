@@ -127,11 +127,11 @@ def test_share_mount_opts_passthrough_smb(monkeypatch):
 
 
 def test_share_mount_opts_passthrough_nfs():
-    mr = MountReader(_cfg(share_protocol="nfs", share_mount_opts="nfsvers=4.1"),
+    mr = MountReader(_cfg(share_protocol="nfs", share_mount_opts="nconnect=4"),
                      "nfs01", "nfs", _FakeDiscovery(["/export"]), _RecordRunner())
     argv, cred = mr._mount_argv("/export", "/mnt/x")
     opts = argv[argv.index("-o") + 1]
-    assert "nfsvers=4.1" in opts and cred is None
+    assert "nconnect=4" in opts and cred is None
 
 
 def test_mandatory_safety_opts_are_last_smb(monkeypatch):
@@ -149,26 +149,53 @@ def test_mandatory_safety_opts_are_last_smb(monkeypatch):
 
 
 def test_mandatory_safety_opts_are_last_nfs():
-    mr = MountReader(_cfg(share_protocol="nfs", share_mount_opts="nfsvers=4.1"),
+    mr = MountReader(_cfg(share_protocol="nfs", share_mount_opts="nconnect=4"),
                      "nfs01", "nfs", _FakeDiscovery(["/export"]), _RecordRunner())
     argv, cred = mr._mount_argv("/export", "/mnt/x")
     toks = argv[argv.index("-o") + 1].split(",")
     for mandatory in ("ro", "nosuid", "nodev", "noexec"):
-        assert toks.index("nfsvers=4.1") < toks.index(mandatory)
+        assert toks.index("nconnect=4") < toks.index(mandatory)
 
 
 @pytest.mark.parametrize("hostile", [
+    # safety flags / explicit auth / identity / dialect (round-2 set) ...
     "rw", "suid", "dev", "exec", "ro", "guest", "forceuid",
     "sec=none", "sec=ntlmssp", "username=admin", "user=admin",
     "password=p", "pass=p", "passwd=p", "cred=/etc/shadow", "credentials=/x",
     "uid=0", "gid=0", "vers=1.0", "domain=evil", "rsize=1 nobrl",
+    # ... PLUS the aliases a denylist missed, now closed by the positive allowlist
+    # (final round): second-credential slots, domain aliases, multiuser, and destination
+    # overrides.
+    "password2=p", "pass2=p", "dom=evil", "workgroup=evil", "domainauto",
+    "multiuser", "unc=//evil/x", "ip=1.2.3.4", "addr=1.2.3.4", "cruid=0",
+    "noperm", "actimeo=0,password2=p",
 ])
 def test_hostile_mount_opts_rejected_at_config(hostile):
-    # HIGH-1/HIGH-2: a tool-controlled or malformed option is refused at config build time
-    # (fail closed, before any mount runs) -- so an operator string can never downgrade
-    # ro/sec or smuggle a credential into argv.
+    # HIGH (final round): the positive allowlist rejects every non-safe-tuning key by
+    # construction -- credential/auth/domain/destination/identity/dialect aliases, known
+    # and future -- before any mount runs.
     with pytest.raises(ValueError):
         ValidationConfig(domain="d", dc_ip="1.2.3.4", share_mount_opts=hostile)
+
+
+@pytest.mark.parametrize("secret_opt", [
+    "password2=SENT1NEL", "pass2=SENT1NEL", "cred=/tmp/SENT1NEL",
+    "credentials=/tmp/SENT1NEL", "password=SENT1NEL",
+])
+def test_secret_mount_opt_never_reaches_argv(secret_opt):
+    # A sentinel secret carried by any credential-ish option must NEVER appear in the mount
+    # argv. Normal path: config rejects it outright (no argv is ever produced). Forced path:
+    # even if a cfg is shoved past validation, _mount_argv re-filters through the allowlist
+    # and drops it -- so the sentinel is absent from argv either way (HIGH-2 + HIGH).
+    with pytest.raises(ValueError):
+        ValidationConfig(domain="d", dc_ip="1.2.3.4", share_mount_opts=secret_opt)
+    forced = _cfg()
+    object.__setattr__(forced, "share_mount_opts", secret_opt)     # bypass config validation
+    mr = MountReader(forced, "fs01", "smb", _FakeDiscovery(["DATA"]), _RecordRunner())
+    argv, cred = mr._mount_argv("DATA", "/mnt/x")
+    assert not any("SENT1NEL" in tok for tok in argv)              # scrubbed by the re-filter
+    if cred:
+        os.unlink(cred)
 
 
 def test_benign_mount_opts_accepted_at_config():
@@ -207,12 +234,29 @@ def test_sudo_mount_forces_c_locale(monkeypatch):
     "sudo: a password is required", "sudo: a terminal is required",
     "user jon is not in the sudoers file", "sudo: no tty present and no askpass program specified",
     "sorry, user jon may not run sudo", "requiretty",
+    # stable C-locale sudo configuration/binary failures (MEDIUM-2, final round):
+    "sudo: The \"no new privileges\" flag is set, which prevents sudo from running as root",
+    "sudo: effective uid is not 0, is /usr/bin/sudo on a file system with the 'nosuid' option set",
+    "sudo must be owned by uid 0 and have the setuid bit set",
+    "sudo: no valid sudoers sources found, quitting",
 ])
 def test_broadened_sudo_denial_markers(denial):
-    # MEDIUM-1: more than one exact string is recognized as a privilege problem.
+    # MEDIUM-2: a stable, non-localized set of sudo refusal/misconfiguration messages is
+    # recognized as a privilege problem (not misclassified as a generic mount failure).
     mr = MountReader(_cfg(share_mount_sudo="always"), "fs01", "smb",
                      _FakeDiscovery(["DATA"]), _RecordRunner(RunResult(returncode=1, stderr=denial)))
     assert mr._sudo_denied(RunResult(returncode=1, stderr=denial)) is True
+
+
+def test_executor_sudo_nnp_is_privilege_not_mount_unavailable(tmp_path):
+    # Executor-level: the "no new privileges" refusal is classified as a PRIVILEGE problem
+    # (mount_privilege_unavailable), never the generic mount_unavailable (MEDIUM-2).
+    nnp = RunResult(returncode=1, stderr="sudo: The \"no new privileges\" flag is set")
+    cfg = _cfg(share_mount_sudo="always", output_dir=tmp_path)
+    mr = MountReader(cfg, "fs01", "smb", _FakeDiscovery(["DATA"]), _RecordRunner(nnp))
+    res = get_executor("SHARE-LOOT").run(_ctx(cfg, tmp_path, mr), _finding())
+    assert "inconclusive:mount_privilege_unavailable" in res["errors"]
+    assert "inconclusive:mount_unavailable" not in res["errors"]
 
 
 def test_redacted_drops_mount_knobs():

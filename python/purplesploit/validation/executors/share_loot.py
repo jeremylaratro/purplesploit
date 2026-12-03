@@ -359,13 +359,18 @@ class ShareLootExecutor(ValidationExecutor):
             share_label = f"{mount_reader.LOCAL_SHARE}-{i}"   # opaque, no raw path
             try:
                 reader = mount_reader.LocalMountReader(cfg, str(lp), runner=ctx.runner)
-            except mount_reader._Contained as exc:
+            except OSError as exc:
+                # _Contained (a verification failure: absent / symlinked / swapped /
+                # unreadable identity) IS an OSError; a plain OSError (e.g. a stale/erroring
+                # first mount raising in os.fstat during _ContainedDir construction) must
+                # ALSO be caught PER PATH -- it must not escape the loop as an
+                # executor_exception and stop the remaining paths from crawling (MEDIUM-1).
                 if "inconclusive:not_a_mountpoint" not in errors:
                     errors.append("inconclusive:not_a_mountpoint")
                 ctx._private_errors.append(f"local mountpoint validation failed [{i}]: {exc}")
-                rec(f"local_path[{i}]", False, "share_local_path is not a verified mountpoint "
-                    "(absent / symlinked / swapped / unreadable identity) -- fail closed; "
-                    "mount the share first and pass its real mountpoint")
+                rec(f"local_path[{i}]", False, "share_local_path is not a usable mountpoint "
+                    "(absent / symlinked / swapped / unreadable identity / stale mount) -- "
+                    "fail closed; mount the share first and pass its real mountpoint")
                 per_share.append({"host": mount_reader.LOCAL_HOST, "share": None,
                                   "outcome": "not_crawled"})
                 continue

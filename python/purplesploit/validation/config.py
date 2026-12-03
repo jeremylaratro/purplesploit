@@ -20,37 +20,62 @@ from . import netresolve   # dependency-free leaf (duck-typed cfg) -> one-way im
 
 _SAFE_LABEL = re.compile(r"[^A-Za-z0-9._-]+")
 
-# SHARE-LOOT mount hardening (HIGH-1): the SMB dialect is strictly allowlisted (a value
-# with a comma or an unknown token is an injection channel) and the operator
-# `--share-mount-opts` passthrough may NOT carry any tool-controlled safety / auth /
-# identity / dialect option -- those are owned by the executor and emitted last so they
-# always win. Rejection is fail-closed at config construction, before any mount runs.
+# SHARE-LOOT mount hardening: the SMB dialect is strictly allowlisted (a value with a
+# comma or an unknown token is an injection channel).
 _SMB_VERS_ALLOWED = frozenset({"1.0", "2.0", "2.1", "3.0", "3.02", "3.1.1", "default"})
-# bare flags (no '=') that would weaken the mandatory ro,nosuid,nodev,noexec / auth:
-_RESERVED_MOUNT_FLAGS = frozenset({
-    "rw", "ro", "suid", "nosuid", "dev", "nodev", "exec", "noexec",
-    "guest", "forceuid", "forcegid", "nosec",
-})
-# option keys (left of '=') owned by the tool (auth material, identity, dialect, security):
-_RESERVED_MOUNT_KEYS = frozenset({
-    "sec", "username", "user", "password", "pass", "passwd", "domain",
-    "cred", "credentials", "uid", "gid", "vers", "cruid",
-})
+
+# The operator `--share-mount-opts` passthrough is a POSITIVE ALLOWLIST (HIGH, final
+# round): only this SMALL set of genuinely-safe PERFORMANCE/CACHING tuning option KEYS is
+# permitted per protocol. Every other key is rejected by construction -- this closes ALL
+# credential / auth / domain / destination / identity / dialect options and their aliases
+# (e.g. password2=, pass2=, cred=, user=, dom=, workgroup=, domainauto, multiuser, unc=,
+# ip=, addr=, vers=), known AND future, without another denylist patch. The mandatory
+# ro,nosuid,nodev,noexec,sec=ntlmssp still append last. When in doubt, reject.
+_MOUNT_OPT_ALLOW = {
+    "smb": frozenset({
+        "rsize", "wsize", "bsize", "rasize", "actimeo", "acregmax", "acdirmax",
+        "cache", "echo_interval", "closetimeo", "handlecache", "nohandlecache",
+        "nobrl", "serverino", "noserverino", "mapchars", "nomapchars", "nocase", "fsc",
+    }),
+    "nfs": frozenset({
+        "rsize", "wsize", "bsize", "actimeo", "acregmin", "acregmax",
+        "acdirmin", "acdirmax", "nconnect", "nocto", "noac", "lookupcache",
+        "rdirplus", "nordirplus", "fsc", "nofsc",
+    }),
+}
 
 
-def _validate_mount_opts(raw: str) -> None:
-    """Fail closed (``ValueError``) if an operator ``--share-mount-opts`` string carries a
-    tool-controlled option (HIGH-1/HIGH-2) or a malformed/space-bearing token. A clean
-    passthrough (e.g. ``rsize=1048576,nobrl``) is accepted untouched."""
+def _split_safe_mount_opts(raw: str, protocol: str) -> tuple[list[str], list[str]]:
+    """Split an operator opts string into (safe, rejected) token lists against the
+    per-protocol positive allowlist. A token is rejected if its key is not allowlisted or
+    the token carries whitespace. Used by config validation (reject -> fail closed) AND by
+    _mount_argv (keep only safe tokens -> defense in depth so a secret can never reach the
+    mount argv even if a cfg is forced past validation)."""
+    allowed = _MOUNT_OPT_ALLOW.get("nfs" if protocol == "nfs" else "smb", frozenset())
+    safe: list[str] = []
+    rejected: list[str] = []
     for token in raw.split(","):
         tok = token.strip()
         if not tok:
             continue
-        if any(ch.isspace() for ch in tok):
-            raise ValueError("share_mount_opts option contains whitespace")
         key = tok.split("=", 1)[0].strip().lower()
-        if key in _RESERVED_MOUNT_KEYS or tok.lower() in _RESERVED_MOUNT_FLAGS:
-            raise ValueError(f"share_mount_opts may not set tool-controlled option {key!r}")
+        if any(ch.isspace() for ch in tok) or key not in allowed:
+            rejected.append(tok)
+        else:
+            safe.append(tok)
+    return safe, rejected
+
+
+def _validate_mount_opts(raw: str, protocol: str) -> None:
+    """Fail closed (``ValueError``) if ``--share-mount-opts`` carries any option whose key
+    is not on the per-protocol safe-tuning allowlist (or a malformed/space-bearing token).
+    A clean passthrough (e.g. ``rsize=1048576,nobrl``) is accepted untouched."""
+    _, rejected = _split_safe_mount_opts(raw, protocol)
+    if rejected:
+        raise ValueError(
+            "share_mount_opts allows only safe tuning options "
+            f"({'/'.join(sorted(_MOUNT_OPT_ALLOW['nfs' if protocol == 'nfs' else 'smb']))}); "
+            f"rejected {rejected[0]!r}")
 
 
 def principal_base(username: Optional[str]) -> str:
@@ -251,7 +276,7 @@ class ValidationConfig:
             raise ValueError("share_smb_vers must be one of "
                              + "/".join(sorted(_SMB_VERS_ALLOWED)))
         if self.share_mount_opts is not None:
-            _validate_mount_opts(self.share_mount_opts)   # reject tool-controlled options
+            _validate_mount_opts(self.share_mount_opts, self.share_protocol)   # allowlist only
         if not isinstance(self.share_local_paths, list):
             raise ValueError("share_local_paths must be a list")
         self.share_local_paths = [Path(p) for p in self.share_local_paths]

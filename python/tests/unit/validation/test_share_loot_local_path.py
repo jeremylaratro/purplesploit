@@ -157,6 +157,51 @@ def test_local_toctou_bind_swap_refused(tmp_path, monkeypatch):
         LocalMountReader(ValidationConfig(domain="d", dc_ip="1.2.3.4"), str(mnt))
 
 
+def test_local_intermediate_symlink_component_refused(tmp_path, monkeypatch):
+    # MEDIUM-3(a): a symlink in an INTERMEDIATE component (not just the leaf) is rejected
+    # by the component-by-component O_NOFOLLOW open -- even when mountinfo is fooled into
+    # claiming the path is a mount (so we actually reach the open).
+    real = tmp_path / "real"; real.mkdir(); (real / "sub").mkdir()
+    slink = tmp_path / "slink"; os.symlink(str(real), str(slink))
+    path = str(slink / "sub")                                # slink is the intermediate comp
+    monkeypatch.setattr(mount_reader, "_mountinfo_entry", lambda p: ("55", "cifs"))
+    monkeypatch.setattr(mount_reader, "_mnt_id", lambda fd: "55")
+    with pytest.raises(_Contained):
+        LocalMountReader(ValidationConfig(domain="d", dc_ip="1.2.3.4"), path)
+
+
+def test_local_fstype_only_swap_refused(tmp_path, monkeypatch):
+    # MEDIUM-3(c): same mount id but a different fstype on the post-open re-lookup -> reject
+    # (fstype is part of the pinned identity, not just the id).
+    mnt = tmp_path / "mnt"; mnt.mkdir()
+    seq = {"n": 0}
+    def _entry(p):
+        seq["n"] += 1
+        return ("55", "cifs") if seq["n"] == 1 else ("55", "ext4")
+    monkeypatch.setattr(mount_reader, "_mountinfo_entry", _entry)
+    monkeypatch.setattr(mount_reader, "_mnt_id", lambda fd: "55")
+    with pytest.raises(_Contained):
+        LocalMountReader(ValidationConfig(domain="d", dc_ip="1.2.3.4"), str(mnt))
+
+
+def test_contained_dir_consumes_verified_fd_without_reopen(tmp_path, monkeypatch):
+    # MEDIUM-3(b): _ContainedDir uses the handed-over verified fd and does NOT re-open the
+    # root path (no second open to race). open-spy proves the root path is never reopened.
+    mnt = tmp_path / "mnt"; mnt.mkdir(); (mnt / "f.txt").write_text("x")
+    _accept_mountpoint(monkeypatch)
+    fd = mount_reader._open_and_verify_mountpoint(str(mnt))
+    opened = []
+    real_open = os.open
+    def _spy_open(path, *a, **k):
+        opened.append(path)
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(mount_reader.os, "open", _spy_open)
+    cd = mount_reader._ContainedDir(str(mnt), root_fd=fd)
+    assert cd._dirfds[""] == fd                      # the verified fd is adopted as the root
+    assert str(mnt) not in opened                    # the root path is never reopened
+    cd.close()
+
+
 # =================================================== executor integration
 def test_executor_local_path_crawls_and_keeps_paths_opaque(tmp_path, monkeypatch):
     mnt = tmp_path / "mnt"; mnt.mkdir(); _plant(mnt)
@@ -224,6 +269,85 @@ def test_executor_mixed_valid_and_invalid_local_paths(tmp_path, monkeypatch):
     outcomes = [p["outcome"] for p in tf["per_share"]]
     assert "not_crawled" in outcomes                        # bad path recorded, not silently skipped
     assert any(p.get("files") for p in tf["per_share"])     # good path produced loot/files
+
+
+def _good_bad_mountinfo(monkeypatch, good_paths):
+    good = {str(p) for p in good_paths}
+    monkeypatch.setattr(mount_reader, "_mnt_id", lambda fd: "55")
+    monkeypatch.setattr(mount_reader, "_mountinfo_entry",
+                        lambda p: ("55", "cifs") if p in good else (None, None))
+
+
+def test_executor_mixed_bad_first_then_good(tmp_path, monkeypatch):
+    # MEDIUM-1 ordering: the BAD path is first, so a continue->break bug would skip the good
+    # one. Proves the loop CONTINUES past a bad path.
+    bad = tmp_path / "bad"; bad.mkdir()
+    good = tmp_path / "good"; good.mkdir(); (good / "g.txt").write_text("G")
+    _good_bad_mountinfo(monkeypatch, [good])
+    cfg = ValidationConfig(domain="north.sevenkingdoms.local", dc_ip="10.0.0.11",
+                           share_local_paths=[str(bad), str(good)], output_dir=tmp_path / "out")
+    ctx = ExecutorContext(cfg, runner=_FailIfUmountRunner(),
+                          authorizer=AuthorizedLabProvider(True), output_dir=tmp_path / "out")
+    res = get_executor("SHARE-LOOT").run(ctx, _finding())
+    assert "inconclusive:not_a_mountpoint" in res["errors"]
+    assert res["terminal_fact"]["ok"] is True               # the LATER good path still crawled
+    assert any(p.get("files") for p in res["terminal_fact"]["per_share"])
+
+
+def test_executor_mixed_good_bad_good(tmp_path, monkeypatch):
+    g1 = tmp_path / "g1"; g1.mkdir(); (g1 / "a.txt").write_text("A")
+    bad = tmp_path / "bad"; bad.mkdir()
+    g2 = tmp_path / "g2"; g2.mkdir(); (g2 / "b.txt").write_text("B")
+    _good_bad_mountinfo(monkeypatch, [g1, g2])
+    cfg = ValidationConfig(domain="north.sevenkingdoms.local", dc_ip="10.0.0.11",
+                           share_local_paths=[str(g1), str(bad), str(g2)], output_dir=tmp_path / "out")
+    ctx = ExecutorContext(cfg, runner=_FailIfUmountRunner(),
+                          authorizer=AuthorizedLabProvider(True), output_dir=tmp_path / "out")
+    res = get_executor("SHARE-LOOT").run(ctx, _finding())
+    tf = res["terminal_fact"]
+    assert "inconclusive:not_a_mountpoint" in res["errors"]
+    assert len([p for p in tf["per_share"] if p.get("files")]) == 2   # BOTH goods crawled
+    assert [p["outcome"] for p in tf["per_share"]].count("not_crawled") == 1   # the one bad path
+
+
+class _StubReader:
+    """Stand-in LocalMountReader: raises a PLAIN OSError (not _Contained) for a 'bad' path,
+    crawls a single planted file otherwise. Proves the executor loop catches a plain OSError
+    per path (MEDIUM-1) -- e.g. a stale first mount raising in os.fstat during construction."""
+    def __init__(self, cfg, path, runner=None):
+        if "bad" in os.path.basename(path):
+            raise OSError("ESTALE: stale file handle during mount verification")
+        self.mount_succeeded = True
+        self.symlinks_skipped = 0
+        self.special_skipped = 0
+        self.mount_privilege_unavailable = False
+        self.smb_hash_mount_unsupported = False
+    def list_shares(self):
+        return [mount_reader.LOCAL_SHARE]
+    def list_dir(self, share, p, limit):
+        from purplesploit.validation.executors.share_loot import _Entry
+        return [_Entry("f.txt", False, 1)] if p == "" else []
+    def read_file(self, share, p, n):
+        return b"x"
+    def close(self):
+        pass
+
+
+def test_executor_plain_oserror_per_path_does_not_abort_run(tmp_path, monkeypatch):
+    # MEDIUM-1: a PLAIN OSError (not _Contained) from LocalMountReader construction on the
+    # FIRST path must be caught per path -- it must not escape as executor_exception and
+    # stop the later good path from crawling.
+    bad = tmp_path / "bad"; bad.mkdir()
+    good = tmp_path / "good"; good.mkdir()
+    monkeypatch.setattr(mount_reader, "LocalMountReader", _StubReader)
+    cfg = ValidationConfig(domain="north.sevenkingdoms.local", dc_ip="10.0.0.11",
+                           share_local_paths=[str(bad), str(good)], output_dir=tmp_path / "out")
+    ctx = ExecutorContext(cfg, runner=_FailIfUmountRunner(),
+                          authorizer=AuthorizedLabProvider(True), output_dir=tmp_path / "out")
+    res = get_executor("SHARE-LOOT").run(ctx, _finding())
+    assert "inconclusive:not_a_mountpoint" in res["errors"]   # bad path recorded
+    assert res["errors"] != ["executor_exception"]
+    assert res["terminal_fact"]["ok"] is True                 # the good path still crawled
 
 
 def test_not_a_mountpoint_gate_red_under_mutation(tmp_path, monkeypatch):

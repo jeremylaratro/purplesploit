@@ -37,6 +37,8 @@ import stat
 import tempfile
 from typing import Optional
 
+from ..config import _split_safe_mount_opts   # one-way import (config has no executors dep)
+
 
 class _Contained(OSError):
     """Raised when a traversal step would cross the pinned mount boundary."""
@@ -381,6 +383,10 @@ class MountReader:
         "sorry, user", "no passwd entry", "is not in the sudoers",
         "not in the sudoers file", "requiretty", "not allowed to run sudo",
         "unknown user", "may not execute",
+        # stable C-locale sudo configuration/binary failures (MEDIUM-2, final round):
+        "no new privileges", "effective uid is not 0",
+        "must be owned by uid 0 and have the setuid bit set",
+        "no valid sudoers sources found",
     )
 
     def _sudo_denied(self, result) -> bool:
@@ -412,20 +418,23 @@ class MountReader:
         # Option ORDER is a safety invariant (HIGH-1): CIFS/NFS resolve duplicate options
         # last-wins, so the operator `--share-mount-opts` passthrough is emitted FIRST and
         # the tool-controlled safety/auth/identity options are appended AFTER it -- an
-        # operator string can never override `ro,nosuid,nodev,noexec,sec=ntlmssp`. The
-        # passthrough is also validated at config time (reserved keys rejected, dialect
-        # allowlisted), so this ordering is defense-in-depth, not the only guard.
-        extra = getattr(self._cfg, "share_mount_opts", None)
+        # operator string can never override `ro,nosuid,nodev,noexec,sec=ntlmssp`.
+        # The passthrough is a POSITIVE ALLOWLIST at config time (only safe tuning keys);
+        # here we re-filter through the SAME allowlist (defense in depth) so a
+        # secret/auth/destination option can never reach the mount argv even if a cfg were
+        # forced past validation. Ordering + allowlist together close the injection class.
+        raw_extra = getattr(self._cfg, "share_mount_opts", None)
+        safe_extra = _split_safe_mount_opts(raw_extra, self._protocol)[0] if raw_extra else []
         if self._protocol == "nfs":
             src = f"{self._host}:{share}"           # share == export path, e.g. /export
-            parts = ([extra] if extra else []) + ["soft", "timeo=100", "retrans=2"]
+            parts = list(safe_extra) + ["soft", "timeo=100", "retrans=2"]
             parts += ["ro", "nosuid", "nodev", "noexec"]       # MANDATORY last
             return (["mount.nfs", src, mp, "-o", ",".join(parts)], None)
         # SMB (BUG-1 hardening): explicit sec=ntlmssp, allowlisted dialect. When root
         # performs the mount on behalf of a non-root crawl (sudo wrap), remap ownership so
         # the mounted tree is readable by the unprivileged crawl process.
         vers = getattr(self._cfg, "share_smb_vers", None) or "3.0"
-        parts = [extra] if extra else []
+        parts = list(safe_extra)
         if self._should_sudo():
             parts += [f"uid={os.geteuid()}", f"gid={os.getegid()}", "forceuid", "forcegid"]
         cred = None
