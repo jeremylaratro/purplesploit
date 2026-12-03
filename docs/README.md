@@ -23,10 +23,17 @@ techniques, and `run TECHNIQUE --explain` prints its `--target` meaning, every
 `--param KEY=VALUE` key, and a link to the technique's own operator guide when
 one exists.
 
+## Shared capability registry (CLI/TUI/web parity)
+
+`purplesploit-cli registry list|explain|run` drives the shared capability
+registry through one execution broker — see
+[REGISTRY-OPERATOR.md](REGISTRY-OPERATOR.md).
+
 ## Integration backends
 
 | Integration | Guide |
 |---|---|
+| Shared capability registry (CLI `registry` group) | [REGISTRY-OPERATOR.md](REGISTRY-OPERATOR.md) |
 | Fleet privilege-escalation enum (ssh/winrm, many hosts) | [FLEET-PRIVESC-OPERATOR.md](FLEET-PRIVESC-OPERATOR.md) |
 | Secrets scanning (mounted shares + ssh/winrm) | [SECRETS-SCAN-OPERATOR.md](SECRETS-SCAN-OPERATOR.md) |
 | MANSPIDER SMB content spidering | [MANSPIDER-OPERATOR.md](MANSPIDER-OPERATOR.md) |
