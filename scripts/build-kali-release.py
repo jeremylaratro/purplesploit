@@ -136,6 +136,24 @@ def _mapping(
     return result
 
 
+# Interpreter env vars that must not leak into the venv build. PYTHONPYCACHEPREFIX
+# would redirect the built venv's .pyc into an out-of-tree mirror whose RECORD
+# paths re-embed the scratch build dir, defeating the relocatability scan;
+# PYTHONDONTWRITEBYTECODE is dropped so the venv compiles normally and
+# _rewrite_shebangs can prune the bytecode in-tree.
+_STRIPPED_ENV = frozenset(
+    {"PYTHONPATH", "PYTHONHOME", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE"}
+)
+
+
+def _clean_subprocess_env(environ) -> dict:
+    """Return a copy of ``environ`` safe for the offline venv build."""
+    clean = {key: value for key, value in environ.items() if key not in _STRIPPED_ENV}
+    clean["PIP_CONFIG_FILE"] = os.devnull
+    clean["PIP_NO_INDEX"] = "1"
+    return clean
+
+
 def _copy_source(root: Path, target: Path, include: list[str]) -> None:
     for relative in include:
         source = root / relative
@@ -299,13 +317,7 @@ def build(args: argparse.Namespace, *, require_kali: bool = True) -> Path:
     with tempfile.TemporaryDirectory(prefix="purplesploit-kali-build-") as scratch:
         bundle = Path(scratch) / name
         bundle.mkdir()
-        clean_env = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"PYTHONPATH", "PYTHONHOME"}
-        }
-        clean_env["PIP_CONFIG_FILE"] = os.devnull
-        clean_env["PIP_NO_INDEX"] = "1"
+        clean_env = _clean_subprocess_env(os.environ)
         wheel_dir = bundle / "wheels"
         wheel_dir.mkdir()
         for source in wheel_files:

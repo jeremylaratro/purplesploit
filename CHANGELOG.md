@@ -5,6 +5,15 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.1.3] - 2026-12-03
+
+### Fixed
+- **Kali release bundle is now relocatable regardless of the caller's shell.** The bundle builder (`scripts/build-kali-release.py`) strips `PYTHONPYCACHEPREFIX` and `PYTHONDONTWRITEBYTECODE` from the venv-build subprocess env via a new `_clean_subprocess_env` helper. Previously an inherited `PYTHONPYCACHEPREFIX` redirected the built venv's `.pyc` into an out-of-tree mirror whose `RECORD` paths re-embedded the scratch build directory, tripping the "no temporary build path" relocatability scan. A unit test asserts the strip.
+
+### Added
+- **`REGISTRY-OPERATOR.md`** — operator guide for the `purplesploit-cli registry list|explain|run` command group (the shared capability registry driven through one broker, at parity across CLI/TUI/web); linked from the docs index.
+- **UX closure doc Parts F–H** — post-fix per-command ease-of-use ratings (every validate command now rates "good"), end-to-end run verification of the three entry points and the registry, and the MANSPIDER arm's-length wiring.
+
 ## [8.1.2] - 2026-12-03
 
 ### Added

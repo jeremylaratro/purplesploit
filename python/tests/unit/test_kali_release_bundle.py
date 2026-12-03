@@ -56,6 +56,25 @@ def _wheel(tmp_path, name, commands=()):
                 if normalize(path.name.split("-", 1)[0]) == normalize(name))
 
 
+def test_clean_subprocess_env_strips_pycache_prefix_and_pythonpath():
+    # The venv build must be immune to the caller's interpreter env: a redirected
+    # pycache prefix (or PYTHONPATH/HOME) would otherwise embed the scratch build
+    # path in the bundle and fail the relocatability scan.
+    dirty = {
+        "PYTHONPYCACHEPREFIX": "/tmp/somewhere",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "/opt/x",
+        "PYTHONHOME": "/opt/y",
+        "PATH": "/usr/bin",
+        "HOME": "/root",
+    }
+    clean = bundle_tool._clean_subprocess_env(dirty)
+    for stripped in ("PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH", "PYTHONHOME"):
+        assert stripped not in clean, stripped
+    assert clean["PATH"] == "/usr/bin" and clean["HOME"] == "/root"
+    assert clean["PIP_NO_INDEX"] == "1" and clean["PIP_CONFIG_FILE"]
+
+
 def test_bundle_contains_relocatable_venv_and_all_declared_extras(tmp_path):
     product = _wheel(
         tmp_path,

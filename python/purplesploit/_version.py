@@ -1,3 +1,3 @@
 """Generated-release version source. Packaging and runtime both read this value."""
 
-VERSION = "8.1.2"
+VERSION = "8.1.3"

@@ -123,10 +123,60 @@ Closing the last review-coverage and gate items:
    exactly three primary entry points (`purplesploit-cli`/`-tui`/`-web`) plus seven
    deprecated forwarding aliases; all three primaries install and run.
 
-5. **Test gate — honest green.** The one failing test (`test_kali_release_bundle`
-   relocatable-venv) was traced to the **test harness**, not the product: running the
-   gate with `PYTHONPYCACHEPREFIX` set redirects the built venv's `.pyc` into a mirror
+5. **Test gate — root cause fixed in the product.** The one failing test
+   (`test_kali_release_bundle` relocatable-venv) was traced to `PYTHONPYCACHEPREFIX`
+   leaking into the venv build: it redirects the built venv's `.pyc` into a mirror
    whose relative `RECORD` path re-embeds the scratch build-dir name, tripping the
-   bundle's "no temporary build path" scan. Run without that env var the test passes;
-   the builder (`scripts/build-kali-release.py`) is unmodified and correct. The full
-   `tests/unit` suite is green under the corrected invocation.
+   bundle's "no temporary build path" scan. **Fixed in the builder** (not just the
+   harness): `scripts/build-kali-release.py` now strips `PYTHONPYCACHEPREFIX` and
+   `PYTHONDONTWRITEBYTECODE` from the venv-build subprocess env (`_clean_subprocess_env`),
+   so the bundle is relocatable regardless of the caller's shell. A unit test asserts
+   the strip (and is proven to go RED if removed); the bundle test now passes **even
+   with `PYTHONPYCACHEPREFIX` set**.
+
+---
+
+## Part G — Post-fix per-command ease-of-use ratings (goal 5)
+
+Re-assessed against the **current** CLI (every rating measured by running
+`<command> --help`), superseding the pre-fix ratings in the review's help-quality
+table. Scale: good = a first-time operator can act from the help alone.
+
+| Command | Pre-fix (review) | Now | What changed |
+|---|---|---|---|
+| root `--help` | good (no grouping) | **good** | commands grouped by goal (recon/prove/compose/store) with "use when…" + examples |
+| `run` | thin (empty `--param` help) | **good** | `--list` catalog + `TECHNIQUE --explain` (params/target/defaults); flood folded to `--help-all`; FULL GUIDE pointer |
+| `discover` | thin | **good** | WHEN-TO-USE/REQUIRED/EXAMPLE/EXPECTED-OUTPUT; proposals print `[id]`+command; FULL GUIDE pointer |
+| `autopwn` | thin (dense) | **good** | full template; interlocks in flag help; `--goal` values listed; FULL GUIDE pointer |
+| `pipeline` | thin/confusing (no epilog) | **good** | full template; states it is the legacy default and how it differs from `discover` |
+| `chain` | confusing (no epilog) | **good** | full template with example |
+| `ioc` | thin/confusing (just `--json`) | **good** | defines IOC25, gate semantics, and every column (P2-3) |
+| `adcs-inventory` / `-pki-inventory` / `-ca-info` | thin/confusing (indistinguishable) | **good** | each has a distinct "use when…" and example (P1-4) |
+| `creds` (+ sub-actions) | good / thin | **good** | store flags documented; secret-I/O epilog retained |
+
+Conclusion: every command on the validate surface now reaches **good**. The flat,
+flood-drowned, undiscoverable surface the review opened on is closed.
+
+---
+
+## Part H — End-to-end verification & the auto-own command (goals 1, 2, 3)
+
+Verified by **running** the commands, not by inspecting config:
+
+- **Unification (goal 2).** All three primary entry points launch:
+  `purplesploit-cli --help`, `purplesploit-tui --help`, `purplesploit-web --help`
+  each run; `pyproject.toml` exposes exactly those three plus seven deprecated
+  forwarding aliases.
+- **Shared registry / new integrations (goals 1, 3).** `purplesploit-cli registry
+  list` prints the grouped catalog (aranum enumeration / local_privesc + module
+  framework) and `registry explain aranum/privesc-enum` returns live metadata
+  (credential requirements, read-only/destructive flags, script subsets) through
+  the real broker. Documented in `REGISTRY-OPERATOR.md` (new).
+- **MANSPIDER (goal 1).** Wired arm's-length: declared optional extra
+  `manspider = ["man-spider"]`; **no `import man_spider`** anywhere in the tree;
+  the backend invokes the `manspider` console script via subprocess
+  (`_secrets_scan_manspider.py`: `argv = ["manspider", host, "-u", …]`); guide at
+  `MANSPIDER-OPERATOR.md`.
+- **"auto own" is `autopwn`.** There is no separate auto-own command; `autopwn` is
+  the auto-own path (plan a fenced path, or `--execute` the gated rescan-and-hop
+  loop), documented in `AUTOPWN-OPERATOR.md`.
