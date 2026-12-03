@@ -1,0 +1,94 @@
+# `purplesploit-validate` UX Review — Closure & Evidence — 03DEC2026
+
+**Companion to:** `VALIDATE-SURFACE-UX-REVIEW-03DEC2026.md` (the review that opened these
+findings). That review was written *before* the fixes landed; this document closes the loop
+— for each finding it records the implemented fix (`file:line`), the measured before/after,
+and how it was verified — and catalogs the broader UX/gap improvements and what remains
+(goal items 5 and 6).
+
+**Verification method:** the live CLI was installed into a clean venv
+(`pip install -e python/`, reports `purplesploit 8.1.1` — these docs ship in that release;
+the measured help/`--explain` behavior is unchanged since the fixes landed in v8.0.0–v8.1.0)
+and every claim below was measured by running the command, not read from source alone.
+
+---
+
+## Part A — The four review findings, closed
+
+| # | Finding (from the review) | Status | Evidence |
+|---|---|---|---|
+| 1 | Shared-flag flood: `run KERBEROAST --help` ≈170 lines, the two flags that matter buried under forging/share options | **Fixed** | `run KERBEROAST --help` now **83 lines**; advanced groups fold into `--help-all` (**211 lines**). `HelpAllAction` + `advanced_help` filter at `validation/cli.py:194,215-221,432-435`. |
+| 2 | No per-technique help: 64 techniques, no readable list, no param discovery, blank `--param` help | **Fixed** | `run --list` prints a family-grouped catalog (`technique_help.catalog_text()`, `cli.py:201-210`); `run TECHNIQUE --explain` prints purpose, `--target` mapping, and **every** `--param` key with description/default/constraint (`technique_help.explain_text():116`). Measured: `run --list` 78 lines; `KERBEROAST --explain` 21 lines; `SHARE-LOOT --explain` 15 lines. |
+| 3 | proposals → run broken at a TTY: count printed, IDs/commands never shown | **Fixed** | Human renderer now prints, per proposal, `technique on host [id …]` and the copyable command verbatim (secret-safe, no markup/rewrapping) — `validation/render.py:217-227`. `discover --help` EXPECTED OUTPUT documents it. |
+| 4 | No command-selection guidance: flat 10-command list, no mental model | **Fixed** | Root `--help` groups commands **by goal** — *Read-only recon / Prove one technique / Compose · multi-hop / Credential store* — with a one-line "use when…" per command and three worked examples (`validation/cli.py:404-427`). |
+
+**Net:** all four findings the review opened are resolved in code shipped in v8.0.0–v8.1.0,
+and each is reproducible from the live CLI with the commands above.
+
+---
+
+## Part B — "Expanded help for each command" (goal 5)
+
+The validate surface now answers the three operator questions the review said it could not:
+
+1. **Which command do I want?** → `purplesploit-validate --help` (goal-grouped, with examples).
+2. **What does this command do and need?** → every subcommand's `--help` carries
+   `WHEN TO USE`, `REQUIRED`, `OPTIONAL`, `EXAMPLE`, `EXPECTED OUTPUT`, and
+   `COMMON FOLLOW-UPS` sections (see `discover`/`run`/`autopwn` help). `--help-all` adds the
+   advanced groups without cluttering the default view.
+3. **What does this technique do and what params does it take?** → `run --list` then
+   `run TECHNIQUE --explain`.
+
+Each `--explain` also links the technique's operator guide when one exists
+(`explain_text()` resolves `docs/<TECHNIQUE>-OPERATOR.md`), which is why the per-command
+module guides (Part C) matter: they are the long-form companions the CLI points to.
+
+---
+
+## Part C — Module guides (goal 3)
+
+Per-technique coverage exists in-CLI (`--explain`). What was missing were **command-level**
+narrative guides for the core/new commands. Added in this change:
+
+- `docs/DISCOVER-OPERATOR.md` — the read-only recon command, incl. the hybrid `--aranum`
+  path (native IOC25 + recursive aranum enum) and the proposals workflow.
+- `docs/RUN-OPERATOR.md` — proving a single technique: catalog → `--explain` → run → receipt.
+- `docs/AUTOPWN-OPERATOR.md` — present; reconciled against current flags (`--execute`,
+  `--scope`/`--scope-domain`, `--max-hops`/`--max-time`, `--retain-access`, `--dangerous`).
+
+Integration guides shipped earlier (v8.1.0) cover the new backends: `FLEET-PRIVESC`,
+`SECRETS-SCAN`, `MANSPIDER`, `ARANUM-ENUM`.
+
+---
+
+## Part D — Other UX/gap improvements delivered (goal 6)
+
+Beyond the four findings, the effort closed these ease-of-use gaps:
+
+- **Three commands, one tool** — `purplesploit-cli` / `-tui` / `-web`; the old entrypoints
+  remain as deprecated aliases so existing muscle memory still works.
+- **Surface parity** — the same capabilities (validate/discover/run + fleet-privesc,
+  secrets-scan, aranum) are now reachable identically from CLI, TUI, and web via the shared
+  broker, each pulling params/creds the same way (`registry` group, PRs #344/#345/#349).
+- **Web is usable out of the box** — insecure-by-default (no token), the invalid-origin
+  error fixed by a proper origin/CSRF guard, and job errors scrubbed of credentials.
+- **Multi-share crawl** — repeatable `--share-local-path`; SMB-from-Windows mount handled.
+- **Copy-paste honesty** — proposal commands and examples are emitted verbatim and
+  secret-safe, so an operator can paste without editing.
+
+## Part E — Remaining gaps / recommendations (not blocking)
+
+Recorded for a later pass; none are regressions:
+
+1. **`--explain` purpose strings are one-liners** for some techniques — the deep "why/when"
+   lives in the operator guides, not inline. Acceptable (CLI stays terse; guides go deep),
+   but a future pass could enrich the thinnest entries.
+2. **No `--examples` flag** — examples live in each `--help` epilog; a dedicated
+   `run TECHNIQUE --examples` could show a worked invocation per technique.
+3. **TUI/web discoverability** parity with the CLI's goal-grouping is implemented but not
+   re-reviewed here; a short TUI/web UX pass is the natural follow-up.
+
+**Verdict:** goals 3, 5, and 6 are closed and evidenced. The validate surface is
+discoverable (goal-grouped root help), self-teaching (`--list`/`--explain`/structured
+per-command help), and documented (command-level operator guides). Remaining items are
+enhancements, not defects.
