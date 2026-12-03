@@ -67,7 +67,14 @@ _CONTENT_RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(rb"(?i)pass(?:word|wd)?\s*[=:]\s*\S{2,}"), "password_assignment"),
     # Common config/token/key classes (SECRETS-SCAN): high-signal, curated --
     # mirrors the filename additions above, applied to fetched content.
-    (re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "jwt_token"),
+    # LINEAR by construction (ReDoS review): the start is anchored to a token
+    # boundary with a lookbehind over the SAME class as the segments (so a long
+    # run of base64url bytes / "eyJ-eyJ-eyJ-..." can only be started ONCE, not
+    # re-tried from every "eyJ" inside it), every segment is length-bounded, and
+    # the tail is a lookahead (no backtracking into a segment). The class has no
+    # overlap with the "." separator, so a failed segment costs O(segment).
+    (re.compile(rb"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,16384}"
+                rb"\.[A-Za-z0-9_-]{10,2048}(?![A-Za-z0-9_-])"), "jwt_token"),
     (re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{36,255}\b"), "github_token"),
     (re.compile(rb"\bglpat-[A-Za-z0-9_-]{20,}\b"), "gitlab_token"),
     (re.compile(rb"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"), "slack_webhook_url"),
@@ -87,6 +94,25 @@ def all_categories() -> list[str]:
     themselves are fixed code constants, never provider/target text."""
     cats = {cat for _, cat, _ in _FILENAME_RULES} | {cat for _, cat in _CONTENT_RULES}
     return sorted(cats)
+
+
+def fetch_filename_patterns() -> list[str]:
+    """Pattern TEXT of every FILENAME rule flagged ``fetch=True`` (matched against
+    the lower-cased path). A remote reader (winrm/ssh) uses these to decide what
+    is worth shipping back, so its prefilter is the rule pack itself -- there is
+    no second, hand-maintained name list that can drift from ``should_fetch``."""
+    return [rx.pattern for rx, _cat, fetch in _FILENAME_RULES if fetch]
+
+
+def presence_filename_patterns() -> list[str]:
+    """Pattern text of the PRESENCE-ONLY filename rules (``fetch=False``: a
+    keepass/pkcs12 file is reported by name, its content is never read)."""
+    return [rx.pattern for rx, _cat, fetch in _FILENAME_RULES if not fetch]
+
+
+def binary_ext_pattern() -> str:
+    """Pattern text of the obvious-binary exclusion ``should_fetch`` applies."""
+    return _BINARY_EXT.pattern
 
 
 def filename_findings(path: str) -> list[Finding]:

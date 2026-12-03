@@ -11,8 +11,12 @@ of the public summary; it is reachable only through
 from __future__ import annotations
 
 import secrets as _secrets
+import shutil
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Optional
+from pathlib import Path
+from typing import Iterator, Optional
 
 from ...validation.executors import loot_rules
 from ...validation.executors._reveal_common import loot_secrets
@@ -57,6 +61,47 @@ class ScanBounds:
         return cls(**out)
 
 
+@contextmanager
+def isolated_nxc_env(output_dir=None) -> Iterator[dict]:
+    """Yield an ``env`` for ONE nxc invocation whose ``NXC_PATH`` is a fresh,
+    private (``0700``), per-run temp directory that is removed afterwards.
+
+    nxc writes its persistent log/db under ``NXC_PATH`` (default ``~/.nxc``).
+    The remote transports run ONE nxc command whose stdout is the nonce-framed
+    record stream -- REVERSIBLE base64 of file contents -- so with the
+    operator's normal nxc profile that content would land in a persistent log
+    BEFORE any redaction. Isolating ``NXC_PATH`` (mirrors
+    ``onhost_search``'s ``.nxc-host-search-`` tempdir) keeps it out of the
+    operator's nxc home and deletes it with the run. Fail-closed: if the
+    directory cannot be created this raises, and the caller must NOT run nxc.
+    """
+    base: Optional[str] = None
+    if output_dir:
+        try:
+            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            base = str(output_dir)
+        except OSError:
+            base = None                      # system temp is still private (0700)
+    path = tempfile.mkdtemp(prefix=".nxc-secrets-scan-", dir=base)
+    try:
+        yield {"NXC_PATH": path}
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def relative_path(path: str, root: str) -> str:
+    """``path`` relative to ``root`` (the basis the LOCAL transport scores on),
+    so a root that itself contains e.g. ``secrets`` does not make every file
+    under it a filename hit on the remote transports only. A path that is not
+    under ``root`` is returned unchanged. Comparison is case-insensitive for
+    Windows drive paths."""
+    p, r = str(path), str(root)
+    if r and p.lower().startswith(r.lower()) and (
+            len(p) == len(r) or r[-1] in "/\\" or p[len(r)] in "/\\"):
+        return p[len(r):].lstrip("/\\")
+    return p
+
+
 @dataclass
 class ScanSession:
     """Accumulates CODED public results + PRIVATE detail across one scan.
@@ -86,20 +131,26 @@ class ScanSession:
         return (self.files_fetched >= self.bounds.max_files
                 or self.bytes_fetched >= self.bounds.max_total_bytes)
 
+    def remaining_bytes(self) -> int:
+        """What is left of the TOTAL byte allowance (never negative)."""
+        return max(0, self.bounds.max_total_bytes - self.bytes_fetched)
+
     def record(self, transport: str, host: str, path: str,
-               data: Optional[bytes]) -> None:
+               data: Optional[bytes], *, rel_path: Optional[str] = None) -> None:
         """Score ONE candidate file against the shared loot_rules pack.
 
         ``data`` is the fetched content (``b""``/``None`` if not fetched --
         filename rules alone still apply, matching SHARE-LOOT's own
-        presence-without-fetch behavior). A matched ``Finding.detail`` (which
-        MAY carry the secret value/context -- loot_rules' own contract) is
-        captured ONLY in ``self.reveals``, a PRIVATE, out-of-band list; it is
-        never written into ``self.locations`` or any public field.
+        presence-without-fetch behavior). ``rel_path`` is the root-relative
+        path the filename rules are scored on (defaults to ``path``). A matched
+        ``Finding.detail`` (which MAY carry the secret value/context --
+        loot_rules' own contract) is captured ONLY in ``self.reveals``, a
+        PRIVATE, out-of-band list; it is never written into ``self.locations``
+        or any public field.
         """
         self.files_scanned += 1
         lid = self._loc(transport, host, path)
-        findings = list(loot_rules.filename_findings(path))
+        findings = list(loot_rules.filename_findings(rel_path if rel_path is not None else path))
         if data:
             self.files_fetched += 1
             self.bytes_fetched += len(data)
@@ -129,6 +180,7 @@ class ScanSession:
             "hits": list(self.hits)[:200],
             "files_scanned": self.files_scanned,
             "files_fetched": self.files_fetched,
+            "bytes_fetched": self.bytes_fetched,
         }
 
     def private_detail(self) -> dict:

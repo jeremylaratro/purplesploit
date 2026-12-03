@@ -69,6 +69,36 @@ def dump_hashes(technique: str, output: str) -> list[SecretReveal]:
                if len(key) == (64 if "256" in algorithm else 32)])
 
 
+_PK_BEGIN = re.compile(
+    r"-----BEGIN (?P<label>(?:(?:RSA|EC|OPENSSH|DSA|ENCRYPTED) )?PRIVATE KEY)-----")
+
+
+def _private_key_blocks(view: str) -> list[str]:
+    """Every ``BEGIN <label> ... END <label>`` PEM block, in order, in LINEAR time.
+
+    Same matches as the lazy ``BEGIN .*? END (same label)`` regex it replaces
+    (nearest END with the same label; scanning resumes after a matched block, or
+    one char past a BEGIN that has no END), without its quadratic worst case: a
+    label whose END was not found once cannot have one later, so it is skipped.
+    """
+    out: list[str] = []
+    no_end: set[str] = set()
+    pos = 0
+    while True:
+        m = _PK_BEGIN.search(view, pos)
+        if m is None:
+            return out
+        label = m.group("label")
+        end_tok = f"-----END {label}-----"
+        j = -1 if label in no_end else view.find(end_tok, m.end())
+        if j < 0:
+            no_end.add(label)
+            pos = m.start() + 1
+            continue
+        pos = j + len(end_tok)
+        out.append(view[m.start():pos])
+
+
 def loot_secrets(technique: str, location: str, data: bytes) -> list[SecretReveal]:
     """All values found in inspected content, independent of usable GPP creds.
 
@@ -78,9 +108,9 @@ def loot_secrets(technique: str, location: str, data: bytes) -> list[SecretRevea
     from . import loot_rules
 
     patterns = [
-        ("private_key", re.compile(
-            r"-----BEGIN (?P<label>(?:(?:RSA|EC|OPENSSH|DSA|ENCRYPTED) )?PRIVATE KEY)-----"
-            r".*?-----END (?P=label)-----", re.S), 0),
+        # (private_key is handled by _private_key_blocks below -- the lazy
+        # ``BEGIN .*? END`` regex it replaces was quadratic on a file full of
+        # BEGIN lines with no END.)
         ("aws_access_key_id", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), 0),
         ("slack_token", re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}"), 0),
         ("gpp_cpassword", re.compile(r'cpassword\s*=\s*"([^"]+)"', re.I), 1),
@@ -89,12 +119,21 @@ def loot_secrets(technique: str, location: str, data: bytes) -> list[SecretRevea
         ("api_token", re.compile(
             r"\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[=:]\s*"
             r"(?:\"([^\"]+)\"|'([^']+)'|([^\s;<>]+))", re.I), None),
+        # ``(?<![\w-])`` on the prefixed alternative makes this LINEAR: "a-a-a-..."
+        # (or "glpat-glpat-...") used to restart ``[\w-]*`` -- which swallows the
+        # whole remaining run -- from every hyphen (quadratic, uninterruptible).
+        # The match set is unchanged: any later start's ``[\w-]*`` prefix is
+        # already absorbed by the earlier start of the same hyphenated run.
         ("password", re.compile(
-            r"(?<![\w])(?:[\w-]*password|[\w-]*passwd|pwd|pass)\s*[=:]\s*"
+            r"(?<![\w])(?:(?<![\w-])[\w-]*(?:password|passwd)|pwd|pass)\s*[=:]\s*"
             r"(?:\"([^\"]+)\"|'([^']+)'|([^\s;<>]+))", re.I), None),
     ]
     reveals = []
     for view in loot_rules._decoded_text_views(data):
+        for block in _private_key_blocks(view):
+            reveal = SecretReveal(technique, "private_key", location, block)
+            if block and reveal not in reveals:
+                reveals.append(reveal)
         for kind, pattern, group in patterns:
             for match in pattern.finditer(view):
                 value = (match.group(group) if group is not None
