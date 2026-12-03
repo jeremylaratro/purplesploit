@@ -20,6 +20,38 @@ from . import netresolve   # dependency-free leaf (duck-typed cfg) -> one-way im
 
 _SAFE_LABEL = re.compile(r"[^A-Za-z0-9._-]+")
 
+# SHARE-LOOT mount hardening (HIGH-1): the SMB dialect is strictly allowlisted (a value
+# with a comma or an unknown token is an injection channel) and the operator
+# `--share-mount-opts` passthrough may NOT carry any tool-controlled safety / auth /
+# identity / dialect option -- those are owned by the executor and emitted last so they
+# always win. Rejection is fail-closed at config construction, before any mount runs.
+_SMB_VERS_ALLOWED = frozenset({"1.0", "2.0", "2.1", "3.0", "3.02", "3.1.1", "default"})
+# bare flags (no '=') that would weaken the mandatory ro,nosuid,nodev,noexec / auth:
+_RESERVED_MOUNT_FLAGS = frozenset({
+    "rw", "ro", "suid", "nosuid", "dev", "nodev", "exec", "noexec",
+    "guest", "forceuid", "forcegid", "nosec",
+})
+# option keys (left of '=') owned by the tool (auth material, identity, dialect, security):
+_RESERVED_MOUNT_KEYS = frozenset({
+    "sec", "username", "user", "password", "pass", "passwd", "domain",
+    "cred", "credentials", "uid", "gid", "vers", "cruid",
+})
+
+
+def _validate_mount_opts(raw: str) -> None:
+    """Fail closed (``ValueError``) if an operator ``--share-mount-opts`` string carries a
+    tool-controlled option (HIGH-1/HIGH-2) or a malformed/space-bearing token. A clean
+    passthrough (e.g. ``rsize=1048576,nobrl``) is accepted untouched."""
+    for token in raw.split(","):
+        tok = token.strip()
+        if not tok:
+            continue
+        if any(ch.isspace() for ch in tok):
+            raise ValueError("share_mount_opts option contains whitespace")
+        key = tok.split("=", 1)[0].strip().lower()
+        if key in _RESERVED_MOUNT_KEYS or tok.lower() in _RESERVED_MOUNT_FLAGS:
+            raise ValueError(f"share_mount_opts may not set tool-controlled option {key!r}")
+
 
 def principal_base(username: Optional[str]) -> str:
     """The bare, lowercased account label used to derive recommended names.
@@ -172,7 +204,9 @@ class ValidationConfig:
     share_mount_sudo: str = "auto"              # 'auto' | 'always' | 'never'
     share_smb_vers: str = "3.0"                 # CIFS dialect for mount mode
     share_mount_opts: Optional[str] = None      # extra comma-separated -o options (passthrough)
-    share_local_path: Optional[Path] = None     # crawl this already-mounted mountpoint in place
+    # Already-mounted mountpoints to crawl in place (repeatable). Each is independently
+    # validated + contained (never un/mounted). Empty -> normal network discovery.
+    share_local_paths: list[Path] = field(default_factory=list)
     # SHARELOOT S3 loot search: fetch candidate files (matched by the curated
     # secrets-first rule pack) read-only and scan for credentials/keys. Findings are
     # PRESENCE+LOCATION (opaque) in the receipt; recovered values go ONLY to the
@@ -213,8 +247,14 @@ class ValidationConfig:
             raise ValueError("share_access_mode must be 'crawl' or 'mount'")
         if self.share_mount_sudo not in ("auto", "always", "never"):
             raise ValueError("share_mount_sudo must be 'auto', 'always', or 'never'")
-        if self.share_local_path is not None:
-            self.share_local_path = Path(self.share_local_path)
+        if self.share_smb_vers not in _SMB_VERS_ALLOWED:
+            raise ValueError("share_smb_vers must be one of "
+                             + "/".join(sorted(_SMB_VERS_ALLOWED)))
+        if self.share_mount_opts is not None:
+            _validate_mount_opts(self.share_mount_opts)   # reject tool-controlled options
+        if not isinstance(self.share_local_paths, list):
+            raise ValueError("share_local_paths must be a list")
+        self.share_local_paths = [Path(p) for p in self.share_local_paths]
 
     # --- derived helpers -------------------------------------------------
     @property
@@ -278,8 +318,11 @@ class ValidationConfig:
         for key in ("password", "nt_hash", "aes_key", "forge_key", "forge_key_nt", "ca_pfx_path"):
             if data.get(key):
                 data[key] = "***redacted***"
-        for key in ("output_dir", "nmap_input", "findings_json", "proof_truth",
-                    "share_local_path"):
+        for key in ("output_dir", "nmap_input", "findings_json", "proof_truth"):
             if data.get(key) is not None:
                 data[key] = str(data[key])
+        # SHARE-LOOT mount knobs are operator-local inputs (mountpoint paths, a dialect,
+        # raw -o options) -- never report them in a receipt/preview (HIGH-2).
+        for key in ("share_local_paths", "share_mount_opts", "share_smb_vers"):
+            data.pop(key, None)
         return data

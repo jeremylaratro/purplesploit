@@ -71,27 +71,84 @@ def _is_mounted(mp: str) -> bool:
     return False
 
 
-def _fd_is_mountpoint(fd: int, mp: str) -> bool:
-    """Validate an ALREADY-OPEN fd against ``/proc/self/mountinfo`` -- TOCTOU-safe
-    (finding #8). ``_is_mounted(path)`` then opening ``path`` is racy: the path can stop
-    being a mountpoint between the check and the open, so the subsequent crawl would walk
-    the UNDERLYING tree. Here the fd is pinned first (``O_NOFOLLOW``); we then require that
-    the fd's own mount id (``/proc/self/fdinfo/<fd>`` -- the mount the fd actually lives on)
-    equals the mount id of the ``mountinfo`` entry whose mount point is ``mp``. If ``mp``
-    was swapped for a plain directory after the open, the fd still points at the original
-    mount and its id no longer matches any entry at ``mp`` -> fail closed."""
-    fd_mnt = _mnt_id(fd)
-    if fd_mnt is None:
-        return False
+def _mountinfo_entry(mp: str):
+    """``(mount_id, fstype)`` for the ``/proc/self/mountinfo`` entry whose mount point is
+    EXACTLY ``mp`` (no realpath, no prefix match), else ``(None, None)``. Line layout:
+    ``id parent major:minor root mountpoint opts [optional...] - fstype source superopts``
+    -- the mount point is pre-``-`` field 5 (0-based 4); the fstype is the first post-``-``
+    token. Both the mount id (unique per mount, so a bind of the same source still differs)
+    and the fstype are captured so a later swap to a different mount is detectable."""
     try:
         with open("/proc/self/mountinfo") as fh:
             for line in fh:
-                f = line.split(" ")
-                if len(f) > 4 and f[4] == mp and f[0] == fd_mnt:
-                    return True                        # fd id == this mount's id == entry at mp
+                pre, sep, post = line.partition(" - ")
+                if not sep:
+                    continue
+                f = pre.split(" ")
+                if len(f) > 4 and f[4] == mp:
+                    fstype = post.split(" ", 1)[0] if post else ""
+                    return (f[0], fstype)
     except OSError:
-        return False
-    return False
+        return (None, None)
+    return (None, None)
+
+
+def _open_dir_nofollow(path: str) -> int:
+    """Open an ABSOLUTE directory ``path`` COMPONENT-BY-COMPONENT with ``O_NOFOLLOW`` so
+    ANY symlink component (including the final one) fails ``ELOOP`` -- never ``realpath``
+    (which would resolve a hostile ``link -> /`` BEFORE the open and neutralize
+    ``O_NOFOLLOW``). ``..`` is refused. Returns a readable dir fd (caller closes it)."""
+    if not path.startswith("/"):
+        raise _Contained("local path must be absolute (fail closed)")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        for comp in path.split("/"):
+            if comp in ("", "."):
+                continue
+            if comp == "..":
+                raise _Contained("'..' not allowed in a local mountpoint path")
+            nxt = os.open(comp, _DIR_FLAGS, dir_fd=fd)   # O_RDONLY|O_DIRECTORY|O_NOFOLLOW
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_and_verify_mountpoint(path: str) -> int:
+    """Open ``path`` as a verified mountpoint and return the readable root fd (caller /
+    _ContainedDir owns it). Closes the whole TOCTOU window the split
+    ``_is_mounted(path)`` -> ``open(path)`` left open (finding #8, HIGH-3):
+
+    1. capture the INTENDED mount identity ``(id0, fstype0)`` from mountinfo BEFORE opening;
+    2. open component-by-component with ``O_NOFOLLOW`` (no symlink, no realpath);
+    3. require the OPENED fd to live on that same mount (``_mnt_id(fd) == id0``) -- a swap
+       between (1) and (2) makes the fd land on a different mount id -> reject;
+    4. re-read mountinfo AFTER the open and require the SAME ``(id, fstype)`` -- a swap
+       between (2) and (4), including an A->B bind-swap of the same source (distinct mount
+       id), is caught here.
+    Any mismatch / non-mountpoint / symlink -> ``_Contained`` (the executor maps this to
+    ``inconclusive:not_a_mountpoint``, never a generic ``unreachable`` and never a pass)."""
+    if not os.path.isabs(path):
+        raise _Contained("local path must be absolute (fail closed)")
+    id0, fstype0 = _mountinfo_entry(path)
+    if id0 is None:
+        raise _Contained(f"{path!r} is not a mountpoint (fail closed)")
+    try:
+        fd = _open_dir_nofollow(path)
+    except OSError as exc:                              # ELOOP (symlink), ENOTDIR, ENOENT ...
+        raise _Contained(f"cannot open {path!r} without following a symlink: {exc}")
+    try:
+        if _mnt_id(fd) != id0:                          # opened fd not on the intended mount
+            raise _Contained("mount identity changed during open (TOCTOU, fail closed)")
+        id1, fstype1 = _mountinfo_entry(path)           # post-open re-lookup
+        if id1 != id0 or fstype1 != fstype0:            # swapped after open (incl. bind-swap)
+            raise _Contained("mountpoint swapped during open (TOCTOU, fail closed)")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -108,20 +165,18 @@ class _ContainedDir:
     """Descriptor-anchored read-only walker pinned beneath ``root_path``. Usable over
     any directory tree (a real mount in production; a local fixture in tests)."""
 
-    def __init__(self, root_path: str, require_mountpoint: Optional[str] = None):
-        # O_NOFOLLOW hardens the ROOT open too (finding #8): a symlinked root component
-        # can never be followed before we pin identity. require_mountpoint (set by
-        # LocalMountReader for an operator-supplied path) additionally validates the OPEN
-        # fd against /proc/self/mountinfo so the crawl cannot be redirected onto the
-        # underlying tree by a TOCTOU mountpoint swap.
-        root_fd = os.open(root_path,
-                          os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    def __init__(self, root_path: str, root_fd: Optional[int] = None):
+        # root_fd (set by LocalMountReader via _open_and_verify_mountpoint) hands over an
+        # ALREADY-opened, mountpoint-verified root fd -- ownership transfers here, so there
+        # is no second open to race (finding #8). Otherwise the root is opened O_NOFOLLOW so
+        # a symlinked root component can never be followed before we pin identity.
+        if root_fd is None:
+            root_fd = os.open(root_path,
+                              os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
         try:
             self._root_mnt = _mnt_id(root_fd)
             if self._root_mnt is None:                 # cannot pin identity -> fail closed
                 raise _Contained(f"cannot read mnt_id for {root_path!r} (fail closed)")
-            if require_mountpoint is not None and not _fd_is_mountpoint(root_fd, require_mountpoint):
-                raise _Contained(f"{require_mountpoint!r} is not a mountpoint (fail closed)")
             self._root_dev = os.fstat(root_fd).st_dev
         except BaseException:                          # any construction failure must not leak the fd
             os.close(root_fd)
@@ -313,12 +368,19 @@ class MountReader:
         creds travel only via the 0600 cred file, read by root at mount time)."""
         return (["sudo", "-n", *argv]) if self._should_sudo() else list(argv)
 
+    # Force C locale on the sudo invocation so denial detection matches a stable,
+    # non-localized message set (MEDIUM-1).
+    _SUDO_ENV = {"LC_ALL": "C", "LANG": "C", "LANGUAGE": "C"}
+
     # sudo's OWN refusal markers (distinct from a genuine mount-tool failure): a missing
-    # NOPASSWD rule, no tty for a password prompt, or the user not in sudoers.
+    # NOPASSWD rule, no tty for a password prompt, requiretty, or the user not in sudoers.
+    # Broadened past the single "a password is required" string (MEDIUM-1).
     _SUDO_DENIAL_MARKERS = (
         "a password is required", "a terminal is required", "no tty present",
         "is not allowed to run", "not allowed to execute", "may not run",
-        "sorry, user", "no passwd entry",
+        "sorry, user", "no passwd entry", "is not in the sudoers",
+        "not in the sudoers file", "requiretty", "not allowed to run sudo",
+        "unknown user", "may not execute",
     )
 
     def _sudo_denied(self, result) -> bool:
@@ -346,27 +408,38 @@ class MountReader:
     def _mount_argv(self, share: str, mp: str) -> tuple[list[str], Optional[str]]:
         # argv[0] stays the bare mount helper; `sudo -n` wrapping is applied in _do_mount /
         # _umount (keeps _mount_argv a pure opts builder and the cred file off argv).
+        #
+        # Option ORDER is a safety invariant (HIGH-1): CIFS/NFS resolve duplicate options
+        # last-wins, so the operator `--share-mount-opts` passthrough is emitted FIRST and
+        # the tool-controlled safety/auth/identity options are appended AFTER it -- an
+        # operator string can never override `ro,nosuid,nodev,noexec,sec=ntlmssp`. The
+        # passthrough is also validated at config time (reserved keys rejected, dialect
+        # allowlisted), so this ordering is defense-in-depth, not the only guard.
+        extra = getattr(self._cfg, "share_mount_opts", None)
         if self._protocol == "nfs":
             src = f"{self._host}:{share}"           # share == export path, e.g. /export
-            opts = "ro,nosuid,nodev,noexec,soft,timeo=100,retrans=2"
-            if getattr(self._cfg, "share_mount_opts", None):
-                opts += "," + self._cfg.share_mount_opts
-            return (["mount.nfs", src, mp, "-o", opts], None)
-        # SMB (BUG-1 hardening): explicit sec=ntlmssp, configurable dialect. When root
+            parts = ([extra] if extra else []) + ["soft", "timeo=100", "retrans=2"]
+            parts += ["ro", "nosuid", "nodev", "noexec"]       # MANDATORY last
+            return (["mount.nfs", src, mp, "-o", ",".join(parts)], None)
+        # SMB (BUG-1 hardening): explicit sec=ntlmssp, allowlisted dialect. When root
         # performs the mount on behalf of a non-root crawl (sudo wrap), remap ownership so
         # the mounted tree is readable by the unprivileged crawl process.
         vers = getattr(self._cfg, "share_smb_vers", None) or "3.0"
-        parts = ["ro", "nosuid", "nodev", "noexec", "sec=ntlmssp", f"vers={vers}"]
+        parts = [extra] if extra else []
         if self._should_sudo():
             parts += [f"uid={os.geteuid()}", f"gid={os.getegid()}", "forceuid", "forcegid"]
         cred = None
         if self._cfg.username and self._cfg.password:
+            # NOTE: the password is NEVER in argv -- it lives in a 0600 cred file that
+            # `sudo mount.cifs` (root) reads and we unlink immediately. Only the short-lived
+            # cred-file PATH (not the secret) transits argv; passing it via env would need
+            # sudo env_keep (widening sudoers), so the unlinked-0600-path is the accepted
+            # low-risk route (HIGH-2).
             cred = _write_cred(self._cfg)
             parts.append(f"cred={cred}")
         else:
             parts.append("guest")                   # no secret -> anonymous/null-session share
-        if getattr(self._cfg, "share_mount_opts", None):
-            parts.append(self._cfg.share_mount_opts)  # operator -o passthrough
+        parts += ["ro", "nosuid", "nodev", "noexec", "sec=ntlmssp", f"vers={vers}"]  # MANDATORY last
         return (["mount.cifs", f"//{self._host}/{share}", mp, "-o", ",".join(parts)], cred)
 
     def _do_mount(self, share: str, mp: str) -> bool:
@@ -380,8 +453,9 @@ class MountReader:
             return False
         argv, cred = self._mount_argv(share, mp)
         self._mounts[share]["cred"] = cred           # register BEFORE running (cleanup covers partial)
+        env = self._SUDO_ENV if self._should_sudo() else None   # C locale -> stable denial text
         try:
-            result = self._runner.run(self._priv_wrap(argv),
+            result = self._runner.run(self._priv_wrap(argv), env=env,
                                       timeout=getattr(self._cfg, "tool_timeout_s", 60))
         finally:
             if cred:
@@ -425,10 +499,11 @@ class MountReader:
 
     # -- teardown (guaranteed, independent per resource) -----------------------
     def _umount(self, mp: str) -> None:
-        self._runner.run(self._priv_wrap(["umount", mp]),
+        env = self._SUDO_ENV if self._should_sudo() else None
+        self._runner.run(self._priv_wrap(["umount", mp]), env=env,
                          timeout=getattr(self._cfg, "tool_timeout_s", 60))
         if _is_mounted(mp):                           # still busy/failed -> lazy detach fallback
-            self._runner.run(self._priv_wrap(["umount", "-l", mp]),
+            self._runner.run(self._priv_wrap(["umount", "-l", mp]), env=env,
                              timeout=getattr(self._cfg, "tool_timeout_s", 60))
 
     def close(self) -> None:
@@ -476,9 +551,10 @@ class LocalMountReader(MountReader):
     (mnt_id-pinned, ``O_NOFOLLOW``/``O_PATH``, symlink/``..``/xdev contained). It performs
     NO mount and NO umount: the operator owns the mount lifecycle.
 
-    TOCTOU (finding #8): the mountpoint is validated via the OPEN fd (``require_mountpoint``)
-    inside ``_ContainedDir``, not by a separate ``_is_mounted(path)`` that a swap could
-    defeat between check and open.
+    TOCTOU (finding #8 / HIGH-3): :func:`_open_and_verify_mountpoint` opens the operator
+    path component-by-component with ``O_NOFOLLOW`` (NO ``realpath``) and ties the OPEN fd
+    to a stable mount id + fstype across a pre- and post-open mountinfo lookup, then hands
+    the verified fd straight to ``_ContainedDir`` (no second open to race).
     Close (finding #7): ``close()`` releases the contained dir's raw fds (else the operator
     mount stays busy) but NEVER ``umount``/``rmdir``/discovery-teardown."""
 
@@ -494,10 +570,13 @@ class LocalMountReader(MountReader):
         self.special_skipped = 0
         self.mount_privilege_unavailable = False
         self.smb_hash_mount_unsupported = False
-        # Open + validate the root fd BEFORE any crawl. A non-mountpoint / TOCTOU swap /
-        # unverifiable identity raises _Contained -> the executor classifies it
-        # inconclusive:not_a_mountpoint (never a generic unreachable, never a pass).
-        self._fs = _ContainedDir(str(local_path), require_mountpoint=str(local_path))
+        # Open + verify the mountpoint BEFORE any crawl. A non-mountpoint / symlink
+        # component / TOCTOU swap / unverifiable identity raises _Contained -> the executor
+        # classifies it inconclusive:not_a_mountpoint (never unreachable, never a pass).
+        root_fd = _open_and_verify_mountpoint(str(local_path))
+        # _ContainedDir takes ownership of root_fd and closes it itself on any construction
+        # failure, so there is no separate close here (that would double-close).
+        self._fs = _ContainedDir(str(local_path), root_fd=root_fd)
 
     def list_shares(self) -> list[str]:
         return [LOCAL_SHARE]

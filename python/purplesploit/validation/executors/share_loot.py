@@ -304,17 +304,17 @@ class ShareLootExecutor(ValidationExecutor):
             rec("access_mode", False, f"unknown mode={mode}")
             return finish_artifact(steps, gate, None, False, errors)
 
-        # GAP-2: --share-local-path short-circuits network discovery -- the crawl target is
-        # the one tree the operator already mounted, so no hosts/discovery are needed.
-        local_path = getattr(cfg, "share_local_path", None)
+        # GAP-2 / ITEM E: --share-local-path (repeatable) short-circuits network discovery --
+        # the crawl targets are trees the operator already mounted, so no hosts/discovery.
+        local_paths = list(getattr(cfg, "share_local_paths", None) or [])
 
         hosts = self._hosts(ctx, finding, params)
-        if not hosts and local_path is None:
+        if not hosts and not local_paths:
             errors.append("no_target_hosts")
             return finish_artifact(steps, gate, None, False, errors)
 
         protocol = getattr(cfg, "share_protocol", "smb")
-        if local_path is None and cfg.service_auth_host and (protocol != "smb" or
+        if not local_paths and cfg.service_auth_host and (protocol != "smb" or
                                       (cfg.service_auth_class or "").casefold() != "cifs" or any(
                 host.casefold().rstrip(".") != cfg.service_auth_host.casefold().rstrip(".")
                 for host in hosts)):
@@ -347,46 +347,42 @@ class ShareLootExecutor(ValidationExecutor):
         per_share: list[dict] = []
         hosts_skipped = 0
 
-        # GAP-2 local-path crawl: validate + crawl the operator-mounted tree in place, then
-        # skip the network host loop entirely. The raw mountpoint never enters the receipt
-        # (synthetic LOCAL_HOST/LOCAL_SHARE labels); containment is identical to mount mode.
-        if local_path is not None:
-            raw = str(local_path)
-            rp = os.path.realpath(raw)
-            # Path-level pre-check (fast, clear classification). The AUTHORITATIVE,
-            # TOCTOU-safe guard is the open-fd validation inside LocalMountReader (#8).
-            if not os.path.isabs(raw) or not os.path.isdir(rp) or not mount_reader._is_mounted(rp):
-                errors.append("inconclusive:not_a_mountpoint")
-                ctx._private_errors.append(f"share_local_path is not a mountpoint: {rp}")
-                rec("local_path", False, "share_local_path must be an absolute, "
-                    "already-mounted path; mount the share first or fix the path")
+        # GAP-2 / ITEM E local-path crawl: validate + crawl EACH operator-mounted tree in
+        # place, then skip the network host loop. The raw mountpoint never enters the
+        # receipt (synthetic LOCAL_HOST + per-path opaque share label; file paths are
+        # loc:<rand>); containment is identical to mount mode. Per-path FAIL-CLOSED: one
+        # bad/non-mountpoint path is its own inconclusive:not_a_mountpoint while the others
+        # still crawl -- the whole run is never aborted and a bad path is never silently
+        # skipped. The HIGH-3 hardening (component-wise O_NOFOLLOW, mnt-id+fstype pin across
+        # check->open->post-open) runs independently for EACH path via LocalMountReader.
+        for i, lp in enumerate(local_paths):
+            share_label = f"{mount_reader.LOCAL_SHARE}-{i}"   # opaque, no raw path
+            try:
+                reader = mount_reader.LocalMountReader(cfg, str(lp), runner=ctx.runner)
+            except mount_reader._Contained as exc:
+                if "inconclusive:not_a_mountpoint" not in errors:
+                    errors.append("inconclusive:not_a_mountpoint")
+                ctx._private_errors.append(f"local mountpoint validation failed [{i}]: {exc}")
+                rec(f"local_path[{i}]", False, "share_local_path is not a verified mountpoint "
+                    "(absent / symlinked / swapped / unreadable identity) -- fail closed; "
+                    "mount the share first and pass its real mountpoint")
                 per_share.append({"host": mount_reader.LOCAL_HOST, "share": None,
                                   "outcome": "not_crawled"})
-            else:
-                try:
-                    reader = mount_reader.LocalMountReader(cfg, rp, runner=ctx.runner)
-                except mount_reader._Contained as exc:   # fd-level guard: swap / unverifiable
-                    errors.append("inconclusive:not_a_mountpoint")
-                    ctx._private_errors.append(f"local mountpoint validation failed: {exc}")
-                    rec("local_path", False, "path is not a verified mountpoint "
-                        "(possible TOCTOU swap or unreadable mount identity) -- fail closed")
-                    per_share.append({"host": mount_reader.LOCAL_HOST, "share": None,
-                                      "outcome": "not_crawled"})
-                else:
-                    used_mount_reader = True
-                    rec("local_path", True,
-                        "crawling operator-mounted path in place (no mount/umount performed)")
-                    try:
-                        per_share.append(crawler.crawl_share(
-                            reader, mount_reader.LOCAL_HOST, mount_reader.LOCAL_SHARE))
-                    finally:
-                        reader.close()                    # finding #7: releases fds, never umounts
-                        mount_any = mount_any or reader.mount_succeeded
-                        symlinks_skipped += reader.symlinks_skipped
-                        special_skipped += reader.special_skipped
-            hosts = [mount_reader.LOCAL_HOST]             # coverage host count = the local tree
+                continue
+            used_mount_reader = True
+            rec(f"local_path[{i}]", True,
+                "crawling operator-mounted path in place (no mount/umount performed)")
+            try:
+                per_share.append(crawler.crawl_share(reader, mount_reader.LOCAL_HOST, share_label))
+            finally:
+                reader.close()                        # finding #7: releases fds, never umounts
+                mount_any = mount_any or reader.mount_succeeded
+                symlinks_skipped += reader.symlinks_skipped
+                special_skipped += reader.special_skipped
+        if local_paths:
+            hosts = [mount_reader.LOCAL_HOST]             # coverage host count = the local trees
 
-        for host in (hosts if local_path is None else []):
+        for host in (hosts if not local_paths else []):
             if crawler.past_deadline():            # deadline bounds network work (r2 #2) -- stop connecting
                 hosts_skipped += 1
                 per_share.append({"host": host, "share": None, "outcome": "not_crawled"})
@@ -517,10 +513,11 @@ class ShareLootExecutor(ValidationExecutor):
                    "access_mode": mode,
                    "protocol": protocol, "discovery": discovery_log,
                    **({"mount": {"mounted_any": mount_any,
-                                 "local_path": local_path is not None,
+                                 "local_path": bool(local_paths),
+                                 "local_path_count": len(local_paths),
                                  "symlinks_skipped": symlinks_skipped,
                                  "special_skipped": special_skipped}}
-                      if (mode == "mount" or local_path is not None) else {}),
+                      if (mode == "mount" or local_paths) else {}),
                    # LOOT summary: PRESENCE + CATEGORY + opaque loc_ids only. No
                    # values, no raw paths -- the loot itself is in the operator store.
                    "loot": {"findings": crawler.loot_findings,

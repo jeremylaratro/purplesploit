@@ -134,6 +134,98 @@ def test_share_mount_opts_passthrough_nfs():
     assert "nfsvers=4.1" in opts and cred is None
 
 
+def test_mandatory_safety_opts_are_last_smb(monkeypatch):
+    # HIGH-1: the operator passthrough is emitted BEFORE the mandatory safety opts so the
+    # tool-controlled invariants always win (CIFS resolves duplicates last-wins).
+    monkeypatch.setattr(mount_reader.os, "geteuid", lambda: 0)
+    mr = MountReader(_cfg(share_mount_opts="rsize=1048576,nobrl"), "fs01", "smb",
+                     _FakeDiscovery(["DATA"]), _RecordRunner())
+    argv, cred = mr._mount_argv("DATA", "/mnt/x")
+    toks = argv[argv.index("-o") + 1].split(",")
+    for mandatory in ("ro", "nosuid", "nodev", "noexec", "sec=ntlmssp"):
+        assert toks.index("rsize=1048576") < toks.index(mandatory)   # operator first, safety last
+    if cred:
+        os.unlink(cred)
+
+
+def test_mandatory_safety_opts_are_last_nfs():
+    mr = MountReader(_cfg(share_protocol="nfs", share_mount_opts="nfsvers=4.1"),
+                     "nfs01", "nfs", _FakeDiscovery(["/export"]), _RecordRunner())
+    argv, cred = mr._mount_argv("/export", "/mnt/x")
+    toks = argv[argv.index("-o") + 1].split(",")
+    for mandatory in ("ro", "nosuid", "nodev", "noexec"):
+        assert toks.index("nfsvers=4.1") < toks.index(mandatory)
+
+
+@pytest.mark.parametrize("hostile", [
+    "rw", "suid", "dev", "exec", "ro", "guest", "forceuid",
+    "sec=none", "sec=ntlmssp", "username=admin", "user=admin",
+    "password=p", "pass=p", "passwd=p", "cred=/etc/shadow", "credentials=/x",
+    "uid=0", "gid=0", "vers=1.0", "domain=evil", "rsize=1 nobrl",
+])
+def test_hostile_mount_opts_rejected_at_config(hostile):
+    # HIGH-1/HIGH-2: a tool-controlled or malformed option is refused at config build time
+    # (fail closed, before any mount runs) -- so an operator string can never downgrade
+    # ro/sec or smuggle a credential into argv.
+    with pytest.raises(ValueError):
+        ValidationConfig(domain="d", dc_ip="1.2.3.4", share_mount_opts=hostile)
+
+
+def test_benign_mount_opts_accepted_at_config():
+    cfg = ValidationConfig(domain="d", dc_ip="1.2.3.4", share_mount_opts="rsize=1048576,nobrl,noserverino")
+    assert cfg.share_mount_opts == "rsize=1048576,nobrl,noserverino"
+
+
+@pytest.mark.parametrize("bad_vers", ["9.9", "3.0,sec=none", "", "3.0 ", "smb3"])
+def test_bad_smb_vers_rejected_at_config(bad_vers):
+    with pytest.raises(ValueError):
+        ValidationConfig(domain="d", dc_ip="1.2.3.4", share_smb_vers=bad_vers)
+
+
+def test_good_smb_vers_accepted_at_config():
+    for v in ("1.0", "2.0", "2.1", "3.0", "3.02", "3.1.1", "default"):
+        assert ValidationConfig(domain="d", dc_ip="1.2.3.4", share_smb_vers=v).share_smb_vers == v
+
+
+def test_sudo_mount_forces_c_locale(monkeypatch):
+    # MEDIUM-1: the sudo-wrapped mount runs under LC_ALL/LANG=C so denial detection matches
+    # a stable, non-localized message set.
+    monkeypatch.setattr(mount_reader.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(mount_reader, "_is_mounted", lambda p: True)
+    captured = {}
+    class _EnvRunner:
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            captured["env"] = env
+            return RunResult(returncode=0)
+    mr = MountReader(_cfg(), "fs01", "smb", _FakeDiscovery(["DATA"]), _EnvRunner())
+    mr._mounts["DATA"] = {"mp": "/mnt/x", "fs": None, "mounted": False, "cred": None}
+    mr._do_mount("DATA", "/mnt/x")
+    assert captured["env"]["LC_ALL"] == "C" and captured["env"]["LANG"] == "C"
+
+
+@pytest.mark.parametrize("denial", [
+    "sudo: a password is required", "sudo: a terminal is required",
+    "user jon is not in the sudoers file", "sudo: no tty present and no askpass program specified",
+    "sorry, user jon may not run sudo", "requiretty",
+])
+def test_broadened_sudo_denial_markers(denial):
+    # MEDIUM-1: more than one exact string is recognized as a privilege problem.
+    mr = MountReader(_cfg(share_mount_sudo="always"), "fs01", "smb",
+                     _FakeDiscovery(["DATA"]), _RecordRunner(RunResult(returncode=1, stderr=denial)))
+    assert mr._sudo_denied(RunResult(returncode=1, stderr=denial)) is True
+
+
+def test_redacted_drops_mount_knobs():
+    # HIGH-2: operator-local mount inputs never appear in a reported/preview config.
+    cfg = ValidationConfig(domain="d", dc_ip="1.2.3.4",
+                           share_local_paths=["/mnt/x"], share_mount_opts="nobrl",
+                           share_smb_vers="2.1")
+    red = cfg.redacted()
+    assert "share_local_paths" not in red
+    assert "share_mount_opts" not in red
+    assert "share_smb_vers" not in red
+
+
 def test_do_mount_wraps_mount_with_sudo(monkeypatch):
     # The syscall is elevated; the surrounding process is not (argv[0]==sudo, not the helper).
     monkeypatch.setattr(mount_reader.os, "geteuid", lambda: 1000)
@@ -232,26 +324,35 @@ def test_sudo_denied_gate_is_red_under_mutation(tmp_path, monkeypatch):
 def test_config_share_mount_defaults_and_validation():
     cfg = ValidationConfig(domain="d", dc_ip="1.2.3.4")
     assert cfg.share_mount_sudo == "auto" and cfg.share_smb_vers == "3.0"
-    assert cfg.share_mount_opts is None and cfg.share_local_path is None
+    assert cfg.share_mount_opts is None and cfg.share_local_paths == []
     with pytest.raises(ValueError):
         ValidationConfig(domain="d", dc_ip="1.2.3.4", share_mount_sudo="sometimes")
 
 
 def test_cli_share_mount_flags_map_to_config():
+    from pathlib import Path
     argv = ["run", "SHARE-LOOT", "--domain", "d", "--dc-ip", "1.2.3.4",
             "--share-access-mode", "mount", "--share-mount-sudo", "always",
             "--share-smb-vers", "3.1.1", "--share-mount-opts", "nobrl",
             "--share-local-path", "/mnt/ops"]
     cfg = build_config(build_parser().parse_args(argv))
     assert cfg.share_mount_sudo == "always" and cfg.share_smb_vers == "3.1.1"
-    assert cfg.share_mount_opts == "nobrl" and str(cfg.share_local_path) == "/mnt/ops"
+    assert cfg.share_mount_opts == "nobrl" and cfg.share_local_paths == [Path("/mnt/ops")]
+
+
+def test_cli_share_local_path_is_repeatable():
+    from pathlib import Path
+    argv = ["run", "SHARE-LOOT", "--domain", "d", "--dc-ip", "1.2.3.4",
+            "--share-local-path", "/mnt/a", "--share-local-path", "/mnt/b"]
+    cfg = build_config(build_parser().parse_args(argv))
+    assert cfg.share_local_paths == [Path("/mnt/a"), Path("/mnt/b")]
 
 
 def test_cli_share_mount_defaults_untouched():
     cfg = build_config(build_parser().parse_args(
         ["run", "SHARE-LOOT", "--domain", "d", "--dc-ip", "1.2.3.4"]))
     assert cfg.share_mount_sudo == "auto" and cfg.share_smb_vers == "3.0"
-    assert cfg.share_mount_opts is None and cfg.share_local_path is None
+    assert cfg.share_mount_opts is None and cfg.share_local_paths == []
 
 
 def test_cli_rejects_bad_mount_sudo():

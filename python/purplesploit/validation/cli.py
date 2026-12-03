@@ -205,7 +205,7 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
     # ValidationConfig defaults stay the single source of truth otherwise.
     sl_map = {"share_protocol": "share_protocol", "share_access_mode": "share_access_mode",
               "share_mount_sudo": "share_mount_sudo", "share_smb_vers": "share_smb_vers",
-              "share_mount_opts": "share_mount_opts", "share_local_path": "share_local_path",
+              "share_mount_opts": "share_mount_opts", "share_local_paths": "share_local_paths",
               "loot_store_dir": "loot_store_dir", "share_max_shares": "share_max_shares",
               "share_max_depth": "share_max_depth", "share_max_entries": "share_max_entries",
               "share_max_files": "share_max_files", "share_crawl_deadline": "share_crawl_deadline_s"}
@@ -342,9 +342,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="SMB dialect for mount mode (default 3.0)")
     sl.add_argument("--share-mount-opts", metavar="OPTS",
                     help="extra comma-separated -o mount options appended to the RO mount")
-    sl.add_argument("--share-local-path", metavar="MOUNTPOINT",
+    sl.add_argument("--share-local-path", metavar="MOUNTPOINT", action="append",
+                    dest="share_local_paths",
                     help="crawl an already-mounted share at this absolute mountpoint instead "
-                         "of mounting (operator owns the mount; it is never un/mounted)")
+                         "of mounting (operator owns the mount; it is never un/mounted). "
+                         "Repeatable: pass once per mountpoint; each is crawled independently")
     sl.add_argument("--loot-store-dir", help="operator out-of-band store for the "
                     "raw path map + recovered values (default <output>/loot-store, 0600)")
     sl.add_argument("--no-loot", action="store_true",
