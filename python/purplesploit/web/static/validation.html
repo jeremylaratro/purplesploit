@@ -8,6 +8,7 @@
     <style>
       /* form + validation-specific bits, built on the portal's CSS variables */
       .vgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:var(--spacing-sm)}
+      .vgrid[hidden]{display:none}
       .field label{display:block;font-size:.8rem;color:var(--text-muted);margin:0 0 4px}
       .field input,.field select,.field textarea{width:100%;background:var(--bg-color);
         border:1px solid var(--border-color);color:var(--text-primary);border-radius:var(--radius-sm);
@@ -57,7 +58,7 @@
     <div class="container">
       <header class="page-header">
         <h2>AD Validation</h2>
-        <p class="subtitle">Discover and prove Active Directory attack techniques — the full IOC25 engine</p>
+        <p class="subtitle">Registry capabilities, fleet audits, and Active Directory validation</p>
       </header>
 
       <!-- Engagement (always visible) -->
@@ -78,6 +79,7 @@
       </div>
 
       <div class="tabs">
+        <div class="tab" data-tab="catalog" onclick="tab('catalog')">Capability catalog</div>
         <div class="tab active" data-tab="ioc" onclick="tab('ioc')">IOC readiness</div>
         <div class="tab" data-tab="discover" onclick="tab('discover')">Discover</div>
         <div class="tab" data-tab="run" onclick="tab('run')">Run technique</div>
@@ -86,6 +88,38 @@
         <div class="tab" data-tab="creds" onclick="tab('creds')">Credentials</div>
         <div class="tab" data-tab="jobs" onclick="tab('jobs')">Jobs</div>
       </div>
+
+      <div id="p-catalog" class="panel"><div class="card">
+        <div class="section-header"><h3>All capabilities</h3>
+          <button class="btn btn-secondary" onclick="loadCatalog()">Refresh catalog</button></div>
+        <div class="vgrid">
+          <div class="field"><label for="capability">Capability (grouped by surface / category)</label><select id="capability"><option value="">— select a capability —</option></select></div>
+          <div class="field"><label for="cap-target">Target / scope (optional; host, CIDR, or JSON object)</label><input id="cap-target" placeholder="dc01.corp.local"></div>
+          <div class="field"><label for="cap-credential">Credential source</label><select id="cap-credential">
+            <option value="engagement">Engagement user + secret</option><option value="store">Stored credential</option><option value="supplied">Supply credential</option><option value="none">No credential</option></select></div>
+          <div class="field"><label for="cap-selector">Store selector (index or user@domain)</label><input id="cap-selector" placeholder="0 or alice@corp.local"></div>
+        </div>
+        <div class="vgrid" id="cap-supplied" hidden>
+          <div class="field"><label for="cap-user">Username</label><input id="cap-user" autocomplete="off"></div>
+          <div class="field"><label for="cap-domain">Credential domain</label><input id="cap-domain" autocomplete="off"></div>
+          <div class="field"><label for="cap-secret-kind">Secret type</label><select id="cap-secret-kind"><option value="password">Password</option><option value="nt_hash">NT hash</option><option value="aes_key">AES key</option></select></div>
+          <div class="field"><label for="cap-secret">Credential secret</label><input id="cap-secret" type="password" autocomplete="new-password"></div>
+        </div>
+        <div class="btnrow"><button class="btn btn-secondary" onclick="prepareCapability()">Load / rebind parameters</button></div>
+        <p id="cap-description" class="mut"></p><p id="cap-requirements" class="hint"></p>
+        <form id="cap-form">
+          <div id="cap-params" class="vgrid"></div>
+          <div class="vgrid" style="margin-top:8px">
+            <div class="field"><label for="cap-engagement">Engagement ID (when policy is enabled)</label><input id="cap-engagement"></div>
+            <div class="field"><label for="cap-approval">Policy approval ID (optional)</label><input id="cap-approval"></div>
+          </div>
+          <label class="mut"><input id="cap-confirm" type="checkbox"> Authorize destructive / mutating execution (a browser job asks for per-run approval)</label>
+          <div class="btnrow"><button id="cap-run" type="submit" class="btn btn-primary" disabled>Run capability</button></div>
+        </form>
+        <p class="hint">Validation capabilities use the Engagement domain / DC. Parameter defaults are bound to the current target and credential. Results and progress contain public data only. Use Credentials for explicit reveal.</p>
+        <div id="cap-result" aria-live="polite"></div>
+        <div id="cap-job-actions" class="btnrow"></div><div id="cap-gate"></div><pre id="cap-log" class="log"></pre>
+      </div></div>
 
       <div id="p-ioc" class="panel active"><div class="card"><div class="section-header"><h3>IOC25 readiness</h3>
         <button class="btn btn-primary" onclick="doIoc()">Check</button></div><div id="ioc-out"></div></div></div>
@@ -131,7 +165,7 @@
       </div>
 
       <div id="p-jobs" class="panel"><div class="card"><div class="section-header"><h3>Jobs</h3>
-        <button class="btn btn-secondary" onclick="doJobs()">Refresh</button></div><div id="jobs-out"></div></div></div>
+        <button class="btn btn-secondary" onclick="doJobs();loadRegistryJobs()">Refresh</button></div><div id="jobs-out"></div><div id="registry-jobs-out"></div></div></div>
     </div>
 
 <script src="/static/js/validation.js"></script>
