@@ -23,9 +23,11 @@ from .spec import (CapabilitySpec, PreparedCapability, JobResult, make_job_resul
                    ProviderError, provider_guard, record_diagnostic, get_diagnostic)
 from .registry import CapabilityRegistry
 from .loader import (build_registry, register_validation_executors,
-                     register_framework_modules, register_aranum_spike)
+                     register_framework_modules, register_aranum_spike,
+                     register_aranum)
 from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
-                       AranumEnumCapabilityAdapter)
+                       AranumEnumCapabilityAdapter, AranumNetworkEnumProvider,
+                       AranumPrivescEnumProvider)
 
 __all__ = [
     # schema
@@ -43,8 +45,9 @@ __all__ = [
     "provider_guard", "record_diagnostic", "get_diagnostic",
     # loader
     "build_registry", "register_validation_executors",
-    "register_framework_modules", "register_aranum_spike",
+    "register_framework_modules", "register_aranum_spike", "register_aranum",
     # adapters
     "ExecutorCapabilityAdapter", "ModuleCapabilityAdapter",
-    "AranumEnumCapabilityAdapter",
+    "AranumEnumCapabilityAdapter", "AranumNetworkEnumProvider",
+    "AranumPrivescEnumProvider",
 ]

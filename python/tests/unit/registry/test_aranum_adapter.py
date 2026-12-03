@@ -1,0 +1,401 @@
+"""S5 — vendored-aranum registry providers: secret-safety + robustness.
+
+Covers the LOCAL-PRIVESC round-1 findings that bind the adapter:
+  #2 read-only subset (grep each shipped script for write ops),
+  #3 nonce-framing (nxc's own [+] auth lines never parsed as findings),
+  #4 secret scrub (no raw evidence line / secret in the public envelope or the
+     registry-owned findings.json; present only privately),
+  #5 remote bounds (incomplete when the completion marker / a record is missing),
+  #6 fail-closed root resolution (missing vendored files -> coded inconclusive).
+Plus the network-enum findings-by-reference shape and the include_aranum wiring.
+"""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import json
+import re
+
+import pytest
+
+from purplesploit.registry import (CapabilityRegistry, build_registry,
+                                    AranumNetworkEnumProvider,
+                                    AranumPrivescEnumProvider)
+from purplesploit.registry.spec import Runtime
+from purplesploit.registry.adapters import aranum as aranum_adapter
+from purplesploit.validation.executors.base import CommandRunner, RunResult
+from purplesploit.vendor import aranum as vendor
+
+from ._helpers import make_framework
+
+
+# ------------------------------------------------------------------ sentinels
+SENTINEL_PRIVESC = "S3NTINEL-PRIVESC-ev1dence-LEAKME"   # inside an aranum hit line
+NXC_AUTH_PW = "SUP3r-nxc-auth-LEAKME"                   # inside nxc's own [+] banner
+NET_PASSWORD = "N3tEnum-P@ss-LEAKME"                    # network-enum -p secret
+
+
+# ------------------------------------------------------------------ fixture output
+# Realistic captured aranum stdout per Linux subset script (sections + markers).
+_LINUX_OUTPUTS = {
+    "sudo-enum.sh": (
+        "=== sudo version ===\n"
+        "Sudo version 1.9.15\n"
+        "=== Flags ===\n"
+        "[!!] CVE-2023-22809 (sudoedit env-var escape) candidate\n"
+        "[+] NOPASSWD entry: (ALL) NOPASSWD: /usr/bin/vim\n"
+    ),
+    "suid-gtfobins.sh": (
+        "=== SUID binaries ===\n"
+        "[+] /usr/bin/find (GTFOBins: shell)\n"
+        "[!] /usr/bin/custom-suid (unknown, review)\n"
+    ),
+    "writable-files.sh": (
+        "=== World-writable files ===\n"
+        "[+] WRITABLE: /etc/passwd\n"
+    ),
+    "cron-enum.sh": (
+        "=== Cron jobs ===\n"
+        "[+] /etc/cron.d/backup runs /opt/backup.sh (writable)\n"
+    ),
+    "capabilities-enum.sh": (
+        "=== File capabilities ===\n"
+        "[!] /usr/bin/python3.11 = cap_setuid+ep\n"
+    ),
+    # host-posture carries a SECRET in a [!] evidence line.
+    "host-posture.sh": (
+        "=== Stored credentials ===\n"
+        f"[!] DefaultPassword = {SENTINEL_PRIVESC}\n"
+        "MARKER: /home/user/.aws/credentials - aws key present\n"
+    ),
+}
+# info=5 ([+]x4 + MARKER), warn=3 ([!] suid, caps, host-posture), critical=1 ([!!])
+_EXPECTED_VECTORS = 9
+_EXPECTED_SEVERITY = {"info": 5, "warn": 3, "critical": 1}
+
+
+class FakeNxcRunner(CommandRunner):
+    """Simulates the remote host: reads the nonce out of the shipped wrapper and
+    returns nonce-framed records with canned per-script output, PLUS an nxc banner
+    [+] line (carrying a password) that must be ignored because it lacks the nonce.
+    """
+
+    def __init__(self, outputs, *, include_done=True, drop=(), timed_out=False,
+                 missing_tool=None):
+        self.outputs = outputs
+        self.include_done = include_done
+        self.drop = set(drop)
+        self.timed_out = timed_out
+        self.missing_tool = missing_tool
+        self.calls: list[list[str]] = []
+
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
+        self.calls.append(list(argv))
+        if self.missing_tool:
+            return RunResult(returncode=None, error="nxc: not found",
+                             missing_tool=self.missing_tool)
+        command = argv[-1]
+        m = re.search(r"N=([0-9a-f]{24})", command) or re.search(
+            r"\$N='([0-9a-f]{24})'", command)
+        assert m, "wrapper must carry the nonce"
+        nonce = m.group(1)
+        # nxc's own banner + auth line (carries the password) -- NOT nonce-framed.
+        lines = [
+            "SSH         10.0.0.5     22     target",
+            f"SSH         10.0.0.5     22     [+] svc:{NXC_AUTH_PW} (Pwn3d!)",
+        ]
+        count = 0
+        for name, out in self.outputs.items():
+            if name in self.drop:
+                continue
+            b64 = base64.b64encode(out.encode("utf-8")).decode("ascii")
+            lines.append(f"{nonce}|{name}|0|{b64}")
+            count += 1
+        if self.include_done:
+            lines.append(f"{nonce}|__DONE__|{count}|false")
+        return RunResult(returncode=0, stdout="\n".join(lines) + "\n",
+                         timed_out=self.timed_out)
+
+
+def _runtime(runner=None, output_dir=None, authorizer=None) -> Runtime:
+    return Runtime(command_runner=runner, output_dir=output_dir, authorizer=authorizer)
+
+
+def _public_blob(result) -> str:
+    return "\n".join([
+        json.dumps(result.to_dict(), default=str),
+        json.dumps(result.public, default=str),
+        json.dumps(dataclasses.asdict(result), default=str),
+        str(vars(result)),
+    ])
+
+
+def _prepare_privesc(runner, tmp_path, authorizer=None, os_name="linux"):
+    reg = CapabilityRegistry()
+    reg.register(AranumPrivescEnumProvider())
+    rt = _runtime(runner=runner, output_dir=tmp_path, authorizer=authorizer)
+    return reg.prepare("aranum/privesc-enum", rt,
+                       {"host": "10.0.0.5"},
+                       {"username": "svc", "password": "op-pw"}), rt, \
+        {"privesc_os": os_name}
+
+
+# ==================================================================== parse/vectors
+def test_privesc_parses_captured_fixture_into_coded_vectors(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+
+    assert result.status == "complete"
+    pub = result.public
+    assert pub["os"] == "linux"
+    assert pub["checks_run"] == len(_LINUX_OUTPUTS) == pub["checks_expected"]
+    assert pub["vectors_found"] == _EXPECTED_VECTORS
+    assert pub["severity_counts"] == _EXPECTED_SEVERITY
+    assert pub["partial"] is False and pub["truncated"] is False
+    assert pub["target_host"] == "10.0.0.5"
+    # registry-owned findings path, coded vectors only.
+    ref = pub["findings_ref"]
+    assert ref and ref.endswith("findings.json")
+    doc = json.loads(open(ref).read())
+    assert doc["vectors_found"] == _EXPECTED_VECTORS
+    for v in doc["vectors"]:
+        assert set(v) == {"vector_id", "script", "section", "severity"}
+        assert re.fullmatch(r"[0-9a-f]{12}", v["vector_id"])
+        assert v["severity"] in {"info", "warn", "critical"}
+
+
+# ==================================================================== #4 secret scrub
+def test_privesc_secret_absent_from_public_present_in_private(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+
+    blob = _public_blob(result)
+    # the aranum evidence secret and nxc's own auth password are BOTH absent public
+    assert SENTINEL_PRIVESC not in blob
+    assert NXC_AUTH_PW not in blob
+    # and absent from the registry-owned findings.json on disk
+    on_disk = open(result.public["findings_ref"]).read()
+    assert SENTINEL_PRIVESC not in on_disk and NXC_AUTH_PW not in on_disk
+    # present PRIVATELY -> absence is meaningful (non-vacuous)
+    priv = json.dumps(result.private, default=str)
+    assert SENTINEL_PRIVESC in priv          # raw aranum evidence kept private
+    assert NXC_AUTH_PW in priv               # full nxc stdout kept private
+
+
+def test_privesc_naive_projection_would_leak_proving_boundary(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    # the raw record a naive adapter would surface DOES contain the secret...
+    assert SENTINEL_PRIVESC in json.dumps(result.private["raw_records"], default=str)
+    # ...the real public envelope does not.
+    assert SENTINEL_PRIVESC not in json.dumps(result.to_dict(), default=str)
+
+
+# ==================================================================== #3 nonce framing
+def test_privesc_nonce_framing_ignores_nxc_banner(tmp_path):
+    # Drop every framed record but keep the done marker: nxc's [+] banner line is
+    # still present, yet 0 vectors are parsed from it.
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, drop=tuple(_LINUX_OUTPUTS))
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.public["vectors_found"] == 0          # banner [+] not a finding
+    assert NXC_AUTH_PW not in _public_blob(result)
+
+
+# ==================================================================== #5 remote bounds
+def test_privesc_missing_completion_marker_is_incomplete(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, include_done=False)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["partial"] is True
+    assert result.public["error_code"] == "no_completion_marker"
+    # findings are still reported (forgiving: never lose a hit)
+    assert result.public["vectors_found"] == _EXPECTED_VECTORS
+
+
+def test_privesc_missing_record_is_incomplete(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, drop=("host-posture.sh",))
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["checks_run"] == len(_LINUX_OUTPUTS) - 1
+    assert result.public["error_code"] == "incomplete"
+
+
+def test_privesc_timeout_is_incomplete(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, timed_out=True)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["error_code"] == "timeout"
+
+
+# ==================================================================== #6 fail-closed
+def test_privesc_missing_vendor_files_is_inconclusive(tmp_path, monkeypatch):
+    # Simulate a vendored tree whose subset files are absent: coded inconclusive,
+    # never a crash, never a false success.
+    monkeypatch.setattr(aranum_adapter._vendor, "resource_exists",
+                        lambda *p: False)
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "inconclusive"
+    assert result.public["error_code"] == "aranum_standalones_unavailable"
+
+
+def test_privesc_no_runner_is_inconclusive(tmp_path):
+    prepared, _, inp = _prepare_privesc(None, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "inconclusive"
+    assert result.public["error_code"] == "no_command_runner"
+
+
+def test_privesc_unsupported_os_rejected_by_schema(tmp_path):
+    # privesc_os is choice-constrained, so an out-of-set OS is rejected at submit
+    # (the internal unsupported_os guard is belt-and-suspenders behind it).
+    from purplesploit.registry.spec import InputValidationError
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, _ = _prepare_privesc(runner, tmp_path)
+    with pytest.raises(InputValidationError):
+        prepared.submit({"privesc_os": "solaris"})
+
+
+def test_privesc_missing_dependency_nxc_is_inconclusive(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, missing_tool="nxc")
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "inconclusive"
+    assert result.public["error_code"] == "missing_dependency:nxc"
+
+
+# ==================================================================== gating
+def test_privesc_gate_denied_is_incomplete(tmp_path):
+    class DenyAll:
+        def authorize(self, op, detail):
+            return "denied"
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path, authorizer=DenyAll())
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["error_code"] == "gate_denied"
+    assert runner.calls == []            # fail-closed: transport never ran
+
+
+# ==================================================================== #2 read-only subset
+_LINUX_WRITE = re.compile(
+    r"(^|[;&|}{]\s*|\s(then|do|else)\s)(touch|mkdir|rm|rmdir|tee|dd|cp|mv|ln|install|chmod|chown)\s"
+    r"|[^&>0-9\s]\s*>\s*/(etc|root|home|var|usr|bin|opt|srv)")
+_WIN_WRITE = re.compile(
+    r"Out-File|New-Item|Set-Content|Add-Content|Remove-Item|Move-Item|Copy-Item"
+    r"|Rename-Item|Set-ItemProperty|New-ItemProperty|\[IO\.File\]::(Write|Create|Append)")
+
+
+def test_linux_privesc_subset_is_read_only():
+    for rel in aranum_adapter.privesc_subset_resources("linux"):
+        path = vendor.resource(*rel)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        offenders = [ln for ln in text.splitlines()
+                     if _LINUX_WRITE.search(ln) and "/dev/null" not in ln]
+        assert not offenders, f"{rel[-1]} has write ops: {offenders[:3]}"
+
+
+def test_windows_privesc_subset_is_read_only():
+    for rel in aranum_adapter.privesc_subset_resources("windows"):
+        path = vendor.resource(*rel)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        offenders = [ln for ln in text.splitlines() if _WIN_WRITE.search(ln)]
+        assert not offenders, f"{rel[-1]} has write ops: {offenders[:3]}"
+
+
+# ==================================================================== windows transport
+def test_privesc_windows_uses_winrm_X(tmp_path):
+    win_outputs = {
+        "Get-ADCSMisconfig.ps1": "=== ADCS ===\n[!] ESC1 template vulnerable\n",
+        "Get-AlwaysInstallElevated.ps1": "=== MSI ===\n[+] AlwaysInstallElevated set\n",
+        "Get-ScheduledTasks.ps1": "=== Tasks ===\n",
+        "Get-ServiceMisconfig.ps1": "=== Services ===\n[!] weak ACL on svc\n",
+        "Get-TokenPrivileges.ps1": "=== Privs ===\n[+] SeImpersonatePrivilege\n",
+        "Get-NamedPipes.ps1": "=== Pipes ===\n",
+        "Get-PetitPotamSignals.ps1": "=== Coercion ===\n",
+        "Get-PrintNightmare.ps1": "=== Print ===\n",
+    }
+    runner = FakeNxcRunner(win_outputs)
+    reg = CapabilityRegistry()
+    reg.register(AranumPrivescEnumProvider())
+    rt = _runtime(runner=runner, output_dir=tmp_path)
+    prepared = reg.prepare("aranum/privesc-enum", rt, {"host": "dc01"},
+                           {"username": "admin", "password": "pw", "domain": "lab.local"})
+    result = prepared.submit({"privesc_os": "windows"})
+    assert result.status == "complete"
+    argv = runner.calls[0]
+    assert argv[:3] == ["nxc", "winrm", "dc01"]
+    assert "-X" in argv and "-d" in argv
+    assert result.public["vectors_found"] >= 4
+
+
+# ==================================================================== network-enum
+def test_network_enum_findings_by_reference(tmp_path):
+    captured = {}
+
+    def fake_aranum(argv):
+        captured["argv"] = list(argv)
+        return {"summary": "4 hosts", "path": "/attacker/controlled/findings.json"}
+
+    reg = CapabilityRegistry()
+    reg.register(AranumNetworkEnumProvider())
+    rt = Runtime(aranum_runner=fake_aranum, output_dir=tmp_path)
+    spec = reg.describe("aranum/network-enum")
+    assert spec.surface_kind == "aranum"
+    assert spec.metadata["result_shape"] == "findings_by_reference"
+    prepared = reg.prepare("aranum/network-enum", rt,
+                           {"nmap_input": "scan.xml", "output_dir": str(tmp_path)},
+                           {"password": NET_PASSWORD})
+    result = prepared.submit({})
+    assert result.status == "complete"
+    assert result.surface_kind == "aranum"
+    # findings path is REGISTRY-owned (derived from output_dir), not runner-returned
+    assert str(tmp_path) in result.public["findings_ref"]
+    assert "/attacker/controlled/" not in result.public["findings_ref"]
+    # the -p password is in the PRIVATE argv only, never public
+    assert NET_PASSWORD not in _public_blob(result)
+    assert NET_PASSWORD in json.dumps(result.private, default=str)
+    assert captured["argv"][0:2] == ["aranum", "run"]
+
+
+def test_network_enum_missing_orchestrator_is_inconclusive(tmp_path, monkeypatch):
+    monkeypatch.setattr(aranum_adapter._vendor, "resource_exists", lambda *p: False)
+    reg = CapabilityRegistry()
+    reg.register(AranumNetworkEnumProvider())
+    rt = Runtime(aranum_runner=lambda argv: {}, output_dir=tmp_path)
+    result = reg.prepare("aranum/network-enum", rt,
+                         {"nmap_input": "s.xml"}).submit({})
+    assert result.status == "inconclusive"
+    assert result.public["error_code"] == "aranum_orchestrator_unavailable"
+
+
+# ==================================================================== wiring
+def test_build_registry_include_aranum_registers_both(tmp_path):
+    fw = make_framework(tmp_path)
+    reg = build_registry(framework=fw, discover=False, include_aranum=True)
+    assert "aranum/network-enum" in reg
+    assert "aranum/privesc-enum" in reg
+    # default build has no aranum surface (unchanged S1 contract)
+    reg0 = build_registry(framework=fw, discover=False)
+    assert reg0.surfaces().get("aranum", 0) == 0
+
+
+def test_privesc_secret_param_default_suppressed(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    reg = CapabilityRegistry()
+    reg.register(AranumPrivescEnumProvider())
+    rt = _runtime(runner=runner, output_dir=tmp_path)
+    prepared = reg.prepare("aranum/privesc-enum", rt, {"host": "10.0.0.5"},
+                           {"username": "svc", "password": "s3cr3t-pw", "nt_hash": "aad3b..."})
+    blob = json.dumps(prepared.schema_dicts()) + json.dumps(prepared.defaults(), default=str)
+    assert "s3cr3t-pw" not in blob and "aad3b" not in blob
+    pw = next(p for p in prepared.schema() if p.name == "password")
+    assert pw.secret is True and pw.default is None and pw.resolved is True

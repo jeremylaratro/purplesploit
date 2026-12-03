@@ -1,0 +1,397 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "dispatcher": null,
+    "manual": true,
+    "task_execution": "monolithic",
+    "priority_base": 300,
+    "risk": "read-safe",
+    "default_enabled": true,
+    "requires_opt_in": false,
+    "requires_auth": false,
+    "cost": "low",
+    "tags": ["network", "triage"],
+    "followups": [],
+    "docs": [],
+    "phases": [
+      {
+        "id": "1",
+        "name": "discovery",
+        "description": "Safe initial reachability and banner capture."
+      }
+    ]
+  },
+  "phase_catalog": {
+    "1": {
+      "name": "discovery",
+      "description": "Safe, read-only first pass (connectivity + basic fingerprinting)."
+    },
+    "2": {
+      "name": "enumeration",
+      "description": "Read-only enumeration path for the service."
+    },
+    "3": {
+      "name": "product-check",
+      "description": "Targeted product- and configuration-surface checks."
+    }
+  },
+  "services": {
+    "smb": {
+      "dispatcher": "enum-smb.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Port probe, host/path reconnaissance"},
+        {"id": "2", "name": "enumeration", "description": "SMB surface enumeration"}
+      ]
+    },
+    "ldap": {
+      "dispatcher": "enum-ldap.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Port probe and protocol handshake"},
+        {"id": "2", "name": "enumeration", "description": "LDAP attribute and account-surface checks"}
+      ]
+    },
+    "kerberos": {
+      "dispatcher": "enum-kerberos.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Probe/handshake health check"},
+        {"id": "2", "name": "enumeration", "description": "Kerberos exposure checks"}
+      ]
+    },
+    "winrm": {
+      "dispatcher": "enum-winrm.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "WinRM protocol discovery"},
+        {"id": "2", "name": "enumeration", "description": "Auth/anonymous behavior checks"}
+      ]
+    },
+    "rdp": {
+      "dispatcher": "enum-rdp.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "RDP availability and service banner"},
+        {"id": "2", "name": "enumeration", "description": "Remote Desktop exposure checks"}
+      ]
+    },
+    "mssql": {
+      "dispatcher": "enum-mssql.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Port reachability and TLS checks"},
+        {"id": "2", "name": "enumeration", "description": "SQL Surface and auth checks"}
+      ]
+    },
+    "mysql": {
+      "dispatcher": "enum-mysql.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Connection/handshake probe"},
+        {"id": "2", "name": "enumeration", "description": "Database exposure checks"}
+      ]
+    },
+    "postgres": {
+      "dispatcher": "enum-postgres.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "TCP and protocol reachability"},
+        {"id": "2", "name": "enumeration", "description": "PostgreSQL exposure checks"}
+      ]
+    },
+    "http": {
+      "dispatcher": "enum-http.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Alive + basic header checks"},
+        {"id": "2", "name": "enumeration", "description": "Path and directory probing"},
+        {"id": "3", "name": "product-check", "description": "Optional product-fingerprint checks"}
+      ]
+    },
+    "https": {
+      "dispatcher": "enum-http.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "TLS handshake + header checks"},
+        {"id": "2", "name": "enumeration", "description": "Web surface path enumeration"},
+        {"id": "3", "name": "product-check", "description": "Optional product-fingerprint checks"}
+      ]
+    },
+    "ssh": {
+      "dispatcher": "enum-ssh.sh",
+      "manual": false,
+      "task_execution": "phased",
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Banner and auth-method discovery"},
+        {"id": "2", "name": "enumeration", "description": "Key-only / auth posture checks"}
+      ]
+    },
+    "bambu": {
+      "dispatcher": "enum-bambu.sh",
+      "manual": false,
+      "priority_base": 100,
+      "confidence": "low",
+      "priority": "P4",
+      "tags": ["iot", "printer", "correlation-only"],
+      "next_actions": ["Validate the recorded multi-signal scan evidence manually"],
+      "phases": [
+        {"id": "1", "name": "correlation", "description": "Render prior bounded BBL/Bambu scan correlation without a live probe"}
+      ]
+    },
+    "ftp": {
+      "dispatcher": "enum-ftp.sh",
+      "manual": false,
+      "task_execution": "phased",
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Server and banner discovery"},
+        {"id": "2", "name": "enumeration", "description": "Anonymous and auth checks"}
+      ]
+    },
+    "smtp": {
+      "dispatcher": "enum-smtp.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "SMTP banner and options"},
+        {"id": "2", "name": "enumeration", "description": "SMTP capability checks"}
+      ]
+    },
+    "snmp": {
+      "dispatcher": "enum-snmp.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Community-string probe"},
+        {"id": "2", "name": "enumeration", "description": "SNMP system check"}
+      ]
+    },
+    "dns": {
+      "dispatcher": "enum-dns.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "DNS responder probe"},
+        {"id": "2", "name": "enumeration", "description": "Zone transfer and resolver checks"}
+      ]
+    },
+    "nfs": {
+      "dispatcher": "enum-nfs.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "NFS exposure check"},
+        {"id": "2", "name": "enumeration", "description": "Mount/exports checks"}
+      ]
+    },
+    "redis": {
+      "dispatcher": "enum-redis.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Redis connectivity check"},
+        {"id": "2", "name": "enumeration", "description": "Unauth read/write exposure checks"}
+      ]
+    },
+    "mongo": {
+      "dispatcher": "enum-mongo.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "MongoDB reachability and version"},
+        {"id": "2", "name": "enumeration", "description": "Authentication and DB exposure"}
+      ]
+    },
+    "elastic": {
+      "dispatcher": "enum-elastic.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "HTTP/API endpoint discovery"},
+        {"id": "2", "name": "enumeration", "description": "Cluster/config checks"}
+      ]
+    },
+    "vnc": {
+      "dispatcher": "enum-vnc.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "VNC handshake check"},
+        {"id": "2", "name": "enumeration", "description": "Authentication state checks"}
+      ]
+    },
+    "jmx": {
+      "dispatcher": "enum-jmx.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "JMX/RMI reachability"},
+        {"id": "2", "name": "enumeration", "description": "JMX endpoint and auth checks"}
+      ]
+    },
+    "rabbitmq": {
+      "dispatcher": "enum-rabbitmq.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "AMQP and management endpoint discovery"},
+        {"id": "2", "name": "enumeration", "description": "Mgmt API / queue checks"}
+      ]
+    },
+    "memcached": {
+      "dispatcher": "enum-memcached.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Memcached reachability"},
+        {"id": "2", "name": "enumeration", "description": "Text dump + stats check"}
+      ]
+    },
+    "couchdb": {
+      "dispatcher": "enum-couchdb.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "CouchDB endpoint discovery"},
+        {"id": "2", "name": "enumeration", "description": "Admin/DB exposure checks"}
+      ]
+    },
+    "etcd": {
+      "dispatcher": "enum-etcd.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "etcd endpoint discovery"},
+        {"id": "2", "name": "enumeration", "description": "KV and metrics checks"}
+      ]
+    },
+    "nats": {
+      "dispatcher": "enum-nats.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "NATS monitoring + client INFO discovery"},
+        {"id": "2", "name": "enumeration", "description": "unauth /varz config + auth_required check"}
+      ]
+    },
+    "clickhouse": {
+      "dispatcher": "enum-clickhouse.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "ClickHouse HTTP /ping discovery"},
+        {"id": "2", "name": "enumeration", "description": "unauth SHOW DATABASES / system.users"}
+      ]
+    },
+    "git": {"dispatcher": "enum-git.sh", "manual": false, "tags": ["source", "scm"], "next_actions": ["Clone anonymously and scan history for secrets"], "phases": [{"id": "1", "name": "discovery", "description": "git daemon ref advertisement"}]},
+    "finger": {"dispatcher": "enum-finger.sh", "manual": false, "tags": ["legacy", "user-enum"], "next_actions": ["Feed valid usernames into spray lists"], "phases": [{"id": "1", "name": "enumeration", "description": "finger user query"}]},
+    "squid": {"dispatcher": "enum-squid.sh", "manual": false, "tags": ["proxy", "pivot"], "next_actions": ["If open, pivot to internal hosts via the proxy"], "phases": [{"id": "1", "name": "discovery", "description": "open-proxy CONNECT test"}]},
+    "tftp": {"dispatcher": "enum-tftp.sh", "manual": false, "tags": ["udp", "network-gear"], "next_actions": ["Pull readable device configs (SNMP/enable secrets)"], "phases": [{"id": "1", "name": "enumeration", "description": "canonical config-name RRQ"}]},
+    "x11": {"dispatcher": "enum-x11.sh", "manual": false, "tags": ["desktop", "exposure"], "next_actions": ["If open, screenshot/keylog the display"], "phases": [{"id": "1", "name": "discovery", "description": "X11 access check"}]},
+    "afp": {"dispatcher": "enum-afp.sh", "manual": false, "tags": ["fileshare", "mac"], "next_actions": ["Enumerate shares; test guest UAM"], "phases": [{"id": "1", "name": "enumeration", "description": "AFP server info + showmount"}]},
+    "couchbase": {"dispatcher": "enum-couchbase.sh", "manual": false, "tags": ["nosql", "data"], "next_actions": ["Enumerate buckets; test console default cred"], "phases": [{"id": "1", "name": "discovery", "description": "Couchbase /pools reachability"}]},
+    "rethinkdb": {"dispatcher": "enum-rethinkdb.sh", "manual": false, "tags": ["nosql", "data"], "next_actions": ["If unauth, read/write via Data Explorer or driver"], "phases": [{"id": "1", "name": "discovery", "description": "RethinkDB admin/driver handshake"}]},
+    "docker": {
+      "dispatcher": "enum-docker.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Docker API reachability"},
+        {"id": "2", "name": "enumeration", "description": "Version and endpoint checks"}
+      ]
+    },
+    "kubernetes": {
+      "dispatcher": "enum-kubernetes.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "Kubernetes API reachability"},
+        {"id": "2", "name": "enumeration", "description": "Cluster access checks"}
+      ]
+    },
+    "ipmi": {
+      "dispatcher": "enum-ipmi.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "IPMI service discovery"},
+        {"id": "2", "name": "enumeration", "description": "Default-credential checks"}
+      ]
+    },
+    "openfire-admin": {
+      "dispatcher": null,
+      "manual": true,
+      "phases": [
+        {"id": "1", "name": "operator-handoff", "description": "Operator decides how to enumerate Openfire admin surface."}
+      ],
+      "notes": [
+        "No first-party dispatcher yet; route these targets to operator workflow."
+      ]
+    },
+    "oracle": {
+      "dispatcher": "enum-oracle.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "TNS/service reachability"},
+        {"id": "2", "name": "enumeration", "description": "Authentication posture checks"}
+      ]
+    },
+    "activemq": {
+      "dispatcher": "enum-activemq.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "AMQP/REST endpoint discovery"},
+        {"id": "2", "name": "enumeration", "description": "Queue and user-surface checks"}
+      ]
+    },
+    "xmpp": {
+      "dispatcher": "enum-jabber.sh",
+      "manual": false,
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "XMPP socket/banner check"},
+        {"id": "2", "name": "phase-2", "description": "TLS + cert collection"},
+        {"id": "3", "name": "phase-3", "description": "Mechanism and feature checks"},
+        {"id": "4", "name": "phase-4", "description": "XEP-0077 registration checks"},
+        {"id": "5", "name": "phase-5", "description": "Disco discovery checks"},
+        {"id": "6", "name": "phase-6", "description": "MUC discovery"},
+        {"id": "7", "name": "phase-7", "description": "Admin-API surface checks"}
+      ]
+    },
+    "jabber": {
+      "dispatcher": "enum-jabber.sh",
+      "manual": false,
+      "priority_base": 620,
+      "tags": ["xmpp", "chat", "identity"],
+      "next_actions": ["Review XMPP discovery output and admin API exposure"],
+      "phases": [
+        {"id": "1", "name": "discovery", "description": "XMPP socket/banner check"},
+        {"id": "2", "name": "enumeration", "description": "TLS, mechanisms, features, MUC, and admin API checks"}
+      ]
+    },
+    "ajp": {"dispatcher": "enum-ajp.sh", "manual": false, "priority_base": 620, "tags": ["web", "tomcat"], "next_actions": ["Review AJP exposure and Ghostcat follow-up hints"], "phases": [{"id": "1", "name": "discovery", "description": "AJP reachability"}, {"id": "2", "name": "enumeration", "description": "AJP methods/auth checks"}]},
+    "backup": {"dispatcher": "enum-backup.sh", "manual": false, "priority_base": 850, "tags": ["backup", "crown-jewel"], "next_actions": ["Prioritize backup console review and credential exposure checks"], "phases": [{"id": "1", "name": "discovery", "description": "Backup product detection"}, {"id": "2", "name": "enumeration", "description": "Backup service metadata checks"}]},
+    "artifact": {"dispatcher": "enum-artifact.sh", "manual": false, "priority_base": 845, "tags": ["artifact", "registry", "supply-chain"], "next_actions": ["Review anonymous package/image metadata and writable repository risk"], "phases": [{"id": "1", "name": "discovery", "description": "Artifact and registry endpoint detection"}, {"id": "2", "name": "enumeration", "description": "Read-side repository/catalog checks"}]},
+    "cassandra": {"dispatcher": "enum-cassandra.sh", "manual": false, "priority_base": 700, "tags": ["database", "nosql"], "next_actions": ["Check unauth CQL and exposed keyspaces"], "phases": [{"id": "1", "name": "discovery", "description": "Cassandra reachability"}, {"id": "2", "name": "enumeration", "description": "CQL/auth checks"}]},
+    "consul": {"dispatcher": "enum-consul.sh", "manual": false, "priority_base": 820, "tags": ["infra", "secrets", "service-discovery"], "next_actions": ["Review ACL state, KV exposure, and service catalog"], "phases": [{"id": "1", "name": "discovery", "description": "Consul API reachability"}, {"id": "2", "name": "enumeration", "description": "KV/catalog/ACL checks"}]},
+    "flexnet": {"dispatcher": "enum-flexnet.sh", "manual": false, "priority_base": 560, "tags": ["license", "engineering"], "next_actions": ["Review lmstat disclosure for users/products"], "phases": [{"id": "1", "name": "discovery", "description": "FlexNet banner detection"}, {"id": "2", "name": "enumeration", "description": "License inventory checks"}]},
+    "hpc": {"dispatcher": "enum-hpc.sh", "manual": false, "priority_base": 680, "tags": ["hpc", "compute"], "next_actions": ["Review scheduler role, queues, and app inventory"], "phases": [{"id": "1", "name": "discovery", "description": "Scheduler reachability"}, {"id": "2", "name": "enumeration", "description": "Scheduler read-side inventory"}]},
+    "ike": {"dispatcher": "enum-ike.sh", "manual": false, "priority_base": 500, "requires_opt_in": true, "risk": "aggressive-gated", "tags": ["vpn", "udp", "gated"], "next_actions": ["Enable --ike only inside approved scope"], "phases": [{"id": "1", "name": "operator-gated", "description": "IKE/IPsec probe requires explicit opt-in"}]},
+    "imap": {"dispatcher": "enum-imap.sh", "manual": false, "priority_base": 520, "tags": ["mail"], "next_actions": ["Review plaintext auth and LOGIN probe results"], "phases": [{"id": "1", "name": "discovery", "description": "IMAP capability/banner"}, {"id": "2", "name": "enumeration", "description": "Auth posture checks"}]},
+    "influxdb": {"dispatcher": "enum-influxdb.sh", "manual": false, "priority_base": 720, "tags": ["database", "metrics"], "next_actions": ["Check unauth databases and debug vars"], "phases": [{"id": "1", "name": "discovery", "description": "InfluxDB API reachability"}, {"id": "2", "name": "enumeration", "description": "Query/debug exposure checks"}]},
+    "ipp": {"dispatcher": "enum-ipp.sh", "manual": false, "priority_base": 540, "tags": ["print"], "next_actions": ["Review CUPS version and admin exposure"], "phases": [{"id": "1", "name": "discovery", "description": "IPP/CUPS reachability"}, {"id": "2", "name": "enumeration", "description": "Printer/admin metadata checks"}]},
+    "kafka": {"dispatcher": "enum-kafka.sh", "manual": false, "priority_base": 730, "tags": ["message-bus", "data"], "next_actions": ["Review broker metadata and topic exposure"], "phases": [{"id": "1", "name": "discovery", "description": "Kafka broker reachability"}, {"id": "2", "name": "enumeration", "description": "Broker metadata checks"}]},
+    "monitoring": {"dispatcher": "enum-monitoring.sh", "manual": false, "priority_base": 670, "tags": ["monitoring", "infra"], "next_actions": ["Review metric/API exposure for host inventory leaks"], "phases": [{"id": "1", "name": "discovery", "description": "Monitoring endpoint detection"}, {"id": "2", "name": "enumeration", "description": "Read-side metric/version checks"}]},
+    "mqtt": {"dispatcher": "enum-mqtt.sh", "manual": false, "priority_base": 650, "tags": ["iot", "message-bus"], "next_actions": ["Review anonymous subscribe output and broker version"], "phases": [{"id": "1", "name": "discovery", "description": "MQTT broker reachability"}, {"id": "2", "name": "enumeration", "description": "Anonymous topic checks"}]},
+    "msrpc": {"dispatcher": "enum-msrpc.sh", "manual": false, "priority_base": 640, "tags": ["windows", "rpc"], "next_actions": ["Review rpcdump endpoints for high-value interfaces"], "phases": [{"id": "1", "name": "discovery", "description": "Endpoint mapper reachability"}, {"id": "2", "name": "enumeration", "description": "RPC endpoint inventory"}]},
+    "neo4j": {"dispatcher": "enum-neo4j.sh", "manual": false, "priority_base": 700, "tags": ["database", "graph"], "next_actions": ["Review unauth API and default credential results"], "phases": [{"id": "1", "name": "discovery", "description": "Neo4j HTTP/Bolt reachability"}, {"id": "2", "name": "enumeration", "description": "Auth and API checks"}]},
+    "netbios-ns": {"dispatcher": "enum-netbios-ns.sh", "manual": false, "priority_base": 500, "tags": ["windows", "netbios"], "next_actions": ["Review workgroup mismatch and rogue host signals"], "phases": [{"id": "1", "name": "discovery", "description": "NetBIOS name table discovery"}, {"id": "2", "name": "enumeration", "description": "Name/workgroup analysis"}]},
+    "ot-untouched": {"dispatcher": null, "manual": true, "priority_base": 900, "requires_opt_in": true, "risk": "manual-only", "tags": ["ot", "ics", "manual"], "next_actions": ["Do not auto-probe; review ADR-005 and run standalones/ot/ot-enum.sh only with typed confirmation"], "phases": [{"id": "1", "name": "operator-handoff", "description": "OT/ICS ports detected; manual safety workflow required"}]},
+    "pop3": {"dispatcher": "enum-pop3.sh", "manual": false, "priority_base": 500, "tags": ["mail"], "next_actions": ["Review plaintext auth and CAPA output"], "phases": [{"id": "1", "name": "discovery", "description": "POP3 banner/capability"}, {"id": "2", "name": "enumeration", "description": "Auth posture checks"}]},
+    "print": {"dispatcher": "enum-print.sh", "manual": false, "priority_base": 580, "tags": ["print"], "next_actions": ["Review JetDirect/PJL and queue exposure"], "phases": [{"id": "1", "name": "discovery", "description": "Print service detection"}, {"id": "2", "name": "enumeration", "description": "Read-side queue/device checks"}]},
+    "platform": {"dispatcher": "enum-platform.sh", "manual": false, "priority_base": 835, "tags": ["platform", "kubernetes-adjacent", "control-plane"], "next_actions": ["Prioritize platform API exposure and cluster/workload inventory review"], "phases": [{"id": "1", "name": "discovery", "description": "Platform control-plane detection"}, {"id": "2", "name": "enumeration", "description": "Read-side API and inventory checks"}]},
+    "radius": {"dispatcher": "enum-radius.sh", "manual": false, "priority_base": 500, "requires_opt_in": true, "risk": "aggressive-gated", "tags": ["auth", "udp", "gated"], "next_actions": ["Enable --radius only after lockout policy review"], "phases": [{"id": "1", "name": "operator-gated", "description": "RADIUS probe requires explicit opt-in"}]},
+    "rsync": {"dispatcher": "enum-rsync.sh", "manual": false, "priority_base": 650, "tags": ["file-share", "backup"], "next_actions": ["Review anonymous modules and high-value paths"], "phases": [{"id": "1", "name": "discovery", "description": "rsync daemon reachability"}, {"id": "2", "name": "enumeration", "description": "Module listing checks"}]},
+    "sip": {"dispatcher": "enum-sip.sh", "manual": false, "priority_base": 560, "tags": ["voice", "telephony"], "next_actions": ["Review SIP methods and vendor fingerprint"], "phases": [{"id": "1", "name": "discovery", "description": "SIP reachability"}, {"id": "2", "name": "enumeration", "description": "Methods/user-enum evidence checks"}]},
+    "slp": {"dispatcher": "enum-slp.sh", "manual": false, "priority_base": 480, "requires_opt_in": true, "risk": "aggressive-gated", "tags": ["udp", "gated", "amplification"], "next_actions": ["Enable --slp only inside approved non-internet scope"], "phases": [{"id": "1", "name": "operator-gated", "description": "SLP probe requires explicit opt-in"}]},
+    "ntp": {"dispatcher": "enum-ntp.sh", "manual": false, "priority_base": 470, "requires_opt_in": true, "risk": "aggressive-gated", "tags": ["udp", "gated", "amplification"], "next_actions": ["Enable --ntp only inside approved non-internet scope"], "phases": [{"id": "1", "name": "operator-gated", "description": "NTP mode-6/7 probe requires explicit opt-in"}]},
+    "ssdp": {"dispatcher": "enum-ssdp.sh", "manual": false, "priority_base": 470, "requires_opt_in": true, "risk": "aggressive-gated", "tags": ["udp", "gated", "amplification", "upnp"], "next_actions": ["Enable --ssdp only inside approved non-internet scope"], "phases": [{"id": "1", "name": "operator-gated", "description": "SSDP M-SEARCH probe requires explicit opt-in"}]},
+    "mdns": {"dispatcher": "enum-mdns.sh", "manual": false, "priority_base": 640, "tags": ["udp", "discovery", "zeroconf"], "next_actions": ["Resolve advertised service types to host:port"], "phases": [{"id": "1", "name": "discovery", "description": "DNS-SD service catalog query"}]},
+    "solr": {"dispatcher": "enum-solr.sh", "manual": false, "priority_base": 720, "tags": ["search", "java"], "next_actions": ["Review cores, version, and CVE signal output"], "phases": [{"id": "1", "name": "discovery", "description": "Solr HTTP reachability"}, {"id": "2", "name": "enumeration", "description": "Core/system info checks"}]},
+    "storage": {"dispatcher": "enum-storage.sh", "manual": false, "priority_base": 825, "tags": ["storage", "data", "segmentation"], "next_actions": ["Review storage fabric exposure and anonymous object-store access"], "phases": [{"id": "1", "name": "discovery", "description": "Storage fabric and object-store detection"}, {"id": "2", "name": "enumeration", "description": "Read-side storage metadata checks"}]},
+    "telnet": {"dispatcher": "enum-telnet.sh", "manual": false, "priority_base": 520, "tags": ["legacy", "network-device"], "next_actions": ["Review device family and plaintext-auth exposure"], "phases": [{"id": "1", "name": "discovery", "description": "Telnet banner/device detection"}, {"id": "2", "name": "enumeration", "description": "Device-family fingerprinting"}]},
+    "vault": {"dispatcher": "enum-vault.sh", "manual": false, "priority_base": 830, "tags": ["secrets", "infra"], "next_actions": ["Review seal/init state and unauth metadata"], "phases": [{"id": "1", "name": "discovery", "description": "Vault API reachability"}, {"id": "2", "name": "enumeration", "description": "Seal/init state checks"}]},
+    "zookeeper": {"dispatcher": "enum-zookeeper.sh", "manual": false, "priority_base": 760, "tags": ["coordination", "infra"], "next_actions": ["Review 4LW exposure and config output"], "phases": [{"id": "1", "name": "discovery", "description": "ZooKeeper reachability"}, {"id": "2", "name": "enumeration", "description": "4LW/config checks"}]},
+    "unknown": {
+      "dispatcher": null,
+      "manual": true,
+      "phases": [
+        {"id": "1", "name": "operator-handoff", "description": "Service name was not matched; operator triage required."}
+      ],
+      "notes": [
+        "Nmap service/port did not match any known category."
+      ]
+    }
+  }
+}

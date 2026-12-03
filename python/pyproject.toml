@@ -85,6 +85,15 @@ purplesploit = ["data/methodologies/*.json", "schemas/*.json"]
 "purplesploit.modules.recon" = ["aranum_dispatchers.json"]
 "purplesploit.web" = ["templates/*.html", "static/*.html", "static/css/*.css", "static/js/*.js"]
 "purplesploit.reporting" = ["templates/*.html", "templates/*.jinja2"]
+# Vendored aranum tree (S5): RECURSIVE package-data so the copied .sh/.ps1/.json/
+# .md/VERSION/LICENSE (NOT just enumerated patterns) all enter the wheel and
+# resolve from an installed location. The vendor root reproduces aranum's repo
+# layout so manifest.py/local-enum.py __file__/parents math is unchanged.
+"purplesploit.vendor.aranum" = [
+  "VERSION", "LICENSE", "VENDOR-SYNC.md",
+  "aranumtoolkit/**/*",
+  "standalones/**/*",
+]
 
 [tool.ruff]
 target-version = "py310"
