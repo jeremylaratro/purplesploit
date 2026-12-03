@@ -5,6 +5,16 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.1.1] - 2026-12-03
+
+### Added
+- **Command-level operator guides** — `DISCOVER-OPERATOR.md` and `RUN-OPERATOR.md`: the long-form companions to the in-CLI `--help`/`--explain`, covering each command's purpose, when to use it vs. the siblings, inputs, workflow, worked examples, output/proof, and safety.
+- **`docs/README.md` index** — groups the validate command surface, integration backends, per-technique guides, and UX records so a first-time operator can find the right command and its guide.
+- **Validate-surface UX closure record** (`docs/ux/VALIDATE-SURFACE-UX-CLOSURE-03DEC2026.md`) — closes the 03DEC UX review: each finding mapped to its implemented fix with `file:line` and measured before/after (`run KERBEROAST --help` 170→83 lines; goal-grouped root help; `run --list`/`--explain`; proposals print copyable `[id]`+command), plus the broader UX improvements delivered and remaining enhancement ideas.
+
+### Verified
+- `AUTOPWN-OPERATOR.md` reconciled against the live CLI (`--execute`, `--scope`/`--scope-domain`, `--max-hops`/`--max-time`, `--retain-access`/`--proof-only`, `--as-cred`); no stale flags.
+
 ## [8.1.0] - 2026-12-03
 
 ### Added
