@@ -37,6 +37,7 @@ from purplesploit.core.framework import Framework
 from purplesploit.services import PurpleSploitServices
 from purplesploit.ai import provider_from_environment
 from purplesploit.services.api import create_router
+from purplesploit.services.security import resolve_insecure, warn_insecure
 from purplesploit.distributed.api import create_distributed_router
 from purplesploit.ui.banner import show_banner
 from purplesploit import __version__
@@ -49,10 +50,12 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 API_TOKEN = os.getenv('PURPLESPLOIT_API_TOKEN')
-# INSECURE mode: operator opt-in to run with NO token and allow non-loopback access.
-# UNSAFE (anyone who can reach the port has full API access) -- set via
-# PURPLESPLOIT_INSECURE=1 or the --insecure launch flag; loudly warned at startup.
-INSECURE = os.getenv('PURPLESPLOIT_INSECURE', 'false').lower() in ('1', 'true', 'yes')
+# INSECURE mode is the DEFAULT (owner directive, 02DEC2026): no API token, and non-loopback
+# access is allowed if the operator binds a non-loopback --host. UNSAFE (anyone who can
+# reach the port has full API access); lab use only, loudly warned at startup. Re-enable
+# auth with --secure / PURPLESPLOIT_SECURE=1 / PURPLESPLOIT_INSECURE=0, or by setting
+# PURPLESPLOIT_API_TOKEN (a configured token means the operator wants auth).
+INSECURE = resolve_insecure()
 ENABLE_SHELL_API = os.getenv('PURPLESPLOIT_ENABLE_SHELL_API', 'false').lower() == 'true'
 MAX_UPLOAD_BYTES = int(os.getenv('PURPLESPLOIT_MAX_UPLOAD_BYTES', str(10 * 1024 * 1024)))
 
@@ -1537,13 +1540,13 @@ async def websocket_c2(websocket: WebSocket, session_id: str):
 # Main Entry Point
 # ============================================================================
 
-def main(host="127.0.0.1", port=5000, reload=False, insecure=False):
+def main(host="127.0.0.1", port=5000, reload=False, insecure=False, secure=False):
     """Run the web portal / API server.
 
-    CLI flags (purplesploit-legacy-api): --host --port --reload --insecure.
-    --insecure disables API auth entirely (no token, remote access allowed) --
-    UNSAFE; for a trusted lab only. Otherwise set PURPLESPLOIT_API_TOKEN for a
-    token, or bind loopback (the default) for tokenless local use.
+    CLI flags (purplesploit-legacy-api): --host --port --reload --secure --insecure.
+    The portal runs INSECURE by default (no API token; see ``INSECURE``) with a loud
+    stderr warning. ``--secure`` re-enables authentication: a bearer token when
+    PURPLESPLOIT_API_TOKEN is set, otherwise loopback-only access.
     """
     import argparse
     import uvicorn
@@ -1553,16 +1556,24 @@ def main(host="127.0.0.1", port=5000, reload=False, insecure=False):
     parser.add_argument("--host", default=host, help="bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=port, help="bind port (default 5000)")
     parser.add_argument("--reload", action="store_true", default=reload)
-    parser.add_argument("--insecure", action="store_true", default=insecure,
-                        help="run with NO token and allow non-loopback access (UNSAFE)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--secure", action="store_true", default=secure,
+                      help="re-enable authentication (PURPLESPLOIT_API_TOKEN bearer token; "
+                           "without a token only loopback clients are served)")
+    mode.add_argument("--insecure", action="store_true", default=insecure,
+                      help="no token, no loopback restriction (already the default; "
+                           "overrides a token in the environment)")
     args, _ = parser.parse_known_args()
 
-    if args.insecure:
-        globals()["INSECURE"] = True                     # this process
-        os.environ["PURPLESPLOIT_INSECURE"] = "1"        # any reloader subprocess
-        print("\n⚠️  PURPLESPLOIT --insecure: API AUTHENTICATION DISABLED — no "
-              "token required and non-loopback access is allowed. Anyone who can reach "
-              f"{args.host}:{args.port} has full control. Use only in a trusted lab.  ⚠️\n")
+    if args.secure:
+        globals()["INSECURE"] = False                    # this process
+        os.environ["PURPLESPLOIT_SECURE"] = "1"          # any reloader / string-import child
+    elif args.insecure:
+        globals()["INSECURE"] = True
+        os.environ["PURPLESPLOIT_INSECURE"] = "1"
+        os.environ.pop("PURPLESPLOIT_SECURE", None)
+    if globals()["INSECURE"]:
+        warn_insecure(args.host, args.port, "web portal")
 
     uvicorn.run("purplesploit.api.server:app", host=args.host, port=args.port,
                 reload=args.reload, log_level="info")

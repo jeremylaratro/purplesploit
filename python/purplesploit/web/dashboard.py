@@ -3,14 +3,17 @@ Web Dashboard
 Interactive web interface for PurpleSploit
 """
 
+import os
+import secrets
 from pathlib import Path
 from fastapi import FastAPI, Request, Form
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 
 from purplesploit.models.database import db_manager, Credential, Target
+from purplesploit.services.security import resolve_insecure, warn_insecure
 
 # Get template directory
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -34,6 +37,50 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ============================================================================
+# Authentication -- INSECURE by default (owner directive, 02DEC2026)
+# ============================================================================
+# The dashboard serves with NO authentication by default (lab use; loud stderr warning
+# from main()). ``--secure`` / PURPLESPLOIT_SECURE=1 / a configured PURPLESPLOIT_API_TOKEN
+# requires that token on every request, supplied ONLY in a header a browser never attaches
+# on its own: ``Authorization: Bearer <token>`` or ``X-API-Key: <token>``.
+#
+# HTTP Basic is deliberately NOT accepted. After a browser Basic prompt the credential is
+# cached and re-sent automatically to this origin, so a foreign page could drive the
+# state-changing POST routes below (cross-site request forgery) with the operator's
+# ambient credential. A custom header cannot be set by a cross-site form or simple
+# request, and a preflighted request is refused by the CORS policy above, so there is
+# no ambient-credential path. Browser access in secure mode therefore needs a client that
+# injects the header (curl, a script, or a reverse proxy / extension).
+SECURE = not resolve_insecure()
+
+
+def _supplied_token(request: Request):
+    header = request.headers.get("authorization", "")
+    scheme, _, value = header.partition(" ")
+    value = value.strip()
+    if scheme.lower() == "bearer" and value:
+        return value
+    return request.headers.get("x-api-key") or None
+
+
+@app.middleware("http")
+async def require_token_when_secure(request: Request, call_next):
+    if not SECURE:
+        return await call_next(request)
+    expected = os.getenv("PURPLESPLOIT_API_TOKEN", "")
+    if len(expected) < 16:                      # fail closed: secure mode needs a real token
+        return Response("secure mode requires PURPLESPLOIT_API_TOKEN (>=16 chars)",
+                        status_code=503, media_type="text/plain")
+    supplied = _supplied_token(request)
+    if supplied and secrets.compare_digest(supplied.encode(), expected.encode()):
+        return await call_next(request)
+    # `Bearer`, never `Basic`: a Basic challenge would make the browser prompt for, and
+    # then ambiently re-send, a credential (see the note above).
+    return Response("Authentication required", status_code=401, media_type="text/plain",
+                    headers={"WWW-Authenticate": 'Bearer realm="PurpleSploit"'})
 
 
 # ============================================================================
@@ -248,15 +295,40 @@ async def reports_page(request: Request):
 # ============================================================================
 
 def main():
-    """Run the web dashboard"""
+    """Run the web dashboard (purplesploit-web) with the process command line."""
+    run(None)
+
+
+def run(argv=None):
+    """Parse ``argv`` (default ``sys.argv[1:]``) and serve the dashboard.
+
+    INSECURE by default (no token; loud stderr warning). ``--secure`` requires
+    PURPLESPLOIT_API_TOKEN (>=16 chars) on every request."""
+    import argparse
     import uvicorn
-    uvicorn.run(
-        "purplesploit.web.dashboard:app",
-        host="127.0.0.1",
-        port=8000,
-        reload=False,
-        log_level="info"
-    )
+
+    global SECURE
+    parser = argparse.ArgumentParser(prog="purplesploit-web",
+                                     description="PurpleSploit web dashboard.")
+    parser.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000, help="bind port (default 8000)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--secure", action="store_true",
+                      help="require PURPLESPLOIT_API_TOKEN on every request, sent as "
+                           "'Authorization: Bearer' or 'X-API-Key' (no Basic auth) "
+                           "(default is INSECURE: no token, lab use only)")
+    mode.add_argument("--insecure", action="store_true",
+                      help="no token (already the default; overrides a token in the environment)")
+    args = parser.parse_args(argv)
+
+    SECURE = not resolve_insecure(secure=args.secure, insecure=args.insecure)
+    if SECURE and len(os.getenv("PURPLESPLOIT_API_TOKEN", "")) < 16:
+        parser.exit(2, "error: --secure requires PURPLESPLOIT_API_TOKEN (>=16 chars)\n")
+    if not SECURE:
+        warn_insecure(args.host, args.port, "web dashboard")
+    # Pass the app object (not an import string) so this process's SECURE setting is
+    # the one the middleware reads, even under `python -m purplesploit.web.dashboard`.
+    uvicorn.run(app, host=args.host, port=args.port, reload=False, log_level="info")
 
 
 if __name__ == "__main__":

@@ -8,13 +8,16 @@ from datetime import datetime, timezone
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 from pathlib import Path
 import secrets
+import sys
 from threading import RLock
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
@@ -30,6 +33,97 @@ def _unb64(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
+# --------------------------------------------------------------------------------------
+# Insecure (lab) mode + Origin matching helpers
+# --------------------------------------------------------------------------------------
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})
+
+
+def resolve_insecure(*, secure: bool = False, insecure: bool = False, env=None) -> bool:
+    """Decide whether a web entry point runs WITHOUT authentication.
+
+    Owner directive (02DEC2026): the web surfaces default to INSECURE (no API token) so
+    the dashboard works out of the box on an owned lab. Authentication is re-enabled by
+    any of: the ``--secure`` flag, ``PURPLESPLOIT_SECURE=1``, an explicit
+    ``PURPLESPLOIT_INSECURE=0``, or simply configuring ``PURPLESPLOIT_API_TOKEN`` (a
+    configured token means the operator wants auth). ``--secure`` / SECURE always wins
+    over any insecure request (fail-safe).
+    """
+    env = os.environ if env is None else env
+    if secure:
+        return False
+    if insecure:
+        return True
+    if str(env.get("PURPLESPLOIT_SECURE", "")).strip().lower() in _TRUTHY:
+        return False
+    explicit = str(env.get("PURPLESPLOIT_INSECURE", "")).strip().lower()
+    if explicit:
+        return explicit in _TRUTHY
+    return not env.get("PURPLESPLOIT_API_TOKEN")
+
+
+def insecure_banner(host: str, port: int | str, what: str = "web service") -> str:
+    where = f"{host}:{port}"
+    exposed = "" if _norm_host(host) in {"127.0.0.1", "::1", "localhost"} else (
+        f" The bind address {host} is NOT loopback: anyone on that network can reach it.")
+    return (
+        "\n" + "!" * 78 + "\n"
+        f"!! PURPLESPLOIT {what.upper()} IS RUNNING INSECURE: NO AUTHENTICATION.\n"
+        f"!! Anyone who can reach {where} has full control (no token, no Origin/CSRF check)."
+        f"{exposed}\n"
+        "!! Lab use only. Re-enable auth with --secure (and PURPLESPLOIT_API_TOKEN).\n"
+        + "!" * 78 + "\n")
+
+
+def warn_insecure(host: str, port: int | str, what: str = "web service") -> None:
+    """Loud stderr warning for insecure mode."""
+    print(insecure_banner(host, port, what), file=sys.stderr, flush=True)
+
+
+def _norm_host(host: str | None) -> str:
+    """Lower-case, strip IPv6 brackets / trailing dot, canonicalise IP literals."""
+    value = (host or "").strip().lower().strip("[]").rstrip(".")
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return value
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _origin_parts(origin: str | None) -> tuple[str, str] | None:
+    """(scheme, normalised host) of an Origin / allowed-origin value, port IGNORED.
+    None when it is not a plain http(s) origin (``null``, ``file:``, garbage, bad port)."""
+    if not origin or not isinstance(origin, str):
+        return None
+    try:
+        parts = urlsplit(origin.strip())
+        parts.port                      # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    return parts.scheme, _norm_host(parts.hostname)
+
+
+def _host_header_host(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        parts = urlsplit("//" + value.strip())
+        parts.port                      # noqa: B018
+    except ValueError:
+        return None
+    return _norm_host(parts.hostname) if parts.hostname else None
+
+
 @dataclass
 class SecurityConfig:
     enabled: bool = True
@@ -39,10 +133,17 @@ class SecurityConfig:
     rate_window_seconds: int = 60
     cookie_name: str = "purplesploit_session"
     secure_cookies: bool = True
+    # Origins are matched on scheme + host with the PORT IGNORED (the real access URL is
+    # http://<host>:<PORT>, never the port-less default), so a configured ``http://host``
+    # covers every port on that host while a foreign host is still rejected.
     allowed_origins: tuple[str, ...] = (
         "http://localhost",
         "http://127.0.0.1",
+        "http://[::1]",
     )
+    # Extra hostnames accepted for Origin matching on either scheme -- the entry point
+    # adds the actual bind host here. Wildcard binds (0.0.0.0 / ::) are ignored.
+    allowed_hosts: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (
@@ -193,6 +294,38 @@ class ApplicationSecurity:
             config.rate_requests, config.rate_window_seconds
         )
 
+    def origin_allowed(self, origin: str | None, host_header: str | None = None,
+                       request_scheme: str | None = None) -> bool:
+        """Whether a browser ``Origin`` is acceptable for this request.
+
+        Match on scheme + host, ignoring the port (``http://h:1`` and ``http://h:2`` are
+        distinct browser origins but the same host; the scheme is NOT optional). Accepted
+        when the origin matches a configured allowed origin, a configured allowed host
+        (the bind host), or is an IP-literal naming the very host the request was sent
+        to (same-origin LAN access such as http://192.168.1.5:5100 when bound to
+        0.0.0.0). The bind-host and IP-literal branches have no scheme of their own, so
+        they require the origin's scheme to equal ``request_scheme`` - the scheme this
+        server was actually reached on (the ASGI scope scheme, which uvicorn only
+        rewrites from forwarded headers it is configured to trust). With no
+        ``request_scheme`` those two branches cannot be proven and are refused. A DNS
+        name is never accepted merely because it equals the Host header, which would
+        defeat the check against DNS rebinding. A foreign / ``null`` / non-http origin is
+        rejected."""
+        parsed = _origin_parts(origin)
+        if parsed is None:
+            return False
+        scheme, host = parsed
+        for allowed in self.config.allowed_origins:
+            if _origin_parts(allowed) == (scheme, host):
+                return True
+        if not request_scheme or request_scheme.lower() != scheme:
+            return False                  # bind-host / same-host branches are scheme-bound
+        bind_hosts = {_norm_host(h) for h in self.config.allowed_hosts
+                      if _norm_host(h) not in _WILDCARD_HOSTS}
+        if host in bind_hosts:
+            return True
+        return _is_ip_literal(host) and _host_header_host(host_header) == host
+
     @staticmethod
     def bearer(headers) -> str | None:
         value = headers.get("authorization", "")
@@ -233,7 +366,8 @@ class ApplicationSecurity:
                 if not supplied or not hmac.compare_digest(supplied, session["csrf"]):
                     raise HTTPException(403, "CSRF token is missing or invalid")
             origin = request.headers.get("origin")
-            if origin and origin not in self.config.allowed_origins:
+            if origin and not self.origin_allowed(
+                    origin, request.headers.get("host"), request.url.scheme):
                 raise HTTPException(403, "Origin is not allowed")
         except HTTPException as exc:
             self.audit.record(

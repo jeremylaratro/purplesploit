@@ -45,8 +45,14 @@ def build_application(
     data_dir: str | Path | None = None,
     allowed_origins: tuple[str, ...] | None = None,
     agent_records: dict | None = None,
+    bind_host: str | None = None,
 ):
-    """Build the supported service. No network listener is started here."""
+    """Build the supported service. No network listener is started here.
+
+    This production entry point stays FAIL-CLOSED (a token is mandatory); the insecure
+    lab default applies to the web portal / dashboard / validation web app only.
+    ``bind_host`` (default ``PURPLESPLOIT_HOST``) is accepted for Origin matching, which
+    ignores the port, so ``http://<bind host>:<port>`` pages are not rejected."""
     api_token = api_token or os.getenv("PURPLESPLOIT_API_TOKEN")
     if not api_token:
         raise RuntimeError("PURPLESPLOIT_API_TOKEN is required")
@@ -89,8 +95,9 @@ def build_application(
         ).split(",")
         if item.strip()
     )
+    bind_host = bind_host or os.getenv("PURPLESPLOIT_HOST") or ""
     security = ApplicationSecurity(
-        SecurityConfig(allowed_origins=origins),
+        SecurityConfig(allowed_origins=origins, allowed_hosts=(bind_host,) if bind_host else ()),
         TokenAuthority(api_token),
         audit=SecurityAuditLog(root / "application" / "security-audit.jsonl", services.redactor),
     )
