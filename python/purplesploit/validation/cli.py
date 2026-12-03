@@ -52,55 +52,6 @@ tip: add --json to any command for the raw receipt (the default when piped);
      see `purplesploit-validate <command> --help` for a command's options.
 """
 
-_RUN_EPILOG = """\
-example:
-  purplesploit-validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 \\
-      --user alice --password '***' --target svc_sql --output ./run
-
-  --target is the technique's primary object (SPN for KERBEROAST, the DC for
-  DCSYNC, the CA host for ADCS, ...). Mutating techniques also need
-  --allow-destructive --yes. Add --json for the raw proof receipt.
-"""
-
-_DISCOVER_EPILOG = """\
-example:
-  # read-only viability of every technique + ready-to-run proposals
-  purplesploit-validate discover --domain corp.local --dc-ip 10.0.0.10 \\
-      --user alice --password '***' --as-cred alice@corp.local --proposals \\
-      --scope-domain corp.local --output ./run
-
-  Discovery is read-only. The printed table lists each technique as viable (OK),
-  unknown (?), or not viable; --proposals also writes copyable `run ... --proposal`
-  lines (see them with --json).
-"""
-
-_AUTOPWN_EPILOG = """\
-example:
-  # safe dry-run planner (default)
-  purplesploit-validate autopwn --domain corp.local --dc-ip 10.0.0.10 \\
-      --user alice --password '***' --scope-enumerate corp.local --output ./run
-
-  # gated execution (requires ALL of --execute --yes --allow-destructive and a
-  # scope fence: --scope / --scope-domain / --scope-enumerate)
-  purplesploit-validate autopwn --execute --yes --allow-destructive \\
-      --scope-enumerate corp.local --domain corp.local --dc-ip 10.0.0.10 \\
-      --user alice --password '***' --kill-file ./run/STOP --output ./run
-"""
-
-_CREDS_EPILOG = """\
-example:
-  purplesploit-validate creds list --output ./run
-  purplesploit-validate creds add --user alice --domain corp.local --output ./run
-
-  The secret is read from the terminal only (never argv). With no controlling
-  terminal (CI/automation) you may opt in to UNSAFE argv exposure:
-  purplesploit-validate creds add --user alice --domain corp.local \\
-      --insecure --secret '***' --output ./run
-  (--insecure also lets `creds list --show-flag` reveal to stdout when there is
-  no terminal; stored values are never written to a receipt/log either way.)
-"""
-
-
 def _add_format_flags(p: argparse.ArgumentParser) -> None:
     """Add --json / --human output overrides. Default (auto) is human on a TTY,
     JSON when piped -- so scripts and tests (non-TTY) get unchanged JSON."""
@@ -239,7 +190,50 @@ def build_inventory_config(args: argparse.Namespace) -> ValidationConfig:
         authorized=not args.unauthorized, tool_timeout_s=args.timeout)
 
 
-class DispatchParser(argparse.ArgumentParser):
+class HelpAllAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser._show_all_help = True
+        parser.print_help()
+        parser.exit()
+
+
+class TechniqueHelpAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        from .technique_help import catalog_text, explain_text
+        if self.dest == "list":
+            parser._print_message(catalog_text(), sys.stdout)
+        else:
+            technique = getattr(namespace, "technique", None)
+            if technique is None:
+                parser.error("put TECHNIQUE before --explain; use run --list for choices")
+            parser._print_message(explain_text(technique), sys.stdout)
+        parser.exit()
+
+
+class HelpParser(argparse.ArgumentParser):
+    """Fold advanced help only; every existing argument still parses normally."""
+
+    def format_help(self):
+        formatter = self._get_formatter()
+        show_all = getattr(self, "_show_all_help", False)
+        def visible(action):
+            return show_all or not getattr(action, "advanced_help", False)
+        formatter.add_usage(self.usage, [a for a in self._actions if visible(a)],
+                            self._mutually_exclusive_groups)
+        formatter.add_text(self.description)
+        for group in self._action_groups:
+            actions = [a for a in group._group_actions if visible(a)]
+            if not actions:
+                continue
+            formatter.start_section(group.title)
+            formatter.add_text(group.description)
+            formatter.add_arguments(actions)
+            formatter.end_section()
+        formatter.add_text(self.epilog)
+        return formatter.format_help()
+
+
+class DispatchParser(HelpParser):
     def parse_args(self, args=None, namespace=None):
         args = list(sys.argv[1:] if args is None else args)
         # Move an explicit subcommand ahead of shared options. Skip option values
@@ -258,9 +252,274 @@ class DispatchParser(argparse.ArgumentParser):
             option = token.split("=", 1)[0]
             i += 1 if "=" in token or option in self._switches else 2
         else:
-            if args not in (["--help"], ["-h"]):
+            if args not in (["--help"], ["-h"], ["--help-all"]):
                 args.insert(0, "pipeline")
         return super().parse_args(args, namespace)
+
+
+_AUTH_HELP = ("--domain DOMAIN and --dc-ip ADDRESS. For authenticated recipes: "
+              "--user plus --password / --hash / --aes-key, or --as-cred SELECTOR.")
+_AUTH_EXAMPLE = "--domain corp.local --dc-ip 10.0.0.10 --as-cred alice@corp.local --output ./run"
+# purpose, when to use, required inputs, optional inputs, example, output, follow-up
+_COMMAND_HELP = {
+    "pipeline": (
+        "Enumerate with aranum, then review and validate mapped findings (legacy default).",
+        "Use for enumeration-driven validation. Omitted subcommands select pipeline;\n"
+        "  discover probes technique viability directly, while autopwn rescans after identity gains.",
+        _AUTH_HELP,
+        "--findings-json reuses findings; --nmap feeds aranum; otherwise enumerate live.",
+        f"pipeline {_AUTH_EXAMPLE} --findings-json ./findings.json",
+        "Finding counts, executed/skipped validations, proof receipts, and optional scoring.",
+        "creds list --output ./run; run TECHNIQUE --explain for a mapped technique."),
+    "run": (
+        "Validate one technique against its primary object, or accept a reviewed proposal.",
+        "Use when you know the technique and target. Use discover --proposals to find candidates.",
+        "TECHNIQUE and " + _AUTH_HELP + "\n  Target/required params depend on TECHNIQUE; --list / --explain need no authentication.",
+        "--target maps to a technique-specific object; --param KEY=VALUE is repeatable.\n"
+        "  Use run TECHNIQUE --explain for target meaning and all accepted parameter keys.",
+        f"run KERBEROAST {_AUTH_EXAMPLE} --target svc_sql",
+        "Proof verdict and steps; receipts under <output>/receipts/. --json gives the full receipt.",
+        "run TECHNIQUE --explain; creds list --output ./run. Destructive unattended runs\n"
+        "  require --allow-destructive --yes; interactive runs ask for acceptance."),
+    "discover": (
+        "Probe technique viability from one credential and scope (read-only by default).",
+        "Use before run to choose viable techniques; --proposals saves reviewed run commands.\n"
+        "  Unlike autopwn, discovery alone does not execute hops or change identity.",
+        _AUTH_HELP,
+        "--proposals requires --as-cred and conflicts with --exploit.\n"
+        "  --param TECHNIQUE.KEY=VALUE accepts public selectors only; no secrets or private paths.",
+        f"discover {_AUTH_EXAMPLE} --proposals --scope-domain corp.local",
+        "Viability table: OK=viable, ?=unknown, X=not viable. Human output prints each\n"
+        "  proposal ID, technique, host, and copyable command; full receipts in --json.",
+        "Copy a proposal command to run it after a fresh prerequisite check; creds list --output ./run."),
+    "autopwn": (
+        "Plan a fenced capability path; --execute enables the gated rescan-and-hop loop.",
+        "Use for adaptive multi-hop validation. The default is a dry plan; chain composes a fixed path.",
+        "For live planning: " + _AUTH_HELP + "\n"
+        "  --execute also requires --yes --allow-destructive, a scope fence, and typed risk\n"
+        "  acceptance (or --dangerous). Fence: --scope / --scope-domain / --scope-enumerate.",
+        "--goal selects a capability; --max-hops / --max-time bound work; --kill-file stops it.\n"
+        "  BloodHound flags and --as-cred require --execute; --proof-only conflicts with --retain-access.",
+        "autopwn --domain corp.local --dc-ip 10.0.0.10 --user alice --password '***' "
+        "--scope-enumerate corp.local --output ./run",
+        "Projected path for dry runs; attempted hops and goal status for execution.\n"
+        "  See docs/AUTOPWN-OPERATOR.md for execution, scope, and cleanup details.",
+        "Review the plan, then add --execute --yes --allow-destructive with the same fence;\n"
+        "  creds list --output ./run inspects recovered credential metadata."),
+    "chain": (
+        "Compose and validate a capability path to a selected goal.",
+        "Use to bind known technique targets into a path. Use autopwn for discovery and rescanning.",
+        _AUTH_HELP,
+        "--goal defaults to S_DA; --map TECHNIQUE=TARGET binds primary objects (repeatable).\n"
+        "  --param TECHNIQUE.KEY=VALUE supplies edge parameters; --allow-crack opts into offline cracking.",
+        f"chain {_AUTH_EXAMPLE} --goal S_DA --map DCSYNC=dc01.corp.local",
+        "Chosen path, goal reached status, cleanup status, and proof receipts.",
+        "run TECHNIQUE --explain for edge parameters; creds list --output ./run."),
+    "adcs-inventory": (
+        "Read-only Certipy inventory of certificate authorities and templates.",
+        "Use for Certipy vulnerability findings. adcs-pki-inventory reads forest PKI objects;\n"
+        "  adcs-ca-info lists Enrollment Services CAs and their published templates.",
+        "--domain, --dc-ip, and --user plus --password / --hash, or --as-cred SELECTOR.",
+        "--vulnerable limits the view to Certipy's vulnerable CAs/templates; --output selects artifacts.",
+        f"adcs-inventory {_AUTH_EXAMPLE} --vulnerable",
+        "Normalized CA/template summary and <output>/adcs-inventory.json (read-only).",
+        "adcs-pki-inventory for forest configuration; discover --proposals for reviewed validations.\n"
+        "  Operator guide: docs/ADCS-INVENTORY-OPERATOR.md"),
+    "adcs-pki-inventory": (
+        "Read-only inventory of forest PKI Configuration objects.",
+        "Use for PKI directory objects and control relationships, rather than a Certipy vulnerability scan.",
+        "--domain, --dc-ip, and --user plus --password / --hash, or --as-cred SELECTOR.",
+        "--output selects the artifact directory; --timeout bounds tool execution.",
+        f"adcs-pki-inventory {_AUTH_EXAMPLE}",
+        "Forest PKI object inventory in a normalized JSON report.",
+        "adcs-ca-info for CA publication details; run ADCS-ESC5 --explain for object selectors.\n"
+        "  Operator guide: docs/ADCS-PKI-INVENTORY-OPERATOR.md"),
+    "adcs-ca-info": (
+        "Read-only Enrollment Services CA and published-template information.",
+        "Use to see which CAs publish which templates; adcs-inventory adds Certipy vulnerability findings.",
+        "--domain, --dc-ip, and --user plus --password / --hash, or --as-cred SELECTOR.",
+        "--output selects artifacts; --timeout bounds tool execution.",
+        f"adcs-ca-info {_AUTH_EXAMPLE}",
+        "CA records and published-template information in normalized JSON.",
+        "adcs-inventory --vulnerable for vulnerability findings; discover --proposals for reviewed runs.\n"
+        "  Operator guide: docs/ADCS-CA-INFO-OPERATOR.md"),
+    "ioc": (
+        "Show readiness of IOC25, the fixed set of 25 priority validation techniques.",
+        "Use to inspect coverage and evidence readiness; run --list catalogs every implemented technique.",
+        "None; this command does not connect to AD or need credentials.",
+        "--json exposes all readiness fields; --human forces the readable table.",
+        "ioc --human",
+        "Selected=count in IOC25; registered=executor exists; recipe-verified=recipe has proof;\n"
+        "  certified=IOC evidence certification; required_variants=variants needing evidence.\n"
+        "  Gate open means the IOC evidence review is still outstanding (see gate_reason);\n"
+        "  it cannot close until the proof matrix and reviewed handoff evidence are complete.\n"
+        "  Recipe verification alone does not certify IOC readiness or live viability.",
+        "run --list for the full catalog; run TECHNIQUE --explain for parameters."),
+    "creds": (
+        "Manage the private credential store without target authentication.",
+        "Use to add a starting identity, inspect recovered metadata, or export retained file credentials.",
+        "An action: list, add, clear, or export. add requires --domain and --user.",
+        "--output / --cred-store-dir / --cred-store-file select the store and are accepted\n"
+        "  before or after the action. --show-flag needs a terminal (or explicit --insecure).",
+        "creds add --domain corp.local --user alice --output ./run",
+        "Action status or credential metadata. add prompts on /dev/tty with echo off;\n"
+        "  --insecure permits --secret on argv and list --show-flag on stdout without a terminal.",
+        "creds list --output ./run; use --as-cred alice@corp.local on a later validation."),
+    "list": (
+        "List stored credential metadata.", "Use to select a credential for --as-cred without revealing its value.",
+        "None; select the engagement store with --output or a store path.",
+        "--show-flag reveals to /dev/tty; without a terminal it requires --insecure.",
+        "creds list --output ./run", "Credential metadata and indexes for later selection; values are hidden by default.",
+        "Use --as-cred SELECTOR on run/discover or autopwn --execute."),
+    "add": (
+        "Add a starting credential to the private store.", "Use to save an identity for --as-cred.",
+        "--domain DOMAIN and --user USER. The secret is prompted on /dev/tty with echo off.",
+        "--type password|nthash; --secret is allowed only with explicit --insecure (argv exposure).",
+        "creds add --domain corp.local --user alice --output ./run", "Saved credential metadata; no secret in the receipt.",
+        "creds list --output ./run; discover --as-cred alice@corp.local with domain/DC flags."),
+    "clear": (
+        "Irreversibly wipe the selected credential store.", "Use when the engagement's stored credentials are no longer needed.",
+        "None; verify the selected --output / store path before running. There is no confirmation prompt.",
+        "--cred-store-dir or --cred-store-file selects an explicit store.",
+        "creds clear --output ./run", "Wipe status; removed store contents cannot be recovered through this CLI.",
+        "creds list --output ./run to inspect the now-empty store."),
+    "export": (
+        "Export a retained PFX or ccache credential to a new private file.", "Use to hand a retained file credential to another authorized tool.",
+        "INDEX (zero-based store index) and --file NEW_PATH; existing paths are refused.",
+        "--output / store paths select the source store. Password/hash entries are not exportable.",
+        "creds export 0 --file ./retained.ccache --output ./run", "Export status and the requested private file.",
+        "creds list --output ./run to select another retained credential."),
+}
+
+
+def _configure_help(root, commands, cred_actions):
+    """Attach the expanded-help template and group flags without changing parsing."""
+    root.description += "\n\nChoose a command by goal (use when…):\n" + "\n".join([
+        "  Read-only recon:",
+        "    discover            choose viable techniques; optionally save run proposals",
+        "    adcs-inventory      find Certipy CA/template vulnerability findings",
+        "    adcs-pki-inventory  inspect forest PKI Configuration objects",
+        "    adcs-ca-info        inspect Enrollment Services CAs and published templates",
+        "    ioc                 check evidence readiness of the priority IOC25 set",
+        "  Prove one technique:",
+        "    run                 validate a known technique/target; --list and --explain teach inputs",
+        "  Compose / multi-hop:",
+        "    chain               bind known targets into a capability path",
+        "    autopwn             plan a fenced path or execute with identity rescans",
+        "    pipeline            enumerate with aranum then validate findings (legacy default)",
+        "  Credential store:",
+        "    creds               add, list, export, or clear private credentials",
+    ])
+    commands._choices_actions.clear()  # the grouped guidance above replaces the flat list
+    parsers = {**commands.choices, **cred_actions.choices}
+    for name, parser in parsers.items():
+        purpose, when, required, optional, example, output, follow = _COMMAND_HELP[name]
+        parser.formatter_class = argparse.RawDescriptionHelpFormatter
+        parser.description = f"{purpose}\n\nWHEN TO USE\n  {when}"
+        parser.epilog = (f"REQUIRED\n  {required}\n\nOPTIONAL\n  {optional}\n"
+                         "  Advanced flags remain accepted; --help-all shows every group.\n\n"
+                         f"EXAMPLE\n  purplesploit-validate {example}\n\n"
+                         f"EXPECTED OUTPUT\n  {output}\n"
+                         "  Human summary on a TTY; JSON when piped. Force with --human / --json.\n\n"
+                         f"COMMON FOLLOW-UPS\n  {follow}")
+        parser.add_argument("--help-all", action=HelpAllAction, nargs=0,
+                            help="show all options, including advanced groups, and exit")
+    root.add_argument("--help-all", action=HelpAllAction, nargs=0,
+                      help="show command guidance; use COMMAND --help-all for every flag")
+    _fill_flag_help(parsers)
+    for parser in parsers.values():
+        _group_flag_help(parser)
+
+
+def _fill_flag_help(parsers):
+    common = {
+        "domain": "target AD DNS domain (e.g. corp.local)",
+        "dc_ip": "domain controller address for LDAP/Kerberos",
+        "user": "authenticating account name",
+        "password": "account password; use --as-cred for a stored credential",
+        "aes_key": "account Kerberos AES key",
+        "hash": "NTLM hash (LM:NT or :NT)",
+        "as_cred": "stored credential selector: principal, principal@domain, or zero-based index",
+        "output": "engagement artifact directory (default ./validation-run)",
+        "timeout": "per-tool timeout in seconds (default 300)",
+        "aranum_bin": "aranum executable path/name for pipeline enumeration (default aranum)",
+        "cred_store_dir": "private store directory (default <output>/cred-store); accepted on either side of a creds action",
+        "cred_store_file": "explicit private credential store file; accepted on either side of a creds action",
+        "scope": "explicit host fence; comma-separated hosts, repeatable",
+        "scope_domain": "explicit AD domain fence; comma-separated domains, repeatable",
+        "kill_file": "stop execution when this file exists",
+        "max_time": "whole-run time budget in seconds (default 300)",
+        "goal": "capability goal (default S_DA); valid values: " + ", ".join(sorted(states.BASE_STATES))
+                + "; or cert:HOST, local_admin:HOST, cred:PRINCIPAL, control:PRINCIPAL",
+        "allow_crack": "opt into offline cracking edges in the composed path",
+        "map": "bind TECHNIQUE=TARGET primary objects for chain (repeatable); see run TECHNIQUE --explain",
+        "type": "stored secret type (default password)",
+        "unauthorized": "mark the engagement unauthorized so validation gates deny execution",
+    }
+    for parser in parsers.values():
+        for action in parser._actions:
+            if not action.help and action.dest in common:
+                action.help = common[action.dest]
+            if action.dest == "param" and action.metavar == "TECH.KEY=VALUE":
+                action.metavar = "TECHNIQUE.KEY=VALUE"
+    _set_help(parsers["run"], "target", "primary object for run; extra host scope otherwise (repeatable); see run TECHNIQUE --explain")
+    _set_help(parsers["run"], "proposal", "accept a stored proposal after fresh prerequisite checks; requires --as-cred; conflicts with --target / --param")
+    # Shared actions intentionally retain identical help across inherited parsers.
+    _set_help(parsers["run"], "cleanup_as_cred", "separate stored password/hash/key for cleanup only: CERTIFRIED/NTLM-RELAY/RBCD/GENERIC-ALL run, chain, discover --proposals, or autopwn --execute")
+    _set_help(parsers["discover"], "param", "bind public TECHNIQUE.KEY=VALUE selectors (repeatable); no secrets/private paths; see run TECHNIQUE --explain")
+    _set_help(parsers["discover"], "scope_domain", "BloodHound domain fence; must match --domain and requires --proposals")
+    for flag in ("bloodhound_zip", "bloodhound_rescan"):
+        _append_help(parsers["discover"], flag, "; requires --proposals and --scope-domain matching --domain; archive/rescan conflict")
+    _append_help(parsers["autopwn"], "proof_only", "; requires --execute; conflicts with --retain-access / --no-collect-creds")
+    _append_help(parsers["autopwn"], "review_hops", "; requires --execute and an interactive terminal")
+    _set_help(parsers["autopwn"], "param", "public per-technique selectors (repeatable); used for planning and --execute; see run TECHNIQUE --explain")
+    _set_help(parsers["export"], "index", "zero-based index of a retained PFX or ccache (password/hash entries cannot be exported)")
+
+
+def _set_help(parser, dest, text):
+    next(a for a in parser._actions if a.dest == dest).help = text
+
+
+def _append_help(parser, dest, text):
+    action = next(a for a in parser._actions if a.dest == dest)
+    action.help = (action.help or "") + text
+
+
+def _group_flag_help(parser):
+    advanced = {
+        "SHARE-LOOT (advanced)": {a.dest for a in parser._actions if a.dest.startswith("share_")} | {"no_loot", "loot_store_dir"},
+        "Key forging / CA material (advanced)": {"forge_key_file", "forge_key_kind", "forge_key_nt_file", "ca_pfx_file"},
+        "Password spray (advanced)": {"spray_users_file", "spray_password_file"},
+        "Scoring / proof / enumeration (advanced)": {"score_proof", "proof_truth", "host_alias", "aranum_bin", "nmap", "findings_json"},
+        "Credential storage / cleanup (advanced)": {"cred_store_dir", "cred_store_file", "cleanup_as_cred", "no_collect_creds", "show_flag", "insecure"},
+        "Execution controls (advanced)": {"unauthorized", "retain_access", "dangerous", "review_hops", "proof_only", "kill_file", "max_time", "max_hops", "prefer_technique"},
+    }
+    # Keep store paths/display flags visible on credential-store actions.
+    if "creds" in parser.prog:
+        advanced = {}
+    groups = {
+        "Technique / command options": [],
+        "Connection / credentials": [],
+        "Execution / output": [],
+        **{title: [] for title in advanced},
+    }
+    for action in parser._actions:
+        title = next((t for t, dests in advanced.items() if action.dest in dests), None)
+        action.advanced_help = title is not None
+        if title is None:
+            if action.dest in {"domain", "dc_ip", "user", "password", "hash", "aes_key", "as_cred", "kdc_host", "dns_server"}:
+                title = "Connection / credentials"
+            elif action.dest in {"output", "timeout", "yes", "allow_destructive", "output_format", "help", "help_all"}:
+                title = "Execution / output"
+            else:
+                title = "Technique / command options"
+        groups[title].append(action)
+    # Only presentation groups change; parser actions/options/defaults are intact.
+    parser._action_groups = []
+    for title, actions in groups.items():
+        if actions:
+            group = parser.add_argument_group(title)
+            group._group_actions = actions
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -367,19 +626,25 @@ def build_parser() -> argparse.ArgumentParser:
                     "(force with --json / --human); long runs show live progress.",
         epilog=_EXAMPLES)
     root._switches = {o for action in shared._actions if action.nargs == 0
-                      for o in action.option_strings} | {"-h", "--help"}
-    commands = root.add_subparsers(dest="command", required=True)
+                      for o in action.option_strings} | {"-h", "--help", "--help-all", "--list", "--explain"}
+    commands = root.add_subparsers(dest="command", required=True, parser_class=HelpParser,
+                                   metavar="COMMAND")
     commands.add_parser("pipeline", parents=[shared], help="enumerate and validate findings")
     run = commands.add_parser("run", parents=[shared], help="dispatch one technique",
-                              formatter_class=argparse.RawDescriptionHelpFormatter,
-                              epilog=_RUN_EPILOG)
-    run.add_argument("technique", choices=sorted(IMPLEMENTED), type=str.upper)
-    run.add_argument("--param", action="append", default=[], metavar="KEY=VALUE")
+                              formatter_class=argparse.RawDescriptionHelpFormatter)
+    run.add_argument("technique", choices=sorted(IMPLEMENTED), type=str.upper,
+                     metavar="TECHNIQUE", help="technique to validate; use run --list for the catalog")
+    run.add_argument("--list", action=TechniqueHelpAction, nargs=0,
+                     help="list techniques by family and purpose; no connection or credentials needed")
+    run.add_argument("--explain", action=TechniqueHelpAction, nargs=0,
+                     help="explain TECHNIQUE parameters, target, and operator guide without running it")
+    run.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
+                     help="set a technique parameter (repeatable); see run TECHNIQUE --explain "
+                          "for accepted keys; no technique prefix is needed here")
     run.add_argument("--proposal", metavar="ID",
                      help="accept a stored scan proposal after a fresh prerequisite check")
     discover = commands.add_parser("discover", parents=[shared],
                                    formatter_class=argparse.RawDescriptionHelpFormatter,
-                                   epilog=_DISCOVER_EPILOG,
                                    help="probe EVERY technique from the creds+scope; report "
                                         "viability (read-only), optionally auto-exploit the eligible set")
     discover.add_argument("--exploit", action="store_true",
@@ -450,7 +715,6 @@ def build_parser() -> argparse.ArgumentParser:
             action.required = False
     autopwn = commands.add_parser("autopwn", parents=[planner_shared],
                                   formatter_class=argparse.RawDescriptionHelpFormatter,
-                                  epilog=_AUTOPWN_EPILOG,
                                   help="fenced autopwn: non-secret dry-run planner (default) "
                                        "or the gated execution loop (--execute)")
     autopwn.add_argument("--execute", action="store_true",
@@ -500,8 +764,7 @@ def build_parser() -> argparse.ArgumentParser:
     chain.add_argument("--param", action="append", default=[], metavar="TECH.KEY=VALUE",
                        help="per-edge parameters, e.g. WRITE-DACL.trustee=operator")
     creds = commands.add_parser("creds", help="add, list, export, or clear the private credential store",
-                                formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog=_CREDS_EPILOG)
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     # Store commands need no target or authentication. Accept store/display
     # options on either side of the list/clear subcommand.
     def store_options(parser, suppress=False):
@@ -535,6 +798,7 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--file", required=True, help="new output file; existing paths are refused")
     ioc_p = commands.add_parser("ioc", help="show the fixed 25-technique IOC inventory and honest readiness")
     _add_format_flags(ioc_p)
+    _configure_help(root, commands, actions)
     return root
 
 

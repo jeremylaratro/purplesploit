@@ -98,6 +98,28 @@ def test_human_autopwn_renders_real_path_shape():
     assert "reaches goal" in out and "{" not in out
 
 
+def test_human_proposals_print_each_id_host_and_verbatim_copyable_command(monkeypatch):
+    # A narrow terminal must not split the shell command or interpret brackets
+    # in selectors/paths as Rich markup. Private fields must stay unrendered.
+    from rich.console import Console
+    buf = io.StringIO()
+    monkeypatch.setattr(render, "_console", lambda: Console(file=buf, width=35, color_system=None))
+    proposals = [
+        {"id": "a1b2c3", "technique": "KERBEROAST", "host": "svc[sql]",
+         "command": "purplesploit validate run KERBEROAST --output './run [1] :smile:' --as-cred 'alice@corp.local' --proposal a1b2c3"},
+        {"id": "d4e5f6", "technique": "RBCD", "host": "ws01$",
+         "command": "purplesploit validate run RBCD --domain corp.local --as-cred alice --proposal d4e5f6"},
+    ]
+    render.emit({"proposals": proposals, "private_inputs": "never-print-this"},
+                _args("human"), command="discover")
+    out = buf.getvalue()
+    assert "2 proposal(s)" in out and "full receipts" in out and "--json" in out
+    for proposal in proposals:
+        assert proposal["id"] in out and proposal["technique"] in out and proposal["host"] in out
+        assert "    " + proposal["command"] in out.splitlines()
+    assert "never-print-this" not in out
+
+
 def test_human_pipeline_renders_real_shape():
     report = {"findings_total": 3,
               "executed": [{"technique": "SAM-DUMP", "complete": True},

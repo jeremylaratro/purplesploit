@@ -216,8 +216,16 @@ def _render_discover(report: dict) -> None:
         c.print(f"  {mark} exploited {e.get('technique')}")
     props = report.get("proposals")
     if props:
-        c.print(f"  [dim]{len(props)} proposal(s) written — run the printed "
-                "`run ... --proposal <id>` lines (or copy them from the --json output)[/dim]")
+        c.print(f"  [dim]{len(props)} proposal(s) — copy a command below to run a reviewed technique "
+                "(full receipts in --json)[/dim]")
+        for proposal in props:
+            c.print(f"  {proposal.get('technique', '?')} on {proposal.get('host', '?')} "
+                    f"[id {proposal.get('id', '?')}]", markup=False, highlight=False,
+                    emoji=False)
+            # Commands are already secret-safe. Preserve shell quoting and avoid
+            # Rich markup, highlighting, or inserted line breaks when copying.
+            c.print("    " + proposal.get("command", ""), markup=False,
+                    highlight=False, emoji=False, soft_wrap=True)
 
 
 def _render_ioc(report: dict) -> None:
