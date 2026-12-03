@@ -304,13 +304,17 @@ class ShareLootExecutor(ValidationExecutor):
             rec("access_mode", False, f"unknown mode={mode}")
             return finish_artifact(steps, gate, None, False, errors)
 
+        # GAP-2 / ITEM E: --share-local-path (repeatable) short-circuits network discovery --
+        # the crawl targets are trees the operator already mounted, so no hosts/discovery.
+        local_paths = list(getattr(cfg, "share_local_paths", None) or [])
+
         hosts = self._hosts(ctx, finding, params)
-        if not hosts:
+        if not hosts and not local_paths:
             errors.append("no_target_hosts")
             return finish_artifact(steps, gate, None, False, errors)
 
         protocol = getattr(cfg, "share_protocol", "smb")
-        if cfg.service_auth_host and (protocol != "smb" or
+        if not local_paths and cfg.service_auth_host and (protocol != "smb" or
                                       (cfg.service_auth_class or "").casefold() != "cifs" or any(
                 host.casefold().rstrip(".") != cfg.service_auth_host.casefold().rstrip(".")
                 for host in hosts)):
@@ -319,6 +323,8 @@ class ShareLootExecutor(ValidationExecutor):
         discovery_log: list[dict] = []
         mount_any = False
         used_mount_reader = False
+        mount_priv_unavail = False
+        smb_hash_unsupported = False
         symlinks_skipped = 0
         special_skipped = 0
         # Reader factory: a test seam (ctx.share_reader_factory) wins outright; else the
@@ -340,7 +346,48 @@ class ShareLootExecutor(ValidationExecutor):
         crawler = _Crawler(cfg, artifact["_reveal"])
         per_share: list[dict] = []
         hosts_skipped = 0
-        for host in hosts:
+
+        # GAP-2 / ITEM E local-path crawl: validate + crawl EACH operator-mounted tree in
+        # place, then skip the network host loop. The raw mountpoint never enters the
+        # receipt (synthetic LOCAL_HOST + per-path opaque share label; file paths are
+        # loc:<rand>); containment is identical to mount mode. Per-path FAIL-CLOSED: one
+        # bad/non-mountpoint path is its own inconclusive:not_a_mountpoint while the others
+        # still crawl -- the whole run is never aborted and a bad path is never silently
+        # skipped. The HIGH-3 hardening (component-wise O_NOFOLLOW, mnt-id+fstype pin across
+        # check->open->post-open) runs independently for EACH path via LocalMountReader.
+        for i, lp in enumerate(local_paths):
+            share_label = f"{mount_reader.LOCAL_SHARE}-{i}"   # opaque, no raw path
+            try:
+                reader = mount_reader.LocalMountReader(cfg, str(lp), runner=ctx.runner)
+            except OSError as exc:
+                # _Contained (a verification failure: absent / symlinked / swapped /
+                # unreadable identity) IS an OSError; a plain OSError (e.g. a stale/erroring
+                # first mount raising in os.fstat during _ContainedDir construction) must
+                # ALSO be caught PER PATH -- it must not escape the loop as an
+                # executor_exception and stop the remaining paths from crawling (MEDIUM-1).
+                if "inconclusive:not_a_mountpoint" not in errors:
+                    errors.append("inconclusive:not_a_mountpoint")
+                ctx._private_errors.append(f"local mountpoint validation failed [{i}]: {exc}")
+                rec(f"local_path[{i}]", False, "share_local_path is not a usable mountpoint "
+                    "(absent / symlinked / swapped / unreadable identity / stale mount) -- "
+                    "fail closed; mount the share first and pass its real mountpoint")
+                per_share.append({"host": mount_reader.LOCAL_HOST, "share": None,
+                                  "outcome": "not_crawled"})
+                continue
+            used_mount_reader = True
+            rec(f"local_path[{i}]", True,
+                "crawling operator-mounted path in place (no mount/umount performed)")
+            try:
+                per_share.append(crawler.crawl_share(reader, mount_reader.LOCAL_HOST, share_label))
+            finally:
+                reader.close()                        # finding #7: releases fds, never umounts
+                mount_any = mount_any or reader.mount_succeeded
+                symlinks_skipped += reader.symlinks_skipped
+                special_skipped += reader.special_skipped
+        if local_paths:
+            hosts = [mount_reader.LOCAL_HOST]             # coverage host count = the local trees
+
+        for host in (hosts if not local_paths else []):
             if crawler.past_deadline():            # deadline bounds network work (r2 #2) -- stop connecting
                 hosts_skipped += 1
                 per_share.append({"host": host, "share": None, "outcome": "not_crawled"})
@@ -401,15 +448,34 @@ class ShareLootExecutor(ValidationExecutor):
                     if isinstance(reader, mount_reader.MountReader):   # aggregate after close
                         used_mount_reader = True
                         mount_any = mount_any or reader.mount_succeeded
+                        mount_priv_unavail = mount_priv_unavail or reader.mount_privilege_unavailable
+                        smb_hash_unsupported = smb_hash_unsupported or reader.smb_hash_mount_unsupported
                         symlinks_skipped += reader.symlinks_skipped
                         special_skipped += reader.special_skipped
 
-        # Mount mode fail-closed: if a MountReader was used but NO share could be mounted
-        # (privilege/tooling absent), the result is INCONCLUSIVE, never a (false) success
-        # -- distinct from a mounted-but-unreadable share, which is a per-share `denied`
-        # (adversary plan-review #3).
+        # Mount mode fail-closed: if a MountReader was used but NO share could be mounted,
+        # the result is INCONCLUSIVE, never a (false) success -- and WHY is attributed
+        # honestly (BUG-0 D6 / BUG-1), never a misleading "unreachable":
+        #   - `sudo -n` refused / sudo absent -> mount_privilege_unavailable (operator fix)
+        #   - NT-hash-only SMB auth (mount.cifs can't)  -> smb_hash_mount_unsupported
+        #   - otherwise a genuine mount/tooling failure  -> mount_unavailable
+        # (A mounted-but-unreadable share remains a per-share `denied`; plan-review #3.)
         if mode == "mount" and used_mount_reader and not mount_any:
-            errors.append("inconclusive:mount_unavailable")
+            classified = False
+            if mount_priv_unavail:
+                errors.append("inconclusive:mount_privilege_unavailable")
+                rec("mount_privilege", False,
+                    "sudo -n could not elevate mount/umount; grant NOPASSWD for "
+                    "mount.cifs/mount.nfs/umount, run as root, or use --share-local-path")
+                classified = True
+            if smb_hash_unsupported:
+                errors.append("inconclusive:smb_hash_mount_unsupported")
+                rec("smb_mount", False,
+                    "mount.cifs cannot authenticate with an NT hash; supply a password, "
+                    "use Kerberos, or mount the share yourself and pass --share-local-path")
+                classified = True
+            if not classified:
+                errors.append("inconclusive:mount_unavailable")
 
         # Persist the raw opaque-ID -> path map to the OPERATOR store ONLY, created
         # EXCLUSIVELY with mode 0600 (no 0644 window -- r1-review #6).
@@ -452,8 +518,11 @@ class ShareLootExecutor(ValidationExecutor):
                    "access_mode": mode,
                    "protocol": protocol, "discovery": discovery_log,
                    **({"mount": {"mounted_any": mount_any,
+                                 "local_path": bool(local_paths),
+                                 "local_path_count": len(local_paths),
                                  "symlinks_skipped": symlinks_skipped,
-                                 "special_skipped": special_skipped}} if mode == "mount" else {}),
+                                 "special_skipped": special_skipped}}
+                      if (mode == "mount" or local_paths) else {}),
                    # LOOT summary: PRESENCE + CATEGORY + opaque loc_ids only. No
                    # values, no raw paths -- the loot itself is in the operator store.
                    "loot": {"findings": crawler.loot_findings,

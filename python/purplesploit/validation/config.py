@@ -20,6 +20,63 @@ from . import netresolve   # dependency-free leaf (duck-typed cfg) -> one-way im
 
 _SAFE_LABEL = re.compile(r"[^A-Za-z0-9._-]+")
 
+# SHARE-LOOT mount hardening: the SMB dialect is strictly allowlisted (a value with a
+# comma or an unknown token is an injection channel).
+_SMB_VERS_ALLOWED = frozenset({"1.0", "2.0", "2.1", "3.0", "3.02", "3.1.1", "default"})
+
+# The operator `--share-mount-opts` passthrough is a POSITIVE ALLOWLIST (HIGH, final
+# round): only this SMALL set of genuinely-safe PERFORMANCE/CACHING tuning option KEYS is
+# permitted per protocol. Every other key is rejected by construction -- this closes ALL
+# credential / auth / domain / destination / identity / dialect options and their aliases
+# (e.g. password2=, pass2=, cred=, user=, dom=, workgroup=, domainauto, multiuser, unc=,
+# ip=, addr=, vers=), known AND future, without another denylist patch. The mandatory
+# ro,nosuid,nodev,noexec,sec=ntlmssp still append last. When in doubt, reject.
+_MOUNT_OPT_ALLOW = {
+    "smb": frozenset({
+        "rsize", "wsize", "bsize", "rasize", "actimeo", "acregmax", "acdirmax",
+        "cache", "echo_interval", "closetimeo", "handlecache", "nohandlecache",
+        "nobrl", "serverino", "noserverino", "mapchars", "nomapchars", "nocase", "fsc",
+    }),
+    "nfs": frozenset({
+        "rsize", "wsize", "bsize", "actimeo", "acregmin", "acregmax",
+        "acdirmin", "acdirmax", "nconnect", "nocto", "noac", "lookupcache",
+        "rdirplus", "nordirplus", "fsc", "nofsc",
+    }),
+}
+
+
+def _split_safe_mount_opts(raw: str, protocol: str) -> tuple[list[str], list[str]]:
+    """Split an operator opts string into (safe, rejected) token lists against the
+    per-protocol positive allowlist. A token is rejected if its key is not allowlisted or
+    the token carries whitespace. Used by config validation (reject -> fail closed) AND by
+    _mount_argv (keep only safe tokens -> defense in depth so a secret can never reach the
+    mount argv even if a cfg is forced past validation)."""
+    allowed = _MOUNT_OPT_ALLOW.get("nfs" if protocol == "nfs" else "smb", frozenset())
+    safe: list[str] = []
+    rejected: list[str] = []
+    for token in raw.split(","):
+        tok = token.strip()
+        if not tok:
+            continue
+        key = tok.split("=", 1)[0].strip().lower()
+        if any(ch.isspace() for ch in tok) or key not in allowed:
+            rejected.append(tok)
+        else:
+            safe.append(tok)
+    return safe, rejected
+
+
+def _validate_mount_opts(raw: str, protocol: str) -> None:
+    """Fail closed (``ValueError``) if ``--share-mount-opts`` carries any option whose key
+    is not on the per-protocol safe-tuning allowlist (or a malformed/space-bearing token).
+    A clean passthrough (e.g. ``rsize=1048576,nobrl``) is accepted untouched."""
+    _, rejected = _split_safe_mount_opts(raw, protocol)
+    if rejected:
+        raise ValueError(
+            "share_mount_opts allows only safe tuning options "
+            f"({'/'.join(sorted(_MOUNT_OPT_ALLOW['nfs' if protocol == 'nfs' else 'smb']))}); "
+            f"rejected {rejected[0]!r}")
+
 
 def principal_base(username: Optional[str]) -> str:
     """The bare, lowercased account label used to derive recommended names.
@@ -164,6 +221,17 @@ class ValidationConfig:
     share_max_entries: int = 50000      # total dir entries visited per run
     share_max_files: int = 20000        # files recorded in the inventory per run
     share_crawl_deadline_s: int = 300   # whole-run wall-clock deadline for the crawl
+    # SHARELOOT mount-mode usability (S2): elevate ONLY the mount/umount syscall via
+    # `sudo -n` so a venv operator never runs the whole crawl process as root
+    # ('auto' = wrap iff euid!=0; 'always'; 'never'). SMB auth hardening (explicit
+    # sec=ntlmssp, configurable dialect, operator -o passthrough) + an already-mounted
+    # local path crawled in place (operator owns the mount; never un/mounted by us).
+    share_mount_sudo: str = "auto"              # 'auto' | 'always' | 'never'
+    share_smb_vers: str = "3.0"                 # CIFS dialect for mount mode
+    share_mount_opts: Optional[str] = None      # extra comma-separated -o options (passthrough)
+    # Already-mounted mountpoints to crawl in place (repeatable). Each is independently
+    # validated + contained (never un/mounted). Empty -> normal network discovery.
+    share_local_paths: list[Path] = field(default_factory=list)
     # SHARELOOT S3 loot search: fetch candidate files (matched by the curated
     # secrets-first rule pack) read-only and scan for credentials/keys. Findings are
     # PRESENCE+LOCATION (opaque) in the receipt; recovered values go ONLY to the
@@ -202,6 +270,16 @@ class ValidationConfig:
             raise ValueError("share_protocol must be 'smb' or 'nfs'")
         if self.share_access_mode not in ("crawl", "mount"):
             raise ValueError("share_access_mode must be 'crawl' or 'mount'")
+        if self.share_mount_sudo not in ("auto", "always", "never"):
+            raise ValueError("share_mount_sudo must be 'auto', 'always', or 'never'")
+        if self.share_smb_vers not in _SMB_VERS_ALLOWED:
+            raise ValueError("share_smb_vers must be one of "
+                             + "/".join(sorted(_SMB_VERS_ALLOWED)))
+        if self.share_mount_opts is not None:
+            _validate_mount_opts(self.share_mount_opts, self.share_protocol)   # allowlist only
+        if not isinstance(self.share_local_paths, list):
+            raise ValueError("share_local_paths must be a list")
+        self.share_local_paths = [Path(p) for p in self.share_local_paths]
 
     # --- derived helpers -------------------------------------------------
     @property
@@ -268,4 +346,8 @@ class ValidationConfig:
         for key in ("output_dir", "nmap_input", "findings_json", "proof_truth"):
             if data.get(key) is not None:
                 data[key] = str(data[key])
+        # SHARE-LOOT mount knobs are operator-local inputs (mountpoint paths, a dialect,
+        # raw -o options) -- never report them in a receipt/preview (HIGH-2).
+        for key in ("share_local_paths", "share_mount_opts", "share_smb_vers"):
+            data.pop(key, None)
         return data

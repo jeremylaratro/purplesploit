@@ -229,7 +229,7 @@ def test_mount_reader_crawls_contained_and_tears_down(tmp_path):
     assert mr.read_file("DATA", "escape", 100) == b""        # escape never read
     assert mr.mount_succeeded is True
     mr.close()
-    assert any(c[:1] == ["umount"] for c in runner.calls)    # teardown unmounted
+    assert any("umount" in c for c in runner.calls)          # teardown unmounted (sudo -n may wrap)
     assert mr._discovery.closed is True
 
 
@@ -297,7 +297,7 @@ def test_close_unmounts_when_flag_unset_but_really_mounted(tmp_path, monkeypatch
     monkeypatch.setattr(mount_reader, "_is_mounted",          # mountinfo says mounted (ESTALE-robust)
                         lambda p: p == str(tmp_path))
     mr.close()
-    assert any(c[:1] == ["umount"] for c in runner.calls)     # unmounted despite the False flag + bad ismount
+    assert any("umount" in c for c in runner.calls)           # unmounted despite the False flag + bad ismount
 
 
 def test_contained_dir_construction_failure_closes_root_fd(tmp_path, monkeypatch):
