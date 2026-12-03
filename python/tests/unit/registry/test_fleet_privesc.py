@@ -178,6 +178,52 @@ def test_global_wall_budget_halts_cleanly():
     assert len(done) + len([o for o in outcomes if o.status != "complete"]) == 100
 
 
+def test_per_host_deadline_bounds_work_no_starvation_no_lingering(tmp_path):
+    """HIGH-1 proving test. The per-host deadline is handed to the auditor, which
+    BOUNDS ITS WORK (simulating the nxc subprocess being killed) and RETURNS
+    within the deadline -- so at concurrency=1 a slow neighbor neither starves
+    later hosts (each is still audited by its OWN auditor), nor makes run_fleet
+    hang, nor leaves a worker thread alive after return."""
+    invoked = set()
+    inv_lock = threading.Lock()
+
+    def honoring_auditor(host, deadline):
+        with inv_lock:
+            invoked.add(host)
+        work = 10.0 if host == "h0" else 0.0            # h0 WOULD run 10s...
+        sleep_for = min(work, max(0.0, deadline))        # ...but honors the deadline
+        if sleep_for:
+            time.sleep(sleep_for)
+        timed_out = work > deadline
+        return HostOutcome(host, "incomplete" if timed_out else "complete",
+                           error_code="timeout" if timed_out else None)
+
+    # idents of any fleet worker threads already alive (e.g. a prior test's
+    # deliberately-stalled daemon) so we measure ONLY this call's leak, if any.
+    before = {t.ident for t in threading.enumerate()
+              if t.name.startswith("fleet-privesc")}
+    hosts = ["h0", "h1", "h2", "h3"]
+    t0 = time.monotonic()
+    outcomes, stats = run_fleet(hosts, honoring_auditor, concurrency=1,
+                                per_host_deadline=0.2, wall_budget=30, host_budget=100)
+    elapsed = time.monotonic() - t0
+
+    by = {o.host: o for o in outcomes}
+    # NO STARVATION: every host's own auditor actually ran (old code starved h1..h3)
+    assert invoked == set(hosts)
+    # h0 is cut at the deadline by its OWN auditor (coded timeout), not abandoned
+    assert by["h0"].status == "incomplete" and by["h0"].error_code == "timeout"
+    assert all(by[h].status == "complete" for h in ("h1", "h2", "h3"))
+    assert len(outcomes) == 4 and stats.hosts_submitted == 4
+    # PROMPT: ~4 x 0.2s, nowhere near the 30s wall budget (old code could hang here)
+    assert elapsed < 5.0
+    # NO LINGERING: none of THIS call's worker threads outlive run_fleet
+    time.sleep(0.05)
+    new_leftover = [t for t in threading.enumerate()
+                    if t.name.startswith("fleet-privesc") and t.ident not in before]
+    assert new_leftover == []
+
+
 def test_host_count_budget_halts_cleanly():
     auditor = _tracking_auditor(_one_info)
     hosts = [f"h{i}" for i in range(100)]
@@ -263,6 +309,39 @@ def test_fleet_of_100_yields_compact_ranked_deduped_signal(tmp_path):
     doc = json.loads(open(pub["findings_ref"]).read())
     assert doc["schema"] == "aranum.fleet-privesc.v1"
     assert len(doc["classes"]) == 41
+
+
+def test_findings_json_enumerates_all_affected_hosts_no_truncation(tmp_path):
+    """HIGH-2 proving test. The PUBLIC view keeps its compact ``drilldown_hosts``
+    cap (the de-noised operator view), but the registry-owned findings.json must
+    enumerate EVERY affected host for a class -- even beyond the default host
+    budget (1024) -- with no silent truncation."""
+    n = 1100
+    hosts = [f"10.0.{i // 256}.{i % 256}" for i in range(n)]
+
+    def spec(host):
+        return ("complete", "linux", [_vec("sudo-enum.sh", "flags", "critical")], None)
+
+    prov = FleetPrivescProvider(host_auditor=_tracking_auditor(spec))
+    reg = CapabilityRegistry()
+    reg.register(prov)
+    result = reg.prepare("aranum/fleet-privesc", Runtime(output_dir=tmp_path),
+                         {"hosts": hosts}, {"username": "svc"}
+                         ).submit({"host_budget": 2000, "concurrency": 64,
+                                   "drilldown_hosts": 20, "top_n": 10,
+                                   "per_host_deadline": 30, "wall_budget": 120})
+    pub = result.public
+    assert pub["hosts_audited"] == n and pub["hosts_affected"] == n
+    # PUBLIC stays compact: the single class's affected-host list is capped.
+    top = pub["signal"][0]
+    assert top["affected_host_count"] == n
+    assert len(top["affected_hosts"]) == 20 and top["affected_hosts_overflow"] == n - 20
+    # PRIVATE findings.json enumerates ALL n affected hosts for that class.
+    doc = json.loads(open(pub["findings_ref"]).read())
+    cls = doc["classes"][0]
+    assert cls["affected_host_count"] == n
+    assert len(cls["affected_hosts"]) == n and cls["affected_hosts_overflow"] == 0
+    assert set(cls["affected_hosts"]) == set(hosts)
 
 
 # ============================================= RANKING GATE: RED under mutation

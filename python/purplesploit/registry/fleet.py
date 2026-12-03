@@ -24,11 +24,10 @@ privesc-capability and a synthetic 100+ host fixture.
 """
 from __future__ import annotations
 
-import concurrent.futures as _cf
 import hashlib
 import ipaddress
+import threading
 import time
-from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
@@ -163,6 +162,13 @@ class HostOutcome:
 
 
 # ====================================================================== fan-out engine
+# Small slack over the per-host deadline when waiting for a worker to free its
+# concurrency slot -- the slot frees within ``per_host_deadline`` because the work
+# is deadline-bounded (see below), so a misbehaving worker can never block the
+# scheduler for more than this.
+_SLOT_GRACE = 1.0
+
+
 @dataclass
 class FleetRunStats:
     scope_size: int
@@ -172,15 +178,18 @@ class FleetRunStats:
     concurrency_cap: int
 
 
-def _safe_audit(auditor: Callable[[str], HostOutcome], host: str) -> HostOutcome:
+def _safe_audit(auditor: Callable[..., HostOutcome], host: str,
+                deadline: float) -> HostOutcome:
     """Run one host audit, fail-closed: any exception -> coded inconclusive.
 
     A per-host failure must never propagate out of its worker and abort the
     fleet (the whole thesis of the engine), so the auditor is fully wrapped and
-    a non-``HostOutcome`` return is itself coded.
+    a non-``HostOutcome`` return is itself coded. ``deadline`` is handed to the
+    auditor so it can BOUND THE WORK (the real auditor caps the nxc subprocess by
+    it) and RETURN within the deadline -- the engine never has to kill a thread.
     """
     try:
-        outcome = auditor(host)
+        outcome = auditor(host, deadline)
     except Exception:                                   # noqa: BLE001 - fail-closed
         return HostOutcome(host, "inconclusive", error_code="host_error")
     if not isinstance(outcome, HostOutcome):
@@ -188,111 +197,107 @@ def _safe_audit(auditor: Callable[[str], HostOutcome], host: str) -> HostOutcome
     return outcome
 
 
-def run_fleet(hosts: Sequence[str], auditor: Callable[[str], HostOutcome], *,
+def run_fleet(hosts: Sequence[str], auditor: Callable[..., HostOutcome], *,
               concurrency: int, per_host_deadline: float, wall_budget: Optional[float],
               host_budget: Optional[int],
               clock: Callable[[], float] = time.monotonic,
               max_concurrency: int = 256) -> tuple[list[HostOutcome], FleetRunStats]:
     """Fan ``auditor`` out across ``hosts`` under bounded concurrency + budgets.
 
-    * **Bounded concurrency** -- never more than ``concurrency`` audits run at
-      once (gated BOTH by the pool size and by an explicit in-flight cap).
-    * **Per-host deadline** -- a host still running after ``per_host_deadline``
-      seconds is abandoned and coded ``per_host_timeout`` (its worker thread is
-      left to the remote bounds; the fleet does not block on it).
+    * **Bounded concurrency** -- a :class:`BoundedSemaphore` of size
+      ``concurrency`` gates launches, so never more than ``concurrency`` audits
+      run at once.
+    * **Per-host deadline** -- the deadline is handed to the auditor so the WORK
+      is bounded (the real auditor caps its ``nxc`` subprocess by it and RETURNS
+      within the deadline -- HIGH-1). The engine also hard-joins each worker for
+      at most its deadline as a backstop; a worker that still overruns is coded
+      ``per_host_timeout`` and its DAEMON thread is abandoned, so it can neither
+      block ``run_fleet``'s return nor hang interpreter shutdown, and never
+      starves a neighbor (every launched host runs its own auditor).
     * **Global budget** -- ``host_budget`` caps how many hosts are attempted;
       ``wall_budget`` caps total seconds. When either trips, the run halts
-      CLEANLY: hosts never started are coded ``budget_exhausted`` and the
-      partial fleet result is returned (never an exception).
+      CLEANLY: un-launched hosts are coded ``budget_exhausted`` and the partial
+      fleet result is returned (never an exception).
 
     Returns ``(outcomes, stats)`` with exactly one :class:`HostOutcome` per host
-    in scope.
+    in scope. Workers are daemon threads, so none ever outlives the interpreter.
     """
     concurrency = max(1, min(int(concurrency), max_concurrency))
     scope = list(hosts)
     scope_size = len(scope)
     if host_budget is not None:
-        attempt = scope[:max(0, int(host_budget))]
-        overflow = scope[max(0, int(host_budget)):]
+        hb = max(0, int(host_budget))
+        attempt, overflow = scope[:hb], scope[hb:]
     else:
         attempt, overflow = scope, []
 
-    outcomes: list[HostOutcome] = []
-    queue = deque(attempt)
-    in_flight: dict[Any, tuple[str, float]] = {}       # future -> (host, submit_time)
+    sem = threading.BoundedSemaphore(concurrency)
+    results: dict[str, HostOutcome] = {}
+    lock = threading.Lock()
+    workers: list[tuple[str, threading.Thread, float]] = []
+    not_launched: list[str] = []
     start = clock()
     halted = False
-    submitted = 0
 
-    def _budget_spent() -> bool:
-        return wall_budget is not None and (clock() - start) >= wall_budget
+    def _remaining_wall() -> Optional[float]:
+        return None if wall_budget is None else max(0.0, wall_budget - (clock() - start))
 
-    executor = _cf.ThreadPoolExecutor(max_workers=concurrency)
-    try:
-        while queue or in_flight:
-            # Top up the in-flight set up to the concurrency cap, unless the wall
-            # budget is already spent (then stop scheduling new work).
-            while queue and len(in_flight) < concurrency:
-                if _budget_spent():
-                    halted = True
-                    break
-                host = queue.popleft()
-                fut = executor.submit(_safe_audit, auditor, host)
-                in_flight[fut] = (host, clock())
-                submitted += 1
-            if not in_flight:
-                break
+    def worker(host: str, deadline: float) -> None:
+        try:
+            oc = _safe_audit(auditor, host, deadline)
+            with lock:
+                results[host] = oc
+        finally:
+            sem.release()
 
-            # Wait for the next completion, bounded by the soonest per-host
-            # deadline and the remaining wall budget.
-            now = clock()
-            wait_timeout = min(per_host_deadline - (now - t)
-                               for (_h, t) in in_flight.values())
-            if wall_budget is not None:
-                wait_timeout = min(wait_timeout, wall_budget - (now - start))
-            wait_timeout = max(0.0, wait_timeout)
-            done, _ = _cf.wait(list(in_flight), timeout=wait_timeout,
-                               return_when=_cf.FIRST_COMPLETED)
-            for fut in done:
-                host, _t = in_flight.pop(fut)
-                try:
-                    outcomes.append(fut.result())
-                except Exception:                       # noqa: BLE001 - fail-closed
-                    outcomes.append(HostOutcome(host, "inconclusive",
-                                                error_code="host_error"))
+    for idx, host in enumerate(attempt):
+        rem = _remaining_wall()
+        if rem is not None and rem <= 0:
+            halted, not_launched = True, attempt[idx:]
+            break
+        # Acquire a concurrency slot. It frees within ``per_host_deadline`` since
+        # the work is deadline-bounded; the finite wait means a stuck worker can
+        # never hang the scheduler -- it just halts the run (fail-closed).
+        slot_wait = per_host_deadline + _SLOT_GRACE
+        if rem is not None:
+            slot_wait = min(slot_wait, rem)
+        if not sem.acquire(timeout=max(0.0, slot_wait)):
+            halted, not_launched = True, attempt[idx:]
+            break
+        # This host's deadline: the per-host deadline, tightened to the remaining
+        # wall budget so a late launch cannot overrun the global budget.
+        rem = _remaining_wall()
+        deadline = per_host_deadline if rem is None else max(0.0, min(per_host_deadline, rem))
+        t = threading.Thread(target=worker, args=(host, deadline), daemon=True,
+                             name=f"fleet-privesc-{idx}")
+        workers.append((host, t, clock()))
+        t.start()
 
-            # Expire per-host-deadline overruns (abandon the worker thread).
-            now = clock()
-            for fut in list(in_flight):
-                host, t = in_flight[fut]
-                if (now - t) >= per_host_deadline:
-                    fut.cancel()
-                    outcomes.append(HostOutcome(host, "inconclusive",
-                                                error_code="per_host_timeout"))
-                    in_flight.pop(fut)
+    # Drain: hard-join each launched worker, bounded by its own deadline from its
+    # launch. A worker that overruns is coded per_host_timeout and left as a
+    # daemon (the real work is a subprocess the deadline already bounds, so in
+    # practice it has returned) -- run_fleet always returns promptly.
+    for host, t, launched_at in workers:
+        join_to = per_host_deadline - (clock() - launched_at)
+        t.join(timeout=max(0.0, join_to))
+        if t.is_alive():
+            halted = True
+            with lock:
+                results.setdefault(host, HostOutcome(host, "inconclusive",
+                                                     error_code="per_host_timeout"))
 
-            # Global wall budget: halt cleanly -- drain in-flight + queue as coded.
-            if _budget_spent():
-                halted = True
-                for fut in list(in_flight):
-                    host, _t = in_flight.pop(fut)
-                    code = "budget_exhausted" if fut.cancel() else "per_host_timeout"
-                    outcomes.append(HostOutcome(host, "inconclusive", error_code=code))
-                while queue:
-                    outcomes.append(HostOutcome(queue.popleft(), "inconclusive",
-                                                error_code="budget_exhausted"))
-                break
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-    # Anything still queued (only possible on an early break) + the host-budget
-    # overflow are fail-closed coded, so every scoped host has exactly one outcome.
-    for host in list(queue):
+    outcomes: list[HostOutcome] = []
+    for host, _t, _at in workers:                       # launched hosts
+        with lock:
+            outcomes.append(results.get(host)
+                            or HostOutcome(host, "inconclusive",
+                                           error_code="per_host_timeout"))
+    for host in not_launched:                            # wall budget tripped
         outcomes.append(HostOutcome(host, "inconclusive", error_code="budget_exhausted"))
-    for host in overflow:
+    for host in overflow:                                # host-count budget tripped
         outcomes.append(HostOutcome(host, "inconclusive", error_code="budget_exhausted"))
 
-    stats = FleetRunStats(scope_size=scope_size, hosts_submitted=submitted,
+    stats = FleetRunStats(scope_size=scope_size, hosts_submitted=len(workers),
                           halted=halted, wall_elapsed=clock() - start,
                           concurrency_cap=concurrency)
     return outcomes, stats
@@ -409,9 +414,16 @@ def scalar_score(vc: VectorClass) -> int:
             + min(vc.affected_host_count, 9_999))
 
 
-def class_entry(vc: VectorClass, *, drilldown_hosts: int) -> dict:
-    """Serialize one vector class to a coded, public-safe dict (capped drill-down)."""
-    hosts = vc.affected_hosts[:max(0, drilldown_hosts)]
+def class_entry(vc: VectorClass, *, drilldown_hosts: Optional[int]) -> dict:
+    """Serialize one vector class to a coded, public-safe dict.
+
+    ``drilldown_hosts`` caps the affected-host list (the compact PUBLIC view);
+    pass ``None`` for the registry-owned findings.json so EVERY affected host is
+    enumerated with no silent truncation (HIGH-2) -- host ids are operator-
+    supplied and non-secret.
+    """
+    hosts = (list(vc.affected_hosts) if drilldown_hosts is None
+             else vc.affected_hosts[:max(0, drilldown_hosts)])
     return {
         "class_id": vc.class_id,
         "os": vc.os,
@@ -434,7 +446,8 @@ def rank_classes(clusters: dict[tuple, VectorClass], *,
     return sorted(clusters.values(), key=rank_score, reverse=True)
 
 
-def build_signal(outcomes: Sequence[HostOutcome], *, top_n: int, drilldown_hosts: int,
+def build_signal(outcomes: Sequence[HostOutcome], *, top_n: int,
+                 drilldown_hosts: Optional[int],
                  rank_score: Callable[[VectorClass], Any] = default_rank_score) -> dict:
     """Fold per-host coded vectors into the de-noised, ranked operator signal view.
 

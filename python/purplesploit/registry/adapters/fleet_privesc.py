@@ -48,7 +48,11 @@ _DEFAULT_TOP_N = 25                       # ranked signal classes surfaced publi
 _TOP_N_CEIL = 500
 _DEFAULT_DRILLDOWN = 20                   # affected hosts listed per class (public)
 _DRILLDOWN_CEIL = 500
-_FINDINGS_DRILLDOWN = 1000                # richer drill-down in the findings reference
+# privesc-enum runs its nxc transport with a subprocess hard timeout of
+# ``overall_deadline + 30`` (aranum.py). To make a fleet worker thread RETURN
+# within its per-host deadline (HIGH-1), cap the forwarded overall_deadline to
+# ``deadline - _NXC_SUBPROCESS_SLACK`` so the subprocess is killed by then.
+_NXC_SUBPROCESS_SLACK = 30
 
 
 def _fleet_schema() -> list[CanonicalParamSpec]:
@@ -184,15 +188,26 @@ class FleetPrivescProvider(CapabilityProvider):
 
     # -- per-host audit -------------------------------------------------------
     def _audit_one(self, host: str, runtime: Runtime, cred: dict,
-                   privesc_inputs: dict) -> _fleet.HostOutcome:
+                   privesc_inputs: dict, deadline: float) -> _fleet.HostOutcome:
         """Audit one host by driving the real ``aranum/privesc-enum`` (default),
-        or the injected fake privesc-capability. Fail-closed is the engine's job;
-        this still never raises a secret-bearing exception upward."""
+        or the injected fake privesc-capability. ``deadline`` is the engine's
+        per-host budget: it BOUNDS THE WORK so the worker thread RETURNS within it
+        (HIGH-1) -- the forwarded ``overall_deadline`` is capped so privesc's nxc
+        subprocess (timeout ``overall + 30``) is killed by the deadline. Fail-
+        closed is the engine's job; this never raises a secret-bearing exception."""
         if self._host_auditor is not None:
-            return self._host_auditor(host, runtime, cred, privesc_inputs)
+            return self._host_auditor(host, runtime, cred, privesc_inputs, deadline)
+        inputs = dict(privesc_inputs)
+        cap = max(1, int(deadline) - _NXC_SUBPROCESS_SLACK)
+        overall = min(int(inputs.get("overall_deadline")
+                          or _aranum._DEFAULT_OVERALL_DEADLINE), cap)
+        inputs["overall_deadline"] = overall
+        inputs["per_script_deadline"] = min(int(inputs.get("per_script_deadline")
+                                                or _aranum._DEFAULT_PER_SCRIPT_DEADLINE),
+                                            overall)
         provider = _aranum.AranumPrivescEnumProvider()
         prepared = provider.prepare(runtime, {"host": host}, cred)
-        result = prepared.submit(dict(privesc_inputs))
+        result = prepared.submit(inputs)
         return _outcome_from_privesc_result(result, host)
 
     # -- run ------------------------------------------------------------------
@@ -230,7 +245,8 @@ class FleetPrivescProvider(CapabilityProvider):
         top_n = _clamp(values.get("top_n"), _DEFAULT_TOP_N, 0, _TOP_N_CEIL)
         drilldown = _clamp(values.get("drilldown_hosts"), _DEFAULT_DRILLDOWN, 0, _DRILLDOWN_CEIL)
 
-        auditor = lambda h: self._audit_one(h, runtime, host_cred, privesc_inputs)  # noqa: E731
+        auditor = lambda h, deadline: self._audit_one(  # noqa: E731
+            h, runtime, host_cred, privesc_inputs, deadline)
         run_kwargs = dict(concurrency=concurrency, per_host_deadline=per_host_deadline,
                           wall_budget=wall_budget, host_budget=host_budget)
         if self._clock is not None:
@@ -255,9 +271,10 @@ class FleetPrivescProvider(CapabilityProvider):
                  budget=None) -> JobResult:
         agg = _fleet.build_signal(outcomes, top_n=top_n, drilldown_hosts=drilldown,
                                   rank_score=self._rank_score)
-        # Richer coded drill-down for the registry-owned findings reference.
-        full = _fleet.build_signal(outcomes, top_n=_TOP_N_CEIL,
-                                   drilldown_hosts=_FINDINGS_DRILLDOWN,
+        # The registry-owned findings.json is the FULL coded drill-down: every
+        # vector class, each enumerating EVERY affected host (drilldown_hosts=None,
+        # no truncation -- HIGH-2). Host ids are operator-supplied + non-secret.
+        full = _fleet.build_signal(outcomes, top_n=0, drilldown_hosts=None,
                                    rank_score=self._rank_score)
 
         status_counts: dict[str, int] = {}
