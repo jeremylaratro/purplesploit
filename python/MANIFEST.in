@@ -1,5 +1,9 @@
 include LICENSE README.md pyproject.toml setup.py
 recursive-include purplesploit *.py *.json *.html *.css *.js *.jinja2
 recursive-include scripts *.py
+# Vendored aranum tree (S5): include every file type the copied tree carries
+# (.sh/.ps1/.bat/.md/.txt/.xml/VERSION/LICENSE + dotless names) in the SDIST so an
+# sdist->wheel build is complete. The global-exclude below still drops bytecode.
+recursive-include purplesploit/vendor/aranum *
 prune tests
 global-exclude __pycache__ *.py[cod] .coverage

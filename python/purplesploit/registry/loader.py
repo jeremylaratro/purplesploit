@@ -13,6 +13,8 @@ from .registry import CapabilityRegistry
 from .adapters.executor_adapter import ExecutorCapabilityAdapter
 from .adapters.module_adapter import ModuleCapabilityAdapter
 from .adapters.aranum_spike import AranumEnumCapabilityAdapter
+from .adapters.aranum import (AranumNetworkEnumProvider,
+                              AranumPrivescEnumProvider)
 
 
 def register_validation_executors(registry: CapabilityRegistry) -> int:
@@ -43,6 +45,18 @@ def register_aranum_spike(registry: CapabilityRegistry) -> int:
     return 1
 
 
+def register_aranum(registry: CapabilityRegistry) -> int:
+    """Register the REAL, secret-safe vendored-aranum capabilities (S5).
+
+    Two 'aranum' surface_kind capabilities: the network-enum orchestrator
+    (findings-by-reference) and the single-host read-only privesc enumeration
+    over nxc ssh/winrm. This supersedes the throwaway ``register_aranum_spike``.
+    """
+    registry.register(AranumNetworkEnumProvider())
+    registry.register(AranumPrivescEnumProvider())
+    return 2
+
+
 def build_registry(framework=None, *, include_validation: bool = True,
                    include_modules: bool = True, include_aranum: bool = False,
                    discover: bool = True) -> CapabilityRegistry:
@@ -51,10 +65,11 @@ def build_registry(framework=None, *, include_validation: bool = True,
     ``framework`` (a live core ``Framework``) is required to register modules;
     when ``discover`` is set and no modules are loaded yet, they are discovered.
 
-    BLOCKER-2 (round 3): the aranum provider is a THROWAWAY spike whose contract
-    fit is already validated + documented. It is NOT registered by default, so the
-    S1 foundation ships no leaky provider. S5 builds the real, secret-safe aranum
-    provider. Pass ``include_aranum=True`` only to exercise the spike explicitly.
+    aranum (S5): the REAL, secret-safe vendored-aranum capabilities
+    (``aranum/network-enum`` + ``aranum/privesc-enum``) are registered only when
+    ``include_aranum=True`` -- the default build still ships NO ``aranum`` surface
+    (BLOCKER-2), so a surface opts in explicitly. The throwaway spike remains
+    reachable via ``register_aranum_spike`` for the S1 contract-slice test only.
     """
     registry = CapabilityRegistry()
     if include_validation:
@@ -64,5 +79,5 @@ def build_registry(framework=None, *, include_validation: bool = True,
             framework.discover_modules()
         register_framework_modules(registry, framework)
     if include_aranum:
-        register_aranum_spike(registry)
+        register_aranum(registry)
     return registry
