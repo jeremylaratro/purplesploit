@@ -141,7 +141,8 @@ def test_dashboard_shell_embeds_no_literal_token_or_secret(client):
     # is the explicit, authenticated action; the value comes from the API, not the HTML.)
     body = client.get("/").text
     import re
-    assert "'Bearer '+token()" in body                        # token supplied at runtime
+    assert "'Bearer '+t" in body                              # token concatenated at runtime...
+    assert "if(t) hd['Authorization']" in body                # ...and only when one was entered
     assert not re.search(r"Bearer [A-Za-z0-9]{8,}", body)     # no hardcoded token in the shell
 
 

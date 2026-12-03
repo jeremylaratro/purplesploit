@@ -1,6 +1,7 @@
 """Operator dashboard (S3) for the validation web service — a single self-contained
 HTML page. It is the UI shell only (no secrets); the JS calls the token-protected
-`/api/v1/validation/*` API with the operator's API token. Served at ``GET /`` by
+`/api/v1/validation/*` API (with the operator's API token only when the server runs
+secure; the default is insecure / no token). Served at ``GET /`` by
 ``validation_api.build_validation_app`` behind a UI-friendly CSP.
 
 Here an operator sets ALL the validation run arguments (domain, DC IP, identity,
@@ -57,8 +58,8 @@ DASHBOARD_HTML = """<!doctype html>
 <div class="wrap">
   <div class="side">
     <h2>Connection</h2>
-    <label>API token</label>
-    <input id="token" type="password" placeholder="printed when you launch the server">
+    <label>API token <span class="muted">(optional: only if the server runs --secure)</span></label>
+    <input id="token" type="password" placeholder="leave blank unless --secure">
     <h2>Engagement</h2>
     <div class="row"><div><label>Domain</label><input id="domain" placeholder="corp.local"></div>
       <div><label>DC IP</label><input id="dc_ip" placeholder="10.0.0.10"></div></div>
@@ -119,9 +120,9 @@ function loadEng(){
     Object.keys(e).forEach(k=>{if($(k)!=null)$(k).value=e[k];});}catch(_){}
 }
 async function api(path,method,body){
-  const t=token(); if(!t){ throw new Error('enter the API token first'); }
-  const r=await fetch('/api/v1/validation'+path,{method:method||'GET',
-    headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},
+  // Token is OPTIONAL: sent when present, omitted when the server runs insecure (default).
+  const t=token(); const hd={'Content-Type':'application/json'}; if(t) hd['Authorization']='Bearer '+t;
+  const r=await fetch('/api/v1/validation'+path,{method:method||'GET',headers:hd,
     body:body?JSON.stringify(body):undefined});
   const text=await r.text(); let data; try{data=JSON.parse(text);}catch(_){data=text;}
   if(!r.ok){ const d=(data&&data.detail)||(data&&data.reason)||text||('HTTP '+r.status);
@@ -209,7 +210,8 @@ async function runJob(tech, body){
 function logLine(t){ const l=$('joblog'); if(l) l.textContent += t+'\\n'; }
 async function streamJob(jid, tech){
   try{
-    const resp=await fetch('/api/v1/validation/jobs/'+jid+'/stream',{headers:{'Authorization':'Bearer '+token()}});
+    const sh={}; const st=token(); if(st) sh['Authorization']='Bearer '+st;
+    const resp=await fetch('/api/v1/validation/jobs/'+jid+'/stream',{headers:sh});
     const rd=resp.body.getReader(), dec=new TextDecoder(); let buf='';
     while(true){ const r=await rd.read(); if(r.done) break; buf+=dec.decode(r.value,{stream:true});
       let i; while((i=buf.indexOf('\\n\\n'))>=0){ handleFrame(buf.slice(0,i),jid); buf=buf.slice(i+2); } }
@@ -230,7 +232,9 @@ function showGate(jid,msg){ const g=$('jobgate'); if(!g) return;
 async function decide(jid,ok){ try{ await api('/jobs/'+jid+'/approve','POST',{approve:ok});
   $('jobgate').innerHTML='<span class="muted">'+(ok?'approved':'denied')+'</span>'; }catch(e){ setStatus(e.message);} }
 function finishJob(s,tech){ setStatus(s.status);
-  const r=(s.result||{}); renderRun({technique:tech, receipt:(r.receipt||{})}); }
+  const r=(s.result||{}); renderRun({technique:tech, receipt:(r.receipt||{})});
+  // A failed job has no result: show the REAL failure message (not a blank INCONCLUSIVE).
+  if(s.error){ $('out').insertAdjacentHTML('beforeend','<div class="card bad">! '+E(s.error)+'</div>'); } }
 loadEng();
-if(token()) loadTechniques();
+loadTechniques();   // read-only metadata: loads with or without a token
 </script></body></html>"""

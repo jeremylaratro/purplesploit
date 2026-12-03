@@ -18,6 +18,7 @@ in S1.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -55,6 +56,37 @@ def _public_receipt(receipt: dict) -> dict:
     if not isinstance(receipt, dict):
         return receipt
     return {k: v for k, v in receipt.items() if not str(k).startswith("_")}
+
+
+# A credential selector (the --as-cred grammar): a principal, principal@domain, or a
+# zero-based credential-store index. A blank principal ("@corp.local") is NOT valid.
+_SELECTOR_RE = re.compile(r"(?:\d+|[^@\s\\/]+(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?)")
+_SECRET_FIELDS = ("password", "nt_hash", "aes_key")
+
+
+def _as_cred_selector(body: dict) -> str:
+    """Validate the proposal credential selector BEFORE any scan runs or proposal is
+    written. Raises ValueError (-> HTTP 422) for a missing / unresolvable selector, e.g.
+    a blank username turned into the literal ``@corp.local``."""
+    selector = body.get("as_cred")
+    if not isinstance(selector, str) or not selector.strip():
+        raise ValueError("as_cred_required: proposals need a credential selector "
+                         "(user, user@domain, or a credential-store index)")
+    selector = selector.strip()
+    if not _SELECTOR_RE.fullmatch(selector):
+        raise ValueError(f"as_cred_unresolved: {selector!r} is not a valid credential selector "
+                         "(is the username blank?); use user, user@domain, or a store index")
+    return selector
+
+
+def _auth_warnings(body: dict) -> list[str]:
+    """Non-fatal operator warnings about the identity the run will actually use."""
+    username = str(body.get("username") or "").strip()
+    has_secret = any(body.get(k) for k in _SECRET_FIELDS) or bool(body.get("use_kerberos_cache"))
+    if username and not has_secret:
+        return [f"username {username!r} was given with an empty secret: the run is "
+                "UNAUTHENTICATED (results differ from an authenticated run)"]
+    return []
 
 
 class ValidationService:
@@ -104,19 +136,25 @@ class ValidationService:
     # ---- discover (read-only) -------------------------------------------------
     def discover(self, body: dict) -> dict:
         cfg = self._config(body, subdir="discover")
-        orch = ValidationOrchestrator(cfg, confirmer=AutoConfirm())
         targets = body.get("targets") or []
         if not isinstance(targets, list):
             raise ValueError("targets must be a list")
+        # Reject an unresolvable selector up front (M4): nothing runs, nothing is written.
+        selector = _as_cred_selector(body) if body.get("proposals") else None
+        orch = ValidationOrchestrator(cfg, confirmer=AutoConfirm())
         report = orch.discover(
             targets,
             exploit=False,                          # S1: discovery is strictly read-only
             allow_destructive=False,
-            proposal_selector=body.get("as_cred") if body.get("proposals") else None,
+            proposal_selector=selector,
             scope_domain=body.get("scope_domain"),
             bloodhound_source=body.get("bloodhound_zip"),
             bloodhound_rescan=bool(body.get("bloodhound_rescan")))
-        return _public_receipt(report)
+        report = _public_receipt(report)
+        warnings = _auth_warnings(body)
+        if warnings and isinstance(report, dict):
+            report["warnings"] = warnings
+        return report
 
     # ---- run one technique (sync in S1; streamed via a job in S2) --------------
     def run_technique(self, technique: str, body: dict, job=None) -> dict:
@@ -165,7 +203,11 @@ class ValidationService:
         technique = (technique or "").upper()
         if not is_implemented(technique):      # validate up front -> 404, not a failed job
             raise KeyError(f"unknown or unimplemented technique: {technique}")
-        return self.jobs.submit(technique, lambda job: self.run_technique(technique, body, job=job))
+        # Known secret values from this request are scrubbed from a failed job's error text.
+        redact = [str(body[k]) for k in _SECRET_FIELDS
+                  if isinstance(body, dict) and body.get(k)]
+        return self.jobs.submit(technique, lambda job: self.run_technique(technique, body, job=job),
+                                redact=redact)
 
     # ---- authenticated secret reveal (D3) -------------------------------------
     def reveal_credential(self, body: dict) -> dict:
@@ -254,7 +296,7 @@ class ValidationService:
                 continue
             s = job.snapshot()
             out.append({"id": s["id"], "technique": s["technique"], "status": s["status"],
-                        "created_at": s["created_at"]})
+                        "created_at": s["created_at"], "error": s["error"]})
         out.sort(key=lambda j: j["created_at"], reverse=True)
         return {"jobs": out}
 
@@ -379,10 +421,24 @@ def create_validation_router(service: ValidationService) -> APIRouter:
 def build_validation_app(*, api_token: Optional[str] = None,
                          data_dir: str | Path | None = None,
                          allowed_origins: tuple[str, ...] | None = None,
-                         security=None) -> FastAPI:
-    """Build the validation web service app. Reuses the services security layer for
-    token auth + localhost CORS. Pass ``security`` to inject (tests); otherwise one is
-    built from ``api_token`` (env ``PURPLESPLOIT_API_TOKEN``)."""
+                         security=None,
+                         insecure: Optional[bool] = None,
+                         bind_host: Optional[str] = None) -> FastAPI:
+    """Build the validation web service app.
+
+    Default is INSECURE (no API token, no Origin/CSRF guard) per the owner directive for
+    web surfaces; auth is re-enabled by an explicit ``api_token`` / injected ``security``
+    / ``PURPLESPLOIT_API_TOKEN`` / ``PURPLESPLOIT_SECURE=1`` (see
+    :func:`purplesploit.services.security.resolve_insecure`) or ``insecure=False``. In
+    secure mode the services security layer provides token auth + localhost CORS; pass
+    ``security`` to inject (tests). ``bind_host`` is accepted for Origin matching (the
+    port is always ignored)."""
+    from purplesploit.services.security import resolve_insecure
+    if security is not None:
+        insecure = False                          # an injected security layer always wins
+    elif insecure is None:
+        insecure = False if api_token else resolve_insecure()
+    insecure = bool(insecure)
     root = Path(data_dir or os.getenv("PURPLESPLOIT_DATA_DIR", ".data"))
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
@@ -393,6 +449,7 @@ def build_validation_app(*, api_token: Optional[str] = None,
 
     app = FastAPI(title="PurpleSploit validation web service", version="1")
     app.state.validation = service
+    app.state.insecure = insecure
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():
@@ -400,11 +457,14 @@ def build_validation_app(*, api_token: Optional[str] = None,
 
     @app.get("/readyz", include_in_schema=False)
     def readyz():
-        return {"status": "ready", "techniques": len(IMPLEMENTED)}
+        return {"status": "ready", "techniques": len(IMPLEMENTED),
+                "auth": "none" if insecure else "token"}
 
     app.include_router(create_validation_router(service))
 
-    if security is None:
+    if insecure:
+        security = None          # no token, no Origin / CSRF guard (lab opt-out)
+    elif security is None:
         api_token = api_token or os.getenv("PURPLESPLOIT_API_TOKEN")
         if not api_token:
             raise RuntimeError("PURPLESPLOIT_API_TOKEN is required")
@@ -417,7 +477,9 @@ def build_validation_app(*, api_token: Optional[str] = None,
                 "PURPLESPLOIT_ALLOWED_ORIGINS", "http://localhost,http://127.0.0.1"
             ).split(",") if item.strip())
         security = ApplicationSecurity(
-            SecurityConfig(allowed_origins=origins), TokenAuthority(api_token),
+            SecurityConfig(allowed_origins=origins,
+                           allowed_hosts=(bind_host,) if bind_host else ()),
+            TokenAuthority(api_token),
             audit=SecurityAuditLog(root / "validation-security-audit.jsonl"))
 
     if security is not None:
@@ -447,11 +509,33 @@ def build_validation_app(*, api_token: Optional[str] = None,
     return app
 
 
-def main():
+def main(argv=None):
+    import argparse
     import uvicorn
-    host = os.getenv("PURPLESPLOIT_HOST", "127.0.0.1")
-    port = int(os.getenv("PURPLESPLOIT_VALIDATION_PORT", "5100"))
-    uvicorn.run(build_validation_app(), host=host, port=port, log_level="info")
+    from purplesploit.services.security import resolve_insecure, warn_insecure
+    parser = argparse.ArgumentParser(
+        prog="purplesploit-validate-web",
+        description="PurpleSploit validation web service + operator dashboard.")
+    parser.add_argument("--host", default=os.getenv("PURPLESPLOIT_HOST", "127.0.0.1"),
+                        help="bind host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int,
+                        default=int(os.getenv("PURPLESPLOIT_VALIDATION_PORT", "5100")),
+                        help="bind port (default 5100)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--secure", action="store_true",
+                      help="require an API token (PURPLESPLOIT_API_TOKEN, >=16 chars); "
+                           "default is INSECURE: no token, lab use only")
+    mode.add_argument("--insecure", action="store_true",
+                      help="run with no token (already the default; overrides a token in the env)")
+    args = parser.parse_args(argv)
+    insecure = resolve_insecure(secure=args.secure, insecure=args.insecure)
+    try:
+        app = build_validation_app(insecure=insecure, bind_host=args.host)
+    except RuntimeError as exc:
+        parser.exit(2, f"error: {exc}\n")
+    if insecure:
+        warn_insecure(args.host, args.port, "validation web service")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 
 if __name__ == "__main__":

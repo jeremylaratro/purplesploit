@@ -23,6 +23,21 @@ from purplesploit.validation.executors.base import DestructiveConfirmationProvid
 
 TERMINAL = {"complete", "failed", "cancelled"}
 _GATE_TIMEOUT_S = 900          # a gate left unanswered this long is auto-denied (fail-closed)
+_ERROR_MAX = 400               # cap on the failure message surfaced to the browser
+
+
+def _safe_error(exc: BaseException, redact=()) -> str:
+    """``ClassName: message`` for a failed job, so the operator sees WHY it failed (not
+    just the exception class). Secret values the operator submitted are scrubbed, the
+    text is collapsed to one line and capped."""
+    msg = " ".join(str(exc).split())
+    for secret in redact:
+        if secret and len(secret) >= 3:
+            msg = msg.replace(secret, "***")
+    if len(msg) > _ERROR_MAX:
+        msg = msg[:_ERROR_MAX] + "..."
+    name = type(exc).__name__
+    return f"{name}: {msg}" if msg else name
 
 
 class _ProgressRunner:
@@ -63,6 +78,7 @@ class Job:
         self._gate_event = threading.Event()
         self._decision: Optional[bool] = None
         self._cancelled = False
+        self._redact: tuple[str, ...] = ()     # secret literals scrubbed from `error`
 
     # -- events ---------------------------------------------------------------
     def add_event(self, kind: str, message: str) -> None:
@@ -131,12 +147,14 @@ class ValidationJobs:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
-    def submit(self, technique: str, work: Callable[["Job"], dict]) -> Job:
+    def submit(self, technique: str, work: Callable[["Job"], dict],
+               redact=()) -> Job:
         """Run ``work(job)`` in a background thread. The ``work`` closure builds the
         orchestrator and should wrap its context with :class:`_ProgressRunner` and
         :class:`_WebDestructiveConfirmer` (via ``progress_runner`` /
         ``web_confirmer`` below), then return the public receipt."""
         job = Job(technique)
+        job._redact = tuple(str(r) for r in redact if r)
         with self._lock:
             self._jobs[job.id] = job
         t = threading.Thread(target=self._run, args=(job, work), daemon=True)
@@ -149,8 +167,9 @@ class ValidationJobs:
             receipt = work(job)
             job.result = receipt
             job.set_status("cancelled" if job._cancelled else "complete")
-        except Exception as exc:                 # never surface a secret-bearing message
-            job.error = type(exc).__name__
+        except Exception as exc:
+            # Surface the real (redacted, bounded) message, not just the class name.
+            job.error = _safe_error(exc, job._redact)
             job.set_status("failed")
         job.add_event("done", "finished")
 

@@ -27,6 +27,18 @@
       .hint{color:var(--text-muted);font-size:.8rem;margin-top:4px}
       .verdict{font-size:1.1rem;font-weight:700}
       .mut{color:var(--text-muted)}
+      /* stable layout: .container is a column-flex item with auto margins, so it sized to its
+         content and shifted whenever a wide table rendered; pin the width, let tables scroll
+         inside their card, and reserve the scrollbar gutter. */
+      html{scrollbar-gutter:stable}
+      .container{width:100%;min-width:0}
+      .card{min-width:0}
+      .tbl{overflow-x:auto;max-width:100%}
+      .tbl table{min-width:100%}
+      .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--border-color);
+        border-top-color:var(--primary-color);border-radius:50%;animation:vspin .7s linear infinite;vertical-align:-2px}
+      @keyframes vspin{to{transform:rotate(360deg)}}
+      #eng-warn:empty{display:none}
     </style>
 </head>
 <body>
@@ -52,7 +64,7 @@
       <div class="card">
         <div class="section-header"><h3>Engagement</h3><span id="status" class="mut"></span></div>
         <div class="vgrid">
-          <div class="field"><label>API token</label><input id="token" type="password" placeholder="PURPLESPLOIT_API_TOKEN"></div>
+          <div class="field"><label>API token <span class="mut">(optional)</span></label><input id="token" type="password" placeholder="only if the server runs --secure"></div>
           <div class="field"><label>Domain</label><input id="domain" placeholder="corp.local"></div>
           <div class="field"><label>DC IP</label><input id="dc_ip" placeholder="10.0.0.10"></div>
           <div class="field"><label>User</label><input id="user" placeholder="alice"></div>
@@ -60,6 +72,7 @@
           <div class="field"><label>Secret</label><input id="secret" type="password" placeholder="secret / LM:NT"></div>
           <div class="field"><label>DNS server</label><input id="dns_server" placeholder="(defaults to DC)"></div>
         </div>
+        <div id="eng-warn" class="hint warn" role="alert"></div>
         <div class="btnrow"><button class="btn btn-secondary" onclick="saveEng()">Save</button>
           <button class="btn btn-secondary" onclick="loadTechniques()">Load techniques</button></div>
       </div>
@@ -78,7 +91,7 @@
         <button class="btn btn-primary" onclick="doIoc()">Check</button></div><div id="ioc-out"></div></div></div>
 
       <div id="p-discover" class="panel"><div class="card"><div class="section-header"><h3>Discover</h3>
-        <button class="btn btn-primary" onclick="doDiscover()">Discover (read-only)</button></div>
+        <button class="btn btn-primary" id="btn-discover" onclick="doDiscover()">Discover (read-only)</button></div>
         <label class="mut"><input type="checkbox" id="proposals"> emit proposals (needs a credential)</label>
         <div id="discover-out"></div></div></div>
 
@@ -94,7 +107,7 @@
         <div id="run-out"></div></div></div>
 
       <div id="p-autopwn" class="panel"><div class="card"><div class="section-header"><h3>Autopwn — attack-path planner (dry run)</h3>
-        <button class="btn btn-primary" onclick="doAutopwn()">Plan</button></div>
+        <button class="btn btn-primary" id="btn-autopwn" onclick="doAutopwn()">Plan</button></div>
         <div class="hint">Read-only projection of the path to the goal from the current credential. Execution is CLI-gated.</div>
         <div id="autopwn-out"></div></div></div>
 
