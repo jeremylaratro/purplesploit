@@ -65,6 +65,23 @@ def test_non_obvious_trees_vendored():
     assert vendor.resource_exists("standalones", "jabber", "jabber-admin-api-probe.sh")
 
 
+# ------------------------------------------------------- MEDIUM: resolver containment
+def test_resource_refuses_traversal_and_absolute():
+    """MEDIUM (review 2): resource() must not let ``..`` / absolute components (e.g.
+    a tampered dispatchers.json script name) escape the vendor root."""
+    import pytest as _pytest
+    for bad in (("..", "..", "etc", "passwd"),
+                ("aranumtoolkit", "..", "..", "..", "etc", "passwd"),
+                ("/etc/passwd",),
+                ("standalones", "/etc/passwd")):
+        with _pytest.raises(ValueError):
+            vendor.resource(*bad)
+        assert vendor.resource_exists(*bad) is False      # folds to absent, never raises
+    # a legitimate in-tree path still resolves and stays under the root
+    p = vendor.resource("aranumtoolkit", "network", "dispatchers.json")
+    assert p.is_file() and p.resolve().is_relative_to(vendor.vendor_root().resolve())
+
+
 # ------------------------------------------------------- real build + install gate
 _PROJECT_DIR = Path(vendor.__file__).resolve().parents[3]   # .../python
 # build the SDIST via the setuptools backend (reliable); the WHEEL is built with
@@ -73,24 +90,25 @@ _BUILD_SDIST = (
     "import os,sys;os.chdir(sys.argv[1]);import setuptools.build_meta as b;"
     "sys.stdout.write(b.build_sdist(sys.argv[2])+'\\n')"
 )
-# dependency-free resolve probe (imports ONLY the vendor resolver).
+# Dependency-free resolve probe (imports ONLY the vendor resolver -- the registry
+# adapter pulls cryptography, which a --no-deps install lacks). The FULL required
+# closure is passed in from the parent as JSON argv[1], so the probe checks
+# exactly what network_enum_closure()+subsets contain (no under-checking drift).
 _PROBE = (
     "import json,sys;from purplesploit.vendor import aranum as v;"
-    "core=[('VERSION',),('LICENSE',),('VENDOR-SYNC.md',),"
-    "('aranumtoolkit','network','auto-enum.sh'),('aranumtoolkit','network','manifest.py'),"
-    "('aranumtoolkit','network','dispatchers.json'),('aranumtoolkit','network','finding-kb.json'),"
-    "('standalones','creds','default-creds-sweep.py'),"
-    "('standalones','jabber','jabber-admin-api-probe.sh')];"
-    "sub=[('standalones','linux',n) for n in ['sudo-enum.sh','suid-gtfobins.sh','writable-files.sh',"
-    "'cron-enum.sh','capabilities-enum.sh','host-posture.sh']]+"
-    "[('standalones','windows',n) for n in ['Get-ADCSMisconfig.ps1','Get-AlwaysInstallElevated.ps1',"
-    "'Get-ScheduledTasks.ps1','Get-ServiceMisconfig.ps1','Get-TokenPrivileges.ps1',"
-    "'Get-NamedPipes.ps1','Get-PetitPotamSignals.ps1','Get-PrintNightmare.ps1']];"
-    "disp=json.loads(v.resource('aranumtoolkit','network','dispatchers.json').read_text());"
-    "req=core+sub+[('aranumtoolkit','network',d['script']) for d in disp['dispatchers'] if d.get('script')];"
+    "req=json.loads(sys.argv[1]);"
     "miss=[r for r in req if not v.resource_exists(*r)];"
-    "sys.exit(0) if not miss else sys.stderr.write('MISSING '+repr(miss)) or sys.exit(3)"
+    "sys.stdout.write('CHECKED %d\\n'%len(req));"
+    "sys.exit(0) if not miss else (sys.stderr.write('MISSING '+repr(miss)) or sys.exit(3))"
 )
+
+
+def _full_required() -> list[list[str]]:
+    req = list(network_enum_closure())
+    req += [("LICENSE",), ("VENDOR-SYNC.md",)]        # licence/sync anchors too
+    for osn in ("linux", "windows"):
+        req += privesc_subset_resources(osn)
+    return [list(r) for r in req]
 
 
 def _mkvenv(path: Path):
@@ -106,28 +124,25 @@ _COPY_IGNORE = shutil.ignore_patterns(
 @pytest.mark.slow
 def test_wheel_and_sdist_build_install_resolve(tmp_path):
     """Build wheel+sdist offline from a CLEAN temp copy (no worktree pollution),
-    install each --no-deps into a throwaway venv, resolve from an unrelated cwd."""
+    install each --no-deps into a throwaway venv, resolve the FULL closure from an
+    unrelated cwd. This is a REAL gate: a build/install/resolve failure FAILS the
+    test (it only skips when not run from a source checkout)."""
     if not (_PROJECT_DIR / "pyproject.toml").is_file():
-        pytest.skip("project dir not located (running from an install, not a checkout)")
+        pytest.skip("not a source checkout (running from an install)")
+    required = _full_required()
+    required_json = json.dumps(required)
     # clean temp copy so repeated runs never leave stale build state in the worktree
     proj = tmp_path / "proj"
-    try:
-        shutil.copytree(_PROJECT_DIR, proj, ignore=_COPY_IGNORE)
-    except Exception as exc:                                # noqa: BLE001
-        pytest.skip(f"cannot stage a clean project copy: {exc}")
+    shutil.copytree(_PROJECT_DIR, proj, ignore=_COPY_IGNORE)
     dist = tmp_path / "dist"
     dist.mkdir()
-    try:
-        sd = subprocess.run([sys.executable, "-c", _BUILD_SDIST, str(proj), str(dist)],
-                            capture_output=True, text=True, timeout=600)
-        wl = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps",
-                             "--no-index", "--no-build-isolation", "-w", str(dist),
-                             str(proj)], capture_output=True, text=True, timeout=600)
-    except Exception as exc:                                # noqa: BLE001
-        pytest.skip(f"offline build unavailable: {exc}")
-    if sd.returncode != 0 or wl.returncode != 0:
-        pytest.skip(f"offline build failed (tooling): "
-                    f"{(sd.stderr + wl.stderr)[-400:]}")
+    sd = subprocess.run([sys.executable, "-c", _BUILD_SDIST, str(proj), str(dist)],
+                        capture_output=True, text=True, timeout=600)
+    assert sd.returncode == 0, f"sdist build failed: {sd.stderr[-600:]}"
+    wl = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-index",
+                         "--no-build-isolation", "-w", str(dist), str(proj)],
+                        capture_output=True, text=True, timeout=600)
+    assert wl.returncode == 0, f"wheel build failed: {wl.stderr[-600:]}"
     wheels = list(dist.glob("*.whl"))
     sdists = list(dist.glob("*.tar.gz"))
     assert wheels and sdists, f"build produced both a wheel and an sdist (got {sorted(dist.iterdir())})"
@@ -135,18 +150,15 @@ def test_wheel_and_sdist_build_install_resolve(tmp_path):
     for label, artifact, extra in (("wheel", wheels[0], []),
                                    ("sdist", sdists[0], ["--no-build-isolation"])):
         vpath = tmp_path / f"venv_{label}"
-        try:
-            py, pip = _mkvenv(vpath)
-            inst = subprocess.run(
-                [str(pip), "install", "--no-deps", "--no-index", *extra, str(artifact)],
-                capture_output=True, text=True, timeout=600)
-        except Exception as exc:                            # noqa: BLE001
-            pytest.skip(f"{label} venv/install unavailable: {exc}")
-        if inst.returncode != 0:
-            pytest.skip(f"{label} offline install failed (tooling): {inst.stderr[-400:]}")
-        # resolve from an UNRELATED cwd (tmp_path), not the project tree
-        probe = subprocess.run([str(py), "-c", _PROBE], cwd=str(tmp_path),
+        py, pip = _mkvenv(vpath)
+        inst = subprocess.run(
+            [str(pip), "install", "--no-deps", "--no-index", *extra, str(artifact)],
+            capture_output=True, text=True, timeout=600)
+        assert inst.returncode == 0, f"{label} offline install failed: {inst.stderr[-600:]}"
+        # resolve the full closure from an UNRELATED cwd (tmp_path), not the project tree
+        probe = subprocess.run([str(py), "-c", _PROBE, required_json], cwd=str(tmp_path),
                                capture_output=True, text=True, timeout=120)
         assert probe.returncode == 0, (
             f"{label}: aranum files did not resolve from an installed location: "
             f"{probe.stderr[-600:]}")
+        assert f"CHECKED {len(required)}" in probe.stdout     # the full closure was checked

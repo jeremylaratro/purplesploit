@@ -26,6 +26,13 @@ All resource paths resolve through the SINGLE resolver in
 ``purplesploit.vendor.aranum`` (``resource`` / ``resource_exists``), so the
 vendoring-static-path hazard stays in one place and a missing vendored file
 folds to a coded ``inconclusive`` rather than a crash.
+
+ACCEPTED LOCAL EXPOSURE (documented): nxc (NetExec) takes the ssh/winrm password
+via ``-p`` / the NT hash via ``-H`` on its own argv and offers no env/file
+single-secret input, so while nxc runs the secret is visible in the OPERATOR's
+local child-process argv. This is a local-host exposure only -- the secret never
+enters the PUBLIC envelope, the findings.json, or any remote/transported
+artifact (see ``_nxc_argv``). Revisit if nxc gains an env/file password input.
 """
 from __future__ import annotations
 
@@ -130,6 +137,30 @@ def privesc_subset_resources(os_name: str) -> list[tuple[str, ...]]:
     return [("standalones", os_name, s) for s in _PRIVESC_SUBSET.get(os_name, ())]
 
 
+# MEDIUM (review 2): the read-only guarantee is pinned by the EXACT bytes of the
+# audited subset scripts, not by a leaky write-op denylist (which misses `sed -i`,
+# interpreter writes, `Set-Service`, `sc.exe config`, ...). SHA-256 of each shipped
+# script at audit time; the regression test asserts the shipped bytes still match,
+# so ANY content change (upstream re-sync or tamper) forces an explicit re-audit
+# before the subset is trusted read-only again.
+PRIVESC_SUBSET_SHA256: dict[tuple[str, str], str] = {
+    ("linux", "sudo-enum.sh"): "19c3fccd66f95d88c6e6a93ba26b9a6be9a35fde00b291809827ae7387be28d6",
+    ("linux", "suid-gtfobins.sh"): "8c381b8cf25809aa7322ce66866144b520b91f97457ea939734516be214183ab",
+    ("linux", "writable-files.sh"): "825651536d6d1c6ddafd4c26a8873f43a0f1c8a638c5234fdc1776a79e290c70",
+    ("linux", "cron-enum.sh"): "d9badab7b9a5b3aa7fa9c2a72118b6e6360f6d07908a4a370a81332f7d73717f",
+    ("linux", "capabilities-enum.sh"): "91357aaa62653b8e6313c67e56902dee854f51bbf13dffb7ffe447732c11aab7",
+    ("linux", "host-posture.sh"): "b7c264990d352bce91ce7c827a22123d6ebd152d0cf966f091a098b2d3eb2458",
+    ("windows", "Get-ADCSMisconfig.ps1"): "40a677bd9a9adc9fd3741031512184734c1ead1e5e4becccf6ea9a20d3cd1150",
+    ("windows", "Get-AlwaysInstallElevated.ps1"): "4fa145f95f0bb468f7bcbccc5cadd11aba71cd9cebb85733aaeb05f57e7f2bfa",
+    ("windows", "Get-ScheduledTasks.ps1"): "2705b087c7908aa5fd8ddde6e53521063e2e04383aa69a56586a5917e6d6765b",
+    ("windows", "Get-ServiceMisconfig.ps1"): "f592d2a6559e6eb7b9523a80a5e4bcd3850c30c42b8e0b729d9c2b46bd8bf253",
+    ("windows", "Get-TokenPrivileges.ps1"): "52cb25743e53cc439cce7df38ff8b69501ee2ec28440343e47189a62385cea76",
+    ("windows", "Get-NamedPipes.ps1"): "77db8a4dfe90787b2eeb30e499fcb87ec6e8cdc1f5392916e839d36cafa7419e",
+    ("windows", "Get-PetitPotamSignals.ps1"): "289101ed501552f90391c35173d9aedf44320ecdb45ea54975a748853412a261",
+    ("windows", "Get-PrintNightmare.ps1"): "1cab6d9ec820766fdf10d798282e6fbed89b289c335cb98b9d15639ad83f6399",
+}
+
+
 # ====================================================================== bounds
 _DEFAULT_PER_SCRIPT_DEADLINE = 45      # seconds, remote `timeout` per script
 _DEFAULT_OVERALL_DEADLINE = 300        # seconds, whole remote wrapper
@@ -139,22 +170,81 @@ _MAX_BYTES_CEIL = 1_048_576
 
 # ====================================================================== marker parser
 # The read-only standalones emit section headers (``=== x ===`` / ``== x ==``) and
-# signal lines ([!!] critical, [!] warn, [+]/MARKER:/WRITABLE: info). We parse the
-# DECODED aranum output into coded vectors. PUBLIC content is script name (from the
-# allowlist), a sanitized section slug, severity, and an opaque vector id -- NEVER
-# the raw line (#4). The raw lines are kept privately.
+# signal lines ([!!] critical, [!] warn, [+]/MARKER:/WRITABLE: info).
+#
+# BLOCKER (review 2): the nonce authenticates nothing about the FRAME PRODUCER --
+# a hostile/compromised remote host (or odd script output) can emit a valid
+# nonce-framed section like ``=== <NT hash> ===``. So a section header is
+# PROVIDER-CONTROLLED free text and must NEVER reach the public artifact, and the
+# vector id must NEVER derive from it. Fix (same lesson as "allowlist values, not
+# just keys"): map an exact AUDITED (script, header) pair to a FIXED section code
+# baked from audited constants; collapse any unknown header to ``unknown``; derive
+# the opaque vector id from fixed codes + ordinals only. The only strings that can
+# appear in a public ``section`` are the baked codes below or ``unknown``.
 _RE_SECTION = re.compile(r"^\s*={2,}\s*(.+?)\s*={2,}\s*$")
 _RE_CRIT = re.compile(r"^\s*\[!!\]")
 _RE_WARN = re.compile(r"^\s*\[!\]")
 _RE_INFO = re.compile(r"^\s*(\[\+\]|MARKER:|WRITABLE:)")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
+SECTION_UNKNOWN = "unknown"
+SECTION_PREAMBLE = "preamble"
+
+# Audited, FIXED set of section headers each read-only subset script emits. The
+# codes are slugs of THESE audited constants (computed at import from source
+# literals, never from runtime provider text). Scripts with no ``=== header ===``
+# sections (e.g. suid-gtfobins.sh, host-posture.sh) are absent -> their hits carry
+# ``preamble``/``unknown``. A re-sync that changes headers updates this table
+# (the SHA-256 subset pins force the re-audit).
+_KNOWN_SECTION_HEADERS: dict[str, tuple[str, ...]] = {
+    "sudo-enum.sh": (
+        "sudo version", "sudo -l (no password)", "flags",
+        "gtfobins matches in allowed commands",
+        "wildcards / scripts in sudo allowed list (review for arg injection)"),
+    "writable-files.sh": (
+        "/etc sensitive", "/etc/systemd unit + drop-in files", "init scripts",
+        "writable dirs in path",
+        "world-writable files in /etc, /opt, /usr/local, /srv (top 50)",
+        "world-writable dirs (top 30)",
+        "files owned by current user in odd locations"),
+    "cron-enum.sh": (
+        "/etc/crontab", "/etc/cron.d/*", "/etc/cron.{hourly,daily,weekly,monthly}",
+        "/var/spool/cron/* (per-user)", "anacron",
+        "writable scripts referenced by cron",
+        "writable files in cron.{daily,hourly,weekly,monthly} (root-run)",
+        "at jobs + cron/at access control",
+        "cron command wildcard-injection candidates",
+        "systemd timers (modern cron)"),
+    "capabilities-enum.sh": (
+        "file capabilities (filesystem-wide)", "current process capabilities"),
+    "Get-ServiceMisconfig.ps1": (
+        "modifiable service binaries", "modifiable service registry keys",
+        "service dacl (sc.exe sdshow) - non-builtin"),
+}
+
+
+def _norm_header(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
 
 def _slug(text: str) -> str:
-    """Conservative section slug: lowercase alnum+dash, capped. Defensive scrub so
-    no free text / secret can ride in via a section header (#4)."""
+    """Slug a FIXED audited header into a stable code (alnum+dash, capped)."""
     s = _SLUG_RE.sub("-", (text or "").lower()).strip("-")
-    return s[:48] or "section"
+    return s[:48] or SECTION_UNKNOWN
+
+
+# (script, normalized audited header) -> baked code. VALUES are baked constants.
+_SECTION_CODE: dict[tuple[str, str], str] = {
+    (script, _norm_header(h)): _slug(h)
+    for script, headers in _KNOWN_SECTION_HEADERS.items()
+    for h in headers
+}
+
+
+def _section_code(script: str, raw_header: str) -> str:
+    """Map a provider-emitted header to a baked code, or ``unknown``. The return
+    is ALWAYS one of the baked codes or ``unknown`` -- never provider text."""
+    return _SECTION_CODE.get((script, _norm_header(raw_header)), SECTION_UNKNOWN)
 
 
 def _severity(line: str) -> Optional[str]:
@@ -170,17 +260,19 @@ def _severity(line: str) -> Optional[str]:
 def parse_markers(script: str, decoded_output: str) -> list[dict[str, str]]:
     """Parse one script's decoded output into coded vectors (public-safe).
 
-    Each vector: ``{vector_id, script, section, severity}``. ``vector_id`` is an
-    opaque, deterministic, NON-reversible id (sha256 of script|section|severity|
-    ordinal) -- it encodes no evidence text. No raw line is included.
+    Each vector: ``{vector_id, script, section, severity}``. ``script`` is from the
+    audited allowlist, ``section`` is a BAKED code or ``unknown`` (never the raw
+    header), ``severity`` is a fixed enum, and ``vector_id`` is an opaque,
+    deterministic, NON-reversible id (sha256 of script|section_code|severity|
+    ordinal) -- it encodes no evidence text and no raw header.
     """
     vectors: list[dict[str, str]] = []
-    section = "preamble"
+    section = SECTION_PREAMBLE
     ordinal = 0
     for raw in (decoded_output or "").splitlines():
         m = _RE_SECTION.match(raw)
         if m:
-            section = _slug(m.group(1))
+            section = _section_code(script, m.group(1))   # baked code or 'unknown'
             continue
         sev = _severity(raw)
         if sev is None:
@@ -198,12 +290,17 @@ def parse_markers(script: str, decoded_output: str) -> list[dict[str, str]]:
 _DONE = "__DONE__"
 
 
-def parse_framed(stdout: str, nonce: str) -> tuple[dict[str, dict], Optional[dict]]:
-    """Return ({script: {rc, output, truncated, max_bytes}}, done_or_None).
+# Record frame: <nonce>|<name>|<rc>|<trunc>|<base64(output)>
+# Terminator:   <nonce>|__DONE__|<count>|<truncated>
 
-    Accepts ONLY ``<nonce>|<name>|<rc>|<base64(output)>`` records and the
-    ``<nonce>|__DONE__|<count>|<truncated>`` terminator. A record whose base64
-    does not decode is dropped (never parsed as a finding).
+
+def parse_framed(stdout: str, nonce: str) -> tuple[dict[str, dict], Optional[dict]]:
+    """Return ({script: {rc, output, truncated}}, done_or_None).
+
+    Accepts ONLY ``<nonce>|<name>|<rc>|<trunc>|<base64(output)>`` records and the
+    ``<nonce>|__DONE__|<count>|<truncated>`` terminator. A record whose base64 does
+    not decode is dropped (never parsed as a finding). ``rc`` is the SCRIPT's
+    return code (not ``head``'s); ``trunc`` is the remote truncation flag.
     """
     records: dict[str, dict] = {}
     done: Optional[dict] = None
@@ -211,9 +308,9 @@ def parse_framed(stdout: str, nonce: str) -> tuple[dict[str, dict], Optional[dic
     for line in (stdout or "").splitlines():
         if marker not in line:
             continue
-        row = line.split(marker, 1)[1].strip()
+        row = line.split(marker, 1)[1].rstrip("\n")
         parts = row.split("|")
-        # terminator: <nonce>|__DONE__|<count>|<truncated>  (3 fields after nonce)
+        # terminator: __DONE__|count|truncated  (3 fields after the nonce marker)
         if len(parts) == 3 and parts[0] == _DONE:
             try:
                 count = int(parts[1])
@@ -222,10 +319,10 @@ def parse_framed(stdout: str, nonce: str) -> tuple[dict[str, dict], Optional[dic
             if parts[2] in {"true", "false"}:
                 done = {"count": count, "truncated": parts[2] == "true"}
             continue
-        # record: <nonce>|<name>|<rc>|<base64(output)>  (3 fields after nonce)
-        if len(parts) != 3 or parts[0] == _DONE:
+        # record: name|rc|trunc|b64  (4 fields after the nonce marker)
+        if len(parts) != 4 or parts[0] == _DONE:
             continue
-        name, rc_s, b64 = parts
+        name, rc_s, trunc_s, b64 = parts
         try:
             output = base64.b64decode(b64, validate=True).decode("utf-8", "replace")
         except (ValueError, UnicodeError):
@@ -234,20 +331,22 @@ def parse_framed(stdout: str, nonce: str) -> tuple[dict[str, dict], Optional[dic
             rc = int(rc_s)
         except ValueError:
             rc = None
-        # ``truncated`` is decided against the byte cap by the caller (_project),
-        # which knows max_bytes; default False here.
-        records[name] = {"rc": rc, "output": output, "truncated": False}
+        records[name] = {"rc": rc, "output": output,
+                         "truncated": trunc_s == "true"}
     return records, done
 
 
 # ====================================================================== wrappers
 def _linux_wrapper(scripts: dict[str, str], nonce: str, *,
                    per_deadline: int, overall_deadline: int, max_bytes: int) -> str:
-    """Build the base64-shipped Linux bash wrapper (one record per script).
+    """Build the Linux bash wrapper (runs under bash via the base64-shipped command).
 
-    Each script runs under ``timeout`` + ``head -c`` (remote bounds, #5); output
-    is base64'd into a nonce-framed record so no raw bytes are interpolated and
-    nxc's own lines are never confused for findings.
+    HIGH (review 2): each script is terminated at ``min(per_script, remaining
+    overall)`` via ``timeout -k`` (kills the child, not merely the local nxc),
+    the byte cap is enforced WHILE STREAMING via ``head -c`` (which SIGPIPEs the
+    child at the cap), and the record carries the SCRIPT's return code
+    (PIPESTATUS[1], not ``head``'s) plus a truncation flag. A field-5 frame keeps
+    rc/trunc machine-parseable.
     """
     lines = [
         "set -u",
@@ -258,14 +357,23 @@ def _linux_wrapper(scripts: dict[str, str], nonce: str, *,
         "C=0",
         "TR=false",
         "ST=$(date +%s)",
-        "emit(){ printf '%s|%s|%s|%s\\n' \"$N\" \"$1\" \"$2\" \"$3\"; }",
+        "US=$(printf '\\037')",   # real 0x1f byte: rc delimiter inside the capture
+        # frame: N|name|rc|trunc|b64out
+        "emit(){ printf '%s|%s|%s|%s|%s\\n' \"$N\" \"$1\" \"$2\" \"$3\" \"$4\"; }",
         "run1(){",
-        "  now=$(date +%s); [ $((now-ST)) -ge $OD ] && { TR=true; return; }",
-        "  src=$(printf %s \"$2\" | base64 -d 2>/dev/null)",
-        "  out=$(printf %s \"$src\" | timeout $PD bash 2>&1 | head -c $MB); rc=$?",
-        "  b=$(printf %s \"$out\" | base64 2>/dev/null | tr -d '\\n')",
-        "  emit \"$1\" \"$rc\" \"$b\"; C=$((C+1))",
-        "  [ ${#out} -ge $MB ] && TR=true",
+        "  nm=\"$1\"; b=\"$2\"; rem=$(( ST + OD - $(date +%s) ))",
+        "  if [ \"$rem\" -le 0 ]; then emit \"$nm\" 124 true \"\"; C=$((C+1)); TR=true; return; fi",
+        "  t=$PD; [ \"$rem\" -lt \"$t\" ] && t=$rem",
+        # stream through head -c (bounded memory + SIGPIPE kill at the cap); capture
+        # the SCRIPT rc via PIPESTATUS[1] = `timeout bash` (base64-d[0] via here-string
+        # | timeout bash[1] | head[2]), appended after the real 0x1f byte so it
+        # survives command substitution.
+        "  o=$(base64 -d <<<\"$b\" 2>/dev/null | timeout -k 2 \"$t\" bash 2>&1 | head -c \"$MB\"; printf '%s%s' \"$US\" \"${PIPESTATUS[1]}\")",
+        "  rc=${o##*\"$US\"}; o=${o%\"$US\"*}",
+        "  tr=false",
+        "  if [ \"${#o}\" -ge \"$MB\" ] || [ \"$rc\" = 124 ] || [ \"$rc\" = 137 ] || [ \"$rc\" = 141 ]; then tr=true; TR=true; fi",
+        "  e=$(printf '%s' \"$o\" | base64 2>/dev/null | tr -d '\\n')",
+        "  emit \"$nm\" \"$rc\" \"$tr\" \"$e\"; C=$((C+1))",
         "}",
     ]
     for name, b64 in scripts.items():
@@ -276,27 +384,55 @@ def _linux_wrapper(scripts: dict[str, str], nonce: str, *,
 
 def _windows_wrapper(scripts: dict[str, str], nonce: str, *,
                      per_deadline: int, overall_deadline: int, max_bytes: int) -> str:
-    """Build the PowerShell wrapper (one nonce-framed record per script)."""
+    """Build the PowerShell wrapper (one nonce-framed record per script).
+
+    HIGH (review 2): each script runs in a Start-Job child runspace bounded by
+    ``Wait-Job -Timeout min(per_script, remaining overall)``; on timeout the child
+    is KILLED with ``Stop-Job`` (not left to the local nxc timeout) and the record
+    carries rc=124 + trunc=true. Output over the byte cap is trimmed + flagged.
+    """
     header = (
-        f"$N='{nonce}'; $OD={overall_deadline}; $MB={max_bytes}; $C=0; $TR=$false;"
-        " $ST=[DateTime]::UtcNow;"
-        " function Emit($n,$r,$o){Write-Output ($N+'|'+$n+'|'+$r+'|'+$o)};"
+        f"$N='{nonce}'; $OD={overall_deadline}; $PD={per_deadline}; $MB={max_bytes};"
+        " $C=0; $TR=$false; $ST=[DateTime]::UtcNow;"
+        " function Emit($n,$r,$t,$o){Write-Output ($N+'|'+$n+'|'+$r+'|'+$t+'|'+$o)};"
         " function Run1($name,$b64){"
-        " if((([DateTime]::UtcNow-$ST).TotalSeconds) -ge $OD){$script:TR=$true;return};"
+        " $rem=$OD-[int]([DateTime]::UtcNow-$ST).TotalSeconds;"
+        " if($rem -le 0){Emit $name 124 'true' ''; $script:C++; $script:TR=$true; return};"
+        " $t=[Math]::Min($PD,$rem); $rc=0; $tr=$false; $raw='';"
         " try{"
         " $src=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64));"
-        " $raw=(& powershell -NoProfile -NonInteractive -Command $src 2>&1 | Out-String);"
-        " if($raw.Length -gt $MB){$raw=$raw.Substring(0,$MB);$script:TR=$true};"
+        " $j=Start-Job -ScriptBlock { param($s) & powershell -NoProfile -NonInteractive -Command $s 2>&1 | Out-String } -ArgumentList $src;"
+        " if($null -eq (Wait-Job $j -Timeout $t)){ Stop-Job $j; $rc=124; $tr=$true; $script:TR=$true }"
+        " else { $raw=[string](Receive-Job $j) };"
+        " Remove-Job $j -Force;"
+        " if($raw.Length -gt $MB){ $raw=$raw.Substring(0,$MB); $tr=$true; $script:TR=$true };"
         " $o=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw));"
-        " Emit $name '0' $o }catch{ Emit $name '1' '' }; $script:C++ };"
+        " Emit $name $rc ($tr.ToString().ToLower()) $o }"
+        " catch{ Emit $name 1 'true' '' }; $script:C++ };"
     )
     body = "".join(f" Run1 '{name}' '{b64}';" for name, b64 in scripts.items())
     footer = " Write-Output ($N+'|__DONE__|'+$C+'|'+$TR.ToString().ToLower());"
     return header + body + footer
 
 
+def _linux_command(wrapper: str) -> str:
+    """Ship the bash wrapper base64-encoded so it runs under bash (PIPESTATUS) and
+    no quoting/metachars leak into the remote shell."""
+    b = base64.b64encode(wrapper.encode("utf-8")).decode("ascii")
+    return f"echo {b} | base64 -d | bash"
+
+
 def _nxc_argv(os_name: str, host: str, cred: dict, command: str) -> list[str]:
-    """Build the nxc transport argv. SSH uses ``-x``; WinRM uses ``-X``."""
+    """Build the nxc transport argv. SSH uses ``-x``; WinRM uses ``-X``.
+
+    NOTE (accepted LOCAL exposure): NetExec (nxc) takes the password via ``-p`` /
+    the NT hash via ``-H`` on its OWN argv; it has no env/file single-secret input
+    for ssh/winrm. So while nxc runs, the secret is visible in the OPERATOR's local
+    child-process argv (e.g. to another local process reading /proc). This is a
+    local-host exposure only -- the secret never enters the registry's PUBLIC
+    envelope, the findings.json, or any transported/remote artifact. Documented
+    and accepted; revisit if nxc gains an env/file password input.
+    """
     proto = "winrm" if os_name == "windows" else "ssh"
     exec_flag = "-X" if os_name == "windows" else "-x"
     argv = ["nxc", proto, str(host)]
@@ -308,9 +444,9 @@ def _nxc_argv(os_name: str, host: str, cred: dict, command: str) -> list[str]:
         argv += ["-u", str(user)]
     nt_hash = cred.get("nt_hash") or cred.get("hash")
     if nt_hash:
-        argv += ["-H", str(nt_hash)]       # PRIVATE argv only
+        argv += ["-H", str(nt_hash)]       # PRIVATE argv only (local exposure, see above)
     elif cred.get("password") is not None:
-        argv += ["-p", str(cred["password"])]  # PRIVATE argv only
+        argv += ["-p", str(cred["password"])]  # PRIVATE argv only (local exposure, see above)
     argv += [exec_flag, command]
     return argv
 
@@ -606,8 +742,9 @@ class AranumPrivescEnumProvider(CapabilityProvider):
             command = _windows_wrapper(scripts_b64, nonce, per_deadline=per_deadline,
                                        overall_deadline=overall, max_bytes=max_bytes)
         else:
-            command = _linux_wrapper(scripts_b64, nonce, per_deadline=per_deadline,
+            wrapper = _linux_wrapper(scripts_b64, nonce, per_deadline=per_deadline,
                                      overall_deadline=overall, max_bytes=max_bytes)
+            command = _linux_command(wrapper)   # base64-shipped so it runs under bash
         argv = _nxc_argv(os_name, host, cred, command)
 
         # Transport. Local timeout is only a backstop; remote bounds are primary (#5).
@@ -633,25 +770,38 @@ class AranumPrivescEnumProvider(CapabilityProvider):
                                       private={"missing_tool": run.missing_tool})
 
         records, done = parse_framed(getattr(run, "stdout", "") or "", nonce)
-        # refine truncation using the byte cap
-        for name, rec in records.items():
-            rec["truncated"] = len(rec["output"].encode("utf-8", "replace")) >= max_bytes
 
+        # Only records for an EXPECTED (allowlisted) script are processed -- a
+        # record with a provider-chosen name is ignored, so a hostile host can
+        # neither inject a bogus vector nor inflate the completeness counts.
         vectors: list[dict[str, str]] = []
         raw_private: dict[str, str] = {}
+        present = []
         for name in expected_scripts:
             rec = records.get(name)
             if rec is None:
                 continue
+            present.append(rec)
             raw_private[name] = rec["output"]      # PRIVATE raw evidence (#4)
             vectors.extend(parse_markers(name, rec["output"]))
 
-        checks_run = len(records)
+        checks_run = len(present)
         checks_expected = len(expected_scripts)
-        truncated = any(r.get("truncated") for r in records.values())
+        # HIGH (review 2): truncation + per-record RC are decided from the FRAME the
+        # remote wrapper emits (the SCRIPT rc, not head's), not re-derived locally.
+        truncated = (any(r.get("truncated") for r in present)
+                     or bool(done and done.get("truncated")))
+        bad_rc = any(r.get("rc") != 0 for r in present)
         timed_out = bool(getattr(run, "timed_out", False))
-        # #3/#5: a lone hit never makes an incomplete run pass.
-        complete = (done is not None and checks_run >= checks_expected
+        # A run is COMPLETE only if: the completion marker is present, every
+        # expected script returned a record, none was truncated, every record RC is
+        # 0, and the local transport did not time out. A timed-out / truncated /
+        # non-zero-RC script can never report `complete` (#3/#5) -- but vectors are
+        # still surfaced (forgiving: never lose a hit).
+        complete = (done is not None
+                    and checks_run >= checks_expected
+                    and not truncated
+                    and not bad_rc
                     and not timed_out)
         status = "complete" if complete else "incomplete"
         partial = not complete
@@ -697,11 +847,16 @@ class AranumPrivescEnumProvider(CapabilityProvider):
             "findings_ref": str(findings_path) if wrote else None,
         }
         if not complete:
-            public["error_code"] = ("no_completion_marker" if done is None
-                                    else "timeout" if timed_out else "incomplete")
+            public["error_code"] = (
+                "no_completion_marker" if done is None
+                else "timeout" if timed_out
+                else "truncated" if truncated
+                else "script_error" if bad_rc
+                else "incomplete")
         private = {
             "argv_summary": ["nxc", ("winrm" if os_name == "windows" else "ssh"),
-                             host, "-x", "<bounded-private-privesc-wrapper>"],
+                             host, ("-X" if os_name == "windows" else "-x"),
+                             "<bounded-private-privesc-wrapper>"],
             "nonce": nonce,
             "raw_records": raw_private,             # raw aranum evidence (may hold secrets)
             "stdout": getattr(run, "stdout", ""),   # full nxc stdout (may hold [+] auth)

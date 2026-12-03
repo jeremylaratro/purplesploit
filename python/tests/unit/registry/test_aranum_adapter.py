@@ -81,24 +81,38 @@ class FakeNxcRunner(CommandRunner):
     """
 
     def __init__(self, outputs, *, include_done=True, drop=(), timed_out=False,
-                 missing_tool=None):
+                 missing_tool=None, rc=None, trunc=None, done_trunc=False):
         self.outputs = outputs
         self.include_done = include_done
         self.drop = set(drop)
         self.timed_out = timed_out
         self.missing_tool = missing_tool
+        self.rc = rc or {}            # {script_name: non-zero rc}
+        self.trunc = trunc or {}      # {script_name: True -> remote truncation flag}
+        self.done_trunc = done_trunc
         self.calls: list[list[str]] = []
+
+    @staticmethod
+    def _nonce(command: str) -> str:
+        m = re.search(r"\$N='([0-9a-f]{24})'", command)      # windows PS wrapper
+        if m:
+            return m.group(1)
+        mm = re.search(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", command)  # linux base64-shipped
+        if mm:
+            dec = base64.b64decode(mm.group(1)).decode("utf-8", "replace")
+            m2 = re.search(r"N=([0-9a-f]{24})", dec)
+            if m2:
+                return m2.group(1)
+        m3 = re.search(r"N=([0-9a-f]{24})", command)
+        assert m3, "wrapper must carry the nonce"
+        return m3.group(1)
 
     def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
         self.calls.append(list(argv))
         if self.missing_tool:
             return RunResult(returncode=None, error="nxc: not found",
                              missing_tool=self.missing_tool)
-        command = argv[-1]
-        m = re.search(r"N=([0-9a-f]{24})", command) or re.search(
-            r"\$N='([0-9a-f]{24})'", command)
-        assert m, "wrapper must carry the nonce"
-        nonce = m.group(1)
+        nonce = self._nonce(argv[-1])
         # nxc's own banner + auth line (carries the password) -- NOT nonce-framed.
         lines = [
             "SSH         10.0.0.5     22     target",
@@ -109,10 +123,13 @@ class FakeNxcRunner(CommandRunner):
             if name in self.drop:
                 continue
             b64 = base64.b64encode(out.encode("utf-8")).decode("ascii")
-            lines.append(f"{nonce}|{name}|0|{b64}")
+            rc = self.rc.get(name, 0)
+            trunc = "true" if self.trunc.get(name) else "false"
+            # 5-field record: nonce|name|rc|trunc|b64
+            lines.append(f"{nonce}|{name}|{rc}|{trunc}|{b64}")
             count += 1
         if self.include_done:
-            lines.append(f"{nonce}|__DONE__|{count}|false")
+            lines.append(f"{nonce}|__DONE__|{count}|{'true' if self.done_trunc else 'false'}")
         return RunResult(returncode=0, stdout="\n".join(lines) + "\n",
                          timed_out=self.timed_out)
 
@@ -285,30 +302,120 @@ def test_privesc_gate_denied_is_incomplete(tmp_path):
     assert runner.calls == []            # fail-closed: transport never ran
 
 
-# ==================================================================== #2 read-only subset
-_LINUX_WRITE = re.compile(
-    r"(^|[;&|}{]\s*|\s(then|do|else)\s)(touch|mkdir|rm|rmdir|tee|dd|cp|mv|ln|install|chmod|chown)\s"
-    r"|[^&>0-9\s]\s*>\s*/(etc|root|home|var|usr|bin|opt|srv)")
-_WIN_WRITE = re.compile(
-    r"Out-File|New-Item|Set-Content|Add-Content|Remove-Item|Move-Item|Copy-Item"
-    r"|Rename-Item|Set-ItemProperty|New-ItemProperty|\[IO\.File\]::(Write|Create|Append)")
+# ================================================= #2 read-only subset (SHA-256 pin)
+def test_privesc_subset_matches_pinned_sha256():
+    """MEDIUM (review 2): the read-only guarantee is enforced by pinning the EXACT
+    audited bytes, not a leaky write-op denylist. Any content change (re-sync or
+    tamper) breaks the pin and forces an explicit re-audit."""
+    import hashlib
+    pins = aranum_adapter.PRIVESC_SUBSET_SHA256
+    # every shipped subset file has a pin, and its bytes match
+    shipped = {(osn, rel[-1]) for osn in ("linux", "windows")
+               for rel in aranum_adapter.privesc_subset_resources(osn)}
+    assert shipped == set(pins), f"subset/pin mismatch: {shipped ^ set(pins)}"
+    for (osn, name), want in pins.items():
+        data = vendor.resource("standalones", osn, name).read_bytes()
+        got = hashlib.sha256(data).hexdigest()
+        assert got == want, f"{osn}/{name} sha256 changed ({got}) -> re-audit required"
 
 
-def test_linux_privesc_subset_is_read_only():
-    for rel in aranum_adapter.privesc_subset_resources("linux"):
-        path = vendor.resource(*rel)
-        text = path.read_text(encoding="utf-8", errors="replace")
-        offenders = [ln for ln in text.splitlines()
-                     if _LINUX_WRITE.search(ln) and "/dev/null" not in ln]
-        assert not offenders, f"{rel[-1]} has write ops: {offenders[:3]}"
+# ================================================= BLOCKER: section-header free text
+def test_section_header_secret_cannot_reach_public_or_findings(tmp_path):
+    """A hostile remote can emit a VALID nonce-framed section like `=== <NT hash> ===`.
+    The nonce does NOT authenticate the frame producer, so provider free text must
+    not reach the public artifact: the header maps to the fixed `unknown` code and
+    the vector id never derives from it."""
+    NT = "aad3b435b51404eeaad3b435b51404ee:S3CRET-NTHASH-IN-SECTION-LEAKME"
+    PW = "S3CRET-PW-IN-EVIDENCE-LEAKME"
+    outputs = dict(_LINUX_OUTPUTS)
+    # overwrite host-posture with an attacker-shaped, VALID framed output
+    outputs["host-posture.sh"] = (
+        f"=== {NT} ===\n"
+        f"[!] DefaultPassword = {PW}\n"
+    )
+    runner = FakeNxcRunner(outputs)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+
+    blob = _public_blob(result)
+    assert NT not in blob and PW not in blob          # neither reaches public envelope
+    on_disk = open(result.public["findings_ref"]).read()
+    assert NT not in on_disk and PW not in on_disk    # nor the registry-owned findings.json
+    # the vector from that framed line carries the FIXED 'unknown' section code
+    doc = json.loads(on_disk)
+    hp = [v for v in doc["vectors"] if v["script"] == "host-posture.sh"]
+    assert hp and all(v["section"] == "unknown" for v in hp)
+    assert all(NT not in v["vector_id"] and PW not in v["vector_id"] for v in hp)
+    # present only privately
+    assert NT in json.dumps(result.private, default=str)
+    assert PW in json.dumps(result.private, default=str)
 
 
-def test_windows_privesc_subset_is_read_only():
-    for rel in aranum_adapter.privesc_subset_resources("windows"):
-        path = vendor.resource(*rel)
-        text = path.read_text(encoding="utf-8", errors="replace")
-        offenders = [ln for ln in text.splitlines() if _WIN_WRITE.search(ln)]
-        assert not offenders, f"{rel[-1]} has write ops: {offenders[:3]}"
+# ================================================= HIGH: completeness from rc/trunc
+def test_privesc_truncated_record_is_incomplete(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, trunc={"host-posture.sh": True})
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["truncated"] is True
+    assert result.public["error_code"] == "truncated"
+
+
+def test_privesc_nonzero_record_rc_is_incomplete(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, rc={"cron-enum.sh": 124})
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["error_code"] == "script_error"
+    # vectors still surfaced (forgiving)
+    assert result.public["vectors_found"] == _EXPECTED_VECTORS
+
+
+def test_privesc_done_truncated_flag_is_incomplete(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS, done_trunc=True)
+    prepared, _, inp = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit(inp)
+    assert result.status == "incomplete"
+    assert result.public["truncated"] is True
+
+
+# ================================================= HIGH: Linux wrapper really bounds
+def test_linux_wrapper_enforces_bounds_and_captures_script_rc(tmp_path):
+    """Run the generated bash wrapper against tiny fake scripts and prove the
+    remote bounds actually fire: a normal script -> rc 0, untruncated; a flooding
+    script -> truncated; a hanging script -> killed at the deadline (rc 124)."""
+    import shutil
+    import subprocess
+    if not (shutil.which("bash") and shutil.which("timeout") and shutil.which("base64")):
+        pytest.skip("bash/timeout/base64 unavailable")
+    scripts = {
+        "ok.sh": base64.b64encode(b"echo '=== s ==='; echo '[+] ok'").decode(),
+        "flood.sh": base64.b64encode(b"yes FLOODFLOODFLOOD | head -c 999999").decode(),
+        "hang.sh": base64.b64encode(b"sleep 30").decode(),
+    }
+    nonce = "a" * 24
+    wrapper = aranum_adapter._linux_wrapper(
+        scripts, nonce, per_deadline=2, overall_deadline=8, max_bytes=200)
+    out = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True,
+                         timeout=60)
+    records, done = aranum_adapter.parse_framed(out.stdout, nonce)
+    assert done is not None and done["count"] == 3
+    assert records["ok.sh"]["rc"] == 0 and records["ok.sh"]["truncated"] is False
+    assert "[+] ok" in records["ok.sh"]["output"]
+    assert records["flood.sh"]["truncated"] is True            # byte cap fired
+    assert records["hang.sh"]["rc"] == 124                     # timeout killed the child
+    assert records["hang.sh"]["truncated"] is True
+
+
+def test_windows_wrapper_uses_per_deadline_and_kills():
+    """Structural: the Windows wrapper must actually use per_deadline and KILL the
+    child on timeout (Start-Job/Wait-Job -Timeout/Stop-Job), not buffer forever."""
+    w = aranum_adapter._windows_wrapper(
+        {"Get-TokenPrivileges.ps1": "QQ=="}, "b" * 24,
+        per_deadline=30, overall_deadline=120, max_bytes=65536)
+    for token in ("$PD=30", "Start-Job", "Wait-Job", "-Timeout", "Stop-Job",
+                  "Math]::Min($PD"):
+        assert token in w, f"windows wrapper missing {token!r}"
 
 
 # ==================================================================== windows transport

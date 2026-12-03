@@ -45,17 +45,34 @@ def vendor_root() -> Path:
 
 
 def resource(*parts: str) -> Path:
-    """Resolve a path under the vendor root. ``parts`` are relative segments,
-    e.g. ``resource("aranumtoolkit", "network", "dispatchers.json")``."""
-    return vendor_root().joinpath(*parts)
+    """Resolve a path under the vendor root, CONTAINED to it.
+
+    ``parts`` are relative segments, e.g.
+    ``resource("aranumtoolkit", "network", "dispatchers.json")``.
+
+    MEDIUM (review 2): reject any absolute component or ``..`` so a caller (or
+    data read from the tree, e.g. a dispatchers.json script name) can never
+    traverse out of the vendor root; after resolving symlinks the candidate must
+    still live under the (resolved) root. Raises ``ValueError`` on an escape.
+    """
+    for p in parts:
+        s = str(p)
+        seg = Path(s)
+        if not s or seg.is_absolute() or s.startswith(("/", "\\")) or ".." in seg.parts:
+            raise ValueError(f"unsafe vendor resource component: {s!r}")
+    root = vendor_root().resolve()
+    candidate = root.joinpath(*parts).resolve()
+    candidate.relative_to(root)   # ValueError if a symlink/.. escaped the root
+    return candidate
 
 
 def resource_exists(*parts: str) -> bool:
     """True iff the resolved resource is an existing regular file.
 
-    Never raises: a missing package / missing file / resolution error all read as
-    absent, so a caller folds a missing vendored dependency to a coded
-    ``inconclusive`` instead of crashing (LOCAL-PRIVESC round-1 #6).
+    Never raises: a missing package / missing file / resolution error / an
+    unsafe (traversal) path all read as absent, so a caller folds a missing or
+    out-of-tree vendored dependency to a coded ``inconclusive`` instead of
+    crashing (LOCAL-PRIVESC round-1 #6).
     """
     try:
         return resource(*parts).is_file()
