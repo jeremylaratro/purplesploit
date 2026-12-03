@@ -17,7 +17,8 @@ from typing import Any, Optional
 
 from ..schema import from_validation_paramspec
 from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
-                    JobResult, Runtime, RegistryError, make_job_result)
+                    JobResult, Runtime, RegistryError, make_job_result,
+                    record_diagnostic)
 
 
 # Listener-based executors run a background process (ADR-001 chassis).
@@ -44,10 +45,6 @@ _IDENTITY_ALLOW = ("host", "domain", "host_id", "name", "netbios_domain", "dc_ip
 def _error_code(value) -> str:
     token = str(value).split(":", 1)[0].strip().lower()
     return token if token in _KNOWN_ERROR_TOKENS else "unspecified"
-
-
-def _scalar(value) -> bool:
-    return value is None or isinstance(value, (str, int, float, bool))
 
 
 def _coerce_finding(target_or_finding: Any, technique: str,
@@ -162,16 +159,28 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
         specs = ex.param_specs(ctx, finding)
         bound = [from_validation_paramspec(s) for s in specs]
 
+        # HIGH-1: the PUBLIC identity is built from the VALIDATED OPERATOR INPUTS
+        # captured here (the finding host + the operator's domain/dc_ip) -- NOT
+        # from the provider's target_identity() return, which could carry a secret
+        # even in an allowlisted field.
+        public_identity = {
+            key: str(value)
+            for key, value in (("host", getattr(finding, "host", "")),
+                               ("domain", getattr(config, "domain", "")),
+                               ("dc_ip", getattr(config, "dc_ip", "")))
+            if value
+        }
+
         spec = self.describe()
 
         def execute(provided: dict) -> JobResult:
-            return self._run(ex, ctx, finding, provided)
+            return self._run(ex, ctx, finding, provided, public_identity)
 
         return PreparedCapability(spec, bound, execute,
                                   cred_requirements=spec.cred_requirements)
 
     # -- submit body ---------------------------------------------------------
-    def _run(self, ex, ctx, finding, provided: dict) -> JobResult:
+    def _run(self, ex, ctx, finding, provided: dict, public_identity: dict) -> JobResult:
         from purplesploit.validation.recommend import ParamValidationError
 
         overrides = provided or None
@@ -183,14 +192,15 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
                 self.id, "technique", "error",
                 public=self._error_receipt("param_error"), private=None)
         except Exception as exc:  # defensive; exception text stays PRIVATE (HIGH-2)
+            diag_id = record_diagnostic(repr(exc))
             return make_job_result(
                 self.id, "technique", "error",
                 public=self._error_receipt("adapter_exception"),
-                private={"exception": repr(exc)})
+                private={"diagnostic_id": diag_id})
         # Build a SANITIZED public receipt (never serialize receipt free-text
         # verbatim). The whole ComposableResult -- receipt + secret
         # capabilities/teardown/reveals -- is kept private, by reference only.
-        public = self._project_receipt(ex, composed)
+        public = self._project_receipt(ex, composed, public_identity)
         status = "complete" if composed.complete else "incomplete"
         return make_job_result(self.id, "technique", status,
                                public=public, private=composed)
@@ -200,18 +210,19 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
                 "status": "error", "complete": False, "terminal_ok": False,
                 "error_codes": [error_code]}
 
-    def _project_receipt(self, ex, composed) -> dict:
+    def _project_receipt(self, ex, composed, public_identity: dict) -> dict:
         """PUBLIC receipt projection: registry-owned structure + validated fields.
 
         Technique/class/terminal_kind/mutating come from the executor CLASS (not
-        the receipt). Identity is reduced to an allowlist of scalar fields; errors
-        collapse to controlled codes; step names stay private (only ``ok`` bools +
-        a count are public). No receipt free-text is serialized verbatim.
+        the receipt). The identity is the operator-derived ``public_identity``
+        captured at prepare -- the provider's target_identity() return is NOT
+        trusted (HIGH-1). Errors collapse to controlled codes; step names stay
+        private (only ``ok`` bools + a count are public). No receipt free-text is
+        serialized verbatim.
         """
         receipt = composed.receipt if isinstance(composed.receipt, dict) else {}
         tf = receipt.get("terminal_fact") if isinstance(receipt.get("terminal_fact"), dict) else {}
         gate = receipt.get("gate") if isinstance(receipt.get("gate"), dict) else {}
-        target = receipt.get("target") if isinstance(receipt.get("target"), dict) else {}
         steps = receipt.get("steps") if isinstance(receipt.get("steps"), list) else []
         errors = receipt.get("errors") if isinstance(receipt.get("errors"), list) else []
         classifier = gate.get("classifier")
@@ -225,8 +236,8 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
             "status": "complete" if composed.complete else "incomplete",
             "terminal_ok": bool(tf.get("ok")),
             "gate_classifier": classifier if classifier in _GATE_CLASSIFIERS else "unknown",
-            "target": {k: target[k] for k in _IDENTITY_ALLOW
-                       if k in target and _scalar(target[k])},
+            # operator-derived identity ONLY (never provider-returned values)
+            "target": {k: v for k, v in public_identity.items() if k in _IDENTITY_ALLOW},
             "step_count": len(steps),
             "steps_ok": [bool(s.get("ok")) for s in steps if isinstance(s, dict)],
             "error_codes": [_error_code(e) for e in errors],

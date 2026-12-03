@@ -251,22 +251,32 @@ class ModuleCapabilityAdapter(CapabilityProvider):
         )
 
         def execute(provided: dict) -> JobResult:
-            return self._run(view, module, provided)
+            return self._run(view, module, provided, prebound)
 
         return PreparedCapability(spec, bound, execute, cred_requirements=cred_reqs,
                                   prebound=prebound)
 
     # -- submit body ---------------------------------------------------------
-    def _run(self, view, module, provided: dict) -> JobResult:
+    def _run(self, view, module, provided: dict, prebound: dict) -> JobResult:
         from purplesploit.core.execution import ExecutionRequest
 
         upper = {str(k).upper(): v for k, v in provided.items() if v is not None}
+        # HIGH-3 precedence: submitted input > invocation target/credential >
+        # persisted default. Construction already loaded persisted defaults into
+        # the option VALUES; apply the invocation prebindings now (overwriting a
+        # persisted value), so a persisted RHOST/PASSWORD/HASH cannot beat the
+        # invocation-supplied target/credential. Submitted inputs win over both.
+        applied_context = {}
+        for name, value in prebound.items():
+            key = str(name).upper()
+            if key not in upper and key in module.options:
+                module.set_option(key, value)
+                applied_context[key] = value
         for key, value in upper.items():
             module.set_option(key, value)
-        # Lock operator-supplied options so context auto-population (from the
-        # per-invocation session view) cannot overwrite an explicit value. Context
-        # values not supplied here are populated by the module from the view.
-        module.options_locked = set(upper)
+        # Lock operator-supplied + invocation-context options so context
+        # auto-population cannot overwrite an explicit value.
+        module.options_locked = set(upper) | set(applied_context)
         module.execution_request = ExecutionRequest(
             module_path=self._path, options=upper, options_locked=set(upper),
             operation_name=self._operation, stdin="none",

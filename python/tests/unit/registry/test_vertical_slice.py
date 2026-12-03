@@ -113,15 +113,19 @@ def test_aranum_provider_spike_contract(tmp_path):
                             "output_dir": str(tmp_path)},
                            {"domain": "lab.local", "dc_ip": "10.0.0.1",
                             "username": "svc", "password": "ArAnUmP@ss"})
-    # bound schema exposes the enum params with seeded defaults
+    # bound schema exposes the enum params with seeded defaults; the SECRET
+    # password is never a public default (BLOCKER-1).
     assert prepared.defaults()["domain"] == "lab.local"
+    assert prepared.defaults()["password"] is None
     result = prepared.submit({})
     assert result.surface_kind == "aranum"
     assert result.status == "complete"
-    # the findings artifact is referenced, the password is NOT in the public envelope
+    # registry-owned findings reference is public; the password AND the runner's
+    # own output stay out of the public envelope (BLOCKER-2).
     blob = json.dumps(result.to_dict())
     assert "findings.json" in blob
     assert "ArAnUmP@ss" not in blob
-    # but the password IS in the private argv (proving the contract carries it)
+    assert "findings_path" not in blob      # runner-returned path not surfaced
+    # the password IS in the private argv (the contract carries it privately)
     assert "ArAnUmP@ss" in str(result.private["argv"])
     assert captured["argv"][0:2] == ["aranum", "run"]

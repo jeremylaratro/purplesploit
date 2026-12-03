@@ -19,7 +19,8 @@ from .schema import (CanonicalParamSpec, CANONICAL_KINDS, from_module_option,
                      SOURCE_MODULE, SOURCE_VALIDATION, SOURCE_ARANUM)
 from .spec import (CapabilitySpec, PreparedCapability, JobResult, make_job_result,
                    Runtime, CapabilityProvider, RegistryError, CapabilityNotFound,
-                   DuplicateCapability, InputValidationError, ReplayError)
+                   DuplicateCapability, InputValidationError, ReplayError,
+                   ProviderError, provider_guard, record_diagnostic, get_diagnostic)
 from .registry import CapabilityRegistry
 from .loader import (build_registry, register_validation_executors,
                      register_framework_modules, register_aranum_spike)
@@ -36,9 +37,10 @@ __all__ = [
     "Runtime", "CapabilityProvider",
     # registry
     "CapabilityRegistry",
-    # errors
+    # errors + provider boundary
     "RegistryError", "CapabilityNotFound", "DuplicateCapability",
-    "InputValidationError", "ReplayError",
+    "InputValidationError", "ReplayError", "ProviderError",
+    "provider_guard", "record_diagnostic", "get_diagnostic",
     # loader
     "build_registry", "register_validation_executors",
     "register_framework_modules", "register_aranum_spike",

@@ -83,6 +83,32 @@ and web encoders are all safe by construction, not just the blessed path.
   The real pre-bound value lives in a private binding map on `PreparedCapability`;
   the public spec shows only `resolved=True`.
 
+Round-3 structural guarantees (one mechanism each, not per-site patches):
+- **secret classification has ONE source of truth** — `core.secrets.is_secret_key`
+  (covers password/token/secret/api_key/private_key/client_secret/webhook/
+  **authorization**/**cookie**/hash). The registry keeps no local heuristic, and
+  `from_module_option` also honors explicit per-option `secret` metadata.
+- **executor public identity is built from VALIDATED OPERATOR INPUTS** captured at
+  `prepare` (finding host + operator domain/dc_ip), NOT the provider's
+  `target_identity()` return — a secret in an allowlisted identity field cannot
+  leak (HIGH-1).
+- **one provider-boundary guard** (`spec.provider_guard`): every provider/runtime
+  call (module & executor construction, `param_specs`, `describe`, the aranum
+  runner) runs through it; any exception becomes a coded `ProviderError`
+  (`describe_failed`/`prepare_failed`/...), detail only in a private diagnostic
+  sink via `record_diagnostic`. Input coercion emits controlled codes
+  (`invalid_integer`/`invalid_port`/`invalid_boolean`) that never echo the value
+  (HIGH-2).
+- **precedence is explicit**: submitted input > invocation target/credential >
+  persisted default. Invocation prebindings are applied to the fresh module
+  instance before execution, so a persisted `RHOST`/`PASSWORD`/`HASH` cannot beat
+  the invocation (HIGH-3).
+- **the throwaway aranum spike is NOT in the default build** (`include_aranum`
+  defaults `False`); even when enabled it exposes only a coded status + a
+  registry-owned findings ref, keeping the entire runner result private (BLOCKER-2).
+- `RegistryDriver.run` passes inputs straight through (MEDIUM): a falsy non-`None`
+  argument is rejected, not coerced.
+
 Freeze-gate tests (`tests/unit/registry/test_gate_*`, `test_review_fixes.py`)
 prove absence-from-public + presence-privately for: executor reveal, module
 stdout, module exec-fields (argv/tool/artifact/error), exception text, secret
@@ -137,7 +163,9 @@ options so context auto-population cannot overwrite them.
    by reference, not a receipt or a module projection — a third result shape.
    S5 should treat the aranum enum as an orchestration SOURCE feeding the
    registry (hybrid discover), not an ordinary leaf whose submit returns an
-   inline result. (Spike: `adapters/aranum_spike.py`, throwaway.)
+   inline result. The throwaway spike (`adapters/aranum_spike.py`) is NOT
+   registered by default anymore — its contract fit is validated + documented;
+   S5 builds the real, secret-safe provider.
 2. **Module public projection is intentionally minimal.** After BLOCKER-2 the
    public module envelope carries NO module-controlled string at all — not even a
    framework `error` (opaque `error_code` only). Structured results (parsed
@@ -154,6 +182,7 @@ options so context auto-population cannot overwrite them.
    secret-free (controlled error codes + allowlisted identity at the source).
 4. **Validation params need ctx+finding; describe() is param-less** for both
    non-aranum worlds. Surfaces must call `prepare()` to get a renderable form.
-5. **aranum spike `summary` is free-text** from the (injected/real) runner. The
-   throwaway spike surfaces it as-is; S5 vendoring should treat the aranum run
-   output as private and derive a controlled public summary.
+5. **aranum run output is now fully private** in the spike (the runner result,
+   including any `summary`, stays out-of-band); the public envelope carries only
+   a coded status + a registry-owned findings ref. S5 should keep this posture
+   and derive any public counts from parsed, validated enumeration output.

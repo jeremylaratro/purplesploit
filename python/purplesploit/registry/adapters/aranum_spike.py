@@ -1,6 +1,12 @@
 """THROWAWAY aranum provider spike (S1 contract validation only).
 
-NOT the S5 vendoring. This proves that aranum's network-enum capability --
+NOT registered by default (BLOCKER-2): ``loader.build_registry`` ships WITHOUT
+this provider so the S1 foundation has no throwaway provider in the live
+registry. Its describe/prepare/submit contract fit is validated + documented;
+S5 builds the real, secret-safe aranum provider. Pass ``include_aranum=True`` to
+``build_registry`` (or register it directly) only to exercise the spike.
+
+This proves that aranum's network-enum capability --
 ``aranum run -i <nmap> -o <out>`` then ``aranum report`` emitting
 ``findings.json`` -- fits the describe/prepare/submit lifecycle as a third
 ``surface_kind`` ('aranum'), alongside the module and validation worlds.
@@ -28,7 +34,8 @@ from typing import Any, Optional
 
 from ..schema import CanonicalParamSpec, SOURCE_ARANUM
 from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
-                    JobResult, Runtime, RegistryError, make_job_result)
+                    JobResult, Runtime, RegistryError, make_job_result,
+                    provider_guard, ProviderError)
 
 
 def _bound_schema() -> list[CanonicalParamSpec]:
@@ -123,19 +130,27 @@ class AranumEnumCapabilityAdapter(CapabilityProvider):
         if values.get("password") is not None:
             run_argv += ["-p", str(values["password"])]  # PRIVATE argv only
 
+        # BLOCKER-2: the public findings path is REGISTRY-OWNED (derived from the
+        # operator's non-secret output_dir), never the runner-returned path. The
+        # entire runner result (summary, its own paths) stays PRIVATE. The runner
+        # call is guarded so an exception becomes a fixed code, detail private.
+        private: dict = {"argv": run_argv}
         if runner is not None:
-            result = runner(run_argv)
-            ran = True
-            binary_available = True
-            findings = str((result or {}).get("findings_path") or findings_path)
-            summary = (result or {}).get("summary", "aranum enumeration driven via injected runner")
-            status = "complete"
+            try:
+                with provider_guard("aranum_runner_error"):
+                    runner_result = runner(run_argv)
+                ran, binary_available, status = True, True, "complete"
+                private["runner_result"] = runner_result
+            except ProviderError as exc:
+                public = {"capability_id": self.id, "status": "error", "ran": True,
+                          "binary_available": True, "findings_ref": str(findings_path),
+                          "error_code": exc.code}
+                private["diagnostic_id"] = exc.diagnostic_id
+                return make_job_result(self.id, "aranum", "error",
+                                       public=public, private=private)
         else:
             binary_available = shutil.which(aranum_bin) is not None
             ran = False
-            findings = str(findings_path)
-            summary = ("aranum binary reachable (not run: no injected runner)"
-                       if binary_available else "aranum binary not found on PATH")
             status = "running" if binary_available else "error"
 
         public = {
@@ -143,9 +158,7 @@ class AranumEnumCapabilityAdapter(CapabilityProvider):
             "status": status,
             "ran": ran,
             "binary_available": binary_available,
-            "findings_path": findings,        # by-reference; content not read here
-            "summary": summary,
+            "findings_ref": str(findings_path),   # registry-owned path, content not read
         }
-        # argv (with -p <password>) stays PRIVATE, out-of-band.
         return make_job_result(self.id, "aranum", status, public=public,
-                               private={"argv": run_argv})
+                               private=private)

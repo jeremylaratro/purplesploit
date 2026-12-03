@@ -90,17 +90,26 @@ def test_boolean_vocabulary_enforced():
 
 
 # -- MEDIUM-2: no broken process-global ------------------------------------------
-def test_no_dangling_default_registry_symbol():
+def test_no_dangling_or_alternate_import_time_registry():
+    # MEDIUM-2 strengthened: not just the old symbol names -- NO import-time
+    # CapabilityRegistry instance may exist anywhere in the registry modules
+    # (an alternate-name global would otherwise pass silently).
     import purplesploit.registry as reg_pkg
     import purplesploit.registry.registry as reg_mod
+    import purplesploit.registry.loader as loader_mod
     assert not hasattr(reg_mod, "build_default_registry")
     assert not hasattr(reg_pkg, "get_default_registry")
+    for module in (reg_pkg, reg_mod, loader_mod):
+        instances = [name for name, value in vars(module).items()
+                     if isinstance(value, CapabilityRegistry)]
+        assert instances == [], f"import-time registry instance(s) in {module.__name__}: {instances}"
 
 
 def test_build_registry_is_the_composition_root(tmp_path):
     fw = make_framework(tmp_path)
     reg = build_registry(framework=fw)
-    # one explicit, fully-populated registry (both worlds + aranum).
+    # one explicit, fully-populated registry (both first-class worlds).
     assert len(reg) > 1
     assert reg.surfaces().get("technique", 0) >= 1
-    assert reg.surfaces().get("aranum", 0) == 1
+    # no throwaway provider ships by default (BLOCKER-2)
+    assert reg.surfaces().get("aranum", 0) == 0

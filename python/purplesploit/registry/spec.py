@@ -45,6 +45,71 @@ class ReplayError(RegistryError):
     """A PreparedCapability was submitted more than once (one-shot lifecycle)."""
 
 
+class ProviderError(RegistryError):
+    """A provider call failed. The message is a FIXED code only; the exception
+    detail is written to the private diagnostic sink, never to any public field."""
+
+    def __init__(self, code: str, diagnostic_id: str = ""):
+        self.code = code
+        self.diagnostic_id = diagnostic_id
+        super().__init__(code)
+
+
+# ------------------------------------------------------------------ provider boundary
+# HIGH-2 (round 3): a SINGLE mechanism every provider/runtime call goes through.
+# Any non-control-flow exception is converted to a fixed ProviderError code with
+# ``raise ... from None`` (so no chained traceback text escapes); the detail goes
+# only to this private sink, keyed by id. ``RegistryError`` subclasses (our own
+# controlled errors -- InputValidationError/ReplayError/ProviderError) pass
+# through unchanged because they already carry no secret.
+from contextlib import contextmanager
+
+
+class _DiagnosticSink:
+    def __init__(self) -> None:
+        self._data: dict[str, str] = {}
+        self._lock = Lock()
+
+    def record(self, detail: Any) -> str:
+        diag_id = uuid4().hex
+        with self._lock:
+            self._data[diag_id] = detail if isinstance(detail, str) else repr(detail)
+        return diag_id
+
+    def get(self, diag_id: str) -> Optional[str]:
+        with self._lock:
+            return self._data.get(diag_id)
+
+
+_DIAGNOSTIC_SINK = _DiagnosticSink()
+
+
+def record_diagnostic(detail: Any) -> str:
+    """Store private exception detail; return an opaque id for later diagnosis."""
+    return _DIAGNOSTIC_SINK.record(detail)
+
+
+def get_diagnostic(diag_id: str) -> Optional[str]:
+    return _DIAGNOSTIC_SINK.get(diag_id)
+
+
+@contextmanager
+def provider_guard(code: str):
+    """Convert any provider/runtime exception into a coded :class:`ProviderError`.
+
+    Detail is recorded privately; only ``code`` is ever surfaced. Control-flow
+    exceptions (KeyboardInterrupt/SystemExit) and already-controlled
+    ``RegistryError``s propagate unchanged.
+    """
+    try:
+        yield
+    except RegistryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - deliberately broad; detail kept private
+        diag_id = _DIAGNOSTIC_SINK.record(repr(exc))
+        raise ProviderError(code, diag_id) from None
+
+
 # ------------------------------------------------------------------ runtime
 @dataclass
 class Runtime:
@@ -240,7 +305,19 @@ class PreparedCapability:
                 raise ReplayError(
                     f"{self.spec.id}: PreparedCapability already submitted (one-shot)")
             self._consumed = True
-        return self._execute_fn(provided)
+        # Backstop: any uncaught execute exception becomes a coded envelope with
+        # detail private (HIGH-2), so no surface ever sees provider exception text.
+        try:
+            return self._execute_fn(provided)
+        except RegistryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - detail kept private
+            diag_id = record_diagnostic(repr(exc))
+            return make_job_result(
+                self.spec.id, self.spec.surface_kind, "error",
+                public={"capability_id": self.spec.id, "status": "error",
+                        "error_code": "execute_failed"},
+                private={"diagnostic_id": diag_id})
 
     def _satisfied(self, spec) -> bool:
         """A required param is satisfied by a public default or a pre-bound value."""
@@ -276,27 +353,26 @@ class PreparedCapability:
 
     @classmethod
     def _coerce(cls, spec, value: Any) -> Any:
-        """Light, surface-friendly coercion for the scalar kinds only."""
-        try:
-            if spec.kind == "int":
-                return int(value)
-            if spec.kind == "port":
-                port = int(value)
-                if not 1 <= port <= 65535:
-                    raise InputValidationError(f"{spec.name}: port out of range")
-                return port
-            if spec.kind == "bool":
-                if isinstance(value, bool):
-                    return value
-                token = str(value).strip().lower()
-                if token in cls._BOOL_TRUE:
-                    return True
-                if token in cls._BOOL_FALSE:
-                    return False
-                raise InputValidationError(
-                    f"{spec.name}: not a recognized boolean value")
-        except (TypeError, ValueError) as exc:
-            raise InputValidationError(f"{spec.name}: {exc}") from exc
+        """Light coercion for the scalar kinds. Error messages are CONTROLLED
+        codes that NEVER echo the submitted value (HIGH-2) -- Python's own
+        int()/ValueError text includes the value, so it must not propagate."""
+        if spec.kind in ("int", "port"):
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                raise InputValidationError(f"{spec.name}: invalid_integer") from None
+            if spec.kind == "port" and not 1 <= number <= 65535:
+                raise InputValidationError(f"{spec.name}: invalid_port") from None
+            return number
+        if spec.kind == "bool":
+            if isinstance(value, bool):
+                return value
+            token = str(value).strip().lower()
+            if token in cls._BOOL_TRUE:
+                return True
+            if token in cls._BOOL_FALSE:
+                return False
+            raise InputValidationError(f"{spec.name}: invalid_boolean") from None
         return value
 
 

@@ -48,7 +48,10 @@ class RegistryDriver:
     def run(self, cap_id: str, runtime: Runtime, inputs: Optional[dict] = None,
             target_or_finding=None, credential_ref=None) -> JobResult:
         prepared = self.prepare(cap_id, runtime, target_or_finding, credential_ref)
-        return prepared.submit(inputs or {})
+        # MEDIUM (round 3): pass inputs straight through -- `inputs or {}` used to
+        # coerce falsy non-None inputs ([] / "" / 0) to {} and run anyway. submit()
+        # substitutes {} only for None and rejects a non-mapping.
+        return prepared.submit(inputs)
 
 
 # ------------------------------------------------------------------ renderers

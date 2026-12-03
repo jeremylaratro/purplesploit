@@ -44,12 +44,17 @@ def register_aranum_spike(registry: CapabilityRegistry) -> int:
 
 
 def build_registry(framework=None, *, include_validation: bool = True,
-                   include_modules: bool = True, include_aranum: bool = True,
+                   include_modules: bool = True, include_aranum: bool = False,
                    discover: bool = True) -> CapabilityRegistry:
-    """Build a registry enumerating both worlds.
+    """Build a registry enumerating both first-class worlds.
 
     ``framework`` (a live core ``Framework``) is required to register modules;
     when ``discover`` is set and no modules are loaded yet, they are discovered.
+
+    BLOCKER-2 (round 3): the aranum provider is a THROWAWAY spike whose contract
+    fit is already validated + documented. It is NOT registered by default, so the
+    S1 foundation ships no leaky provider. S5 builds the real, secret-safe aranum
+    provider. Pass ``include_aranum=True`` only to exercise the spike explicitly.
     """
     registry = CapabilityRegistry()
     if include_validation:

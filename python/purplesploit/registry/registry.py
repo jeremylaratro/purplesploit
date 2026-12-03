@@ -14,7 +14,8 @@ from __future__ import annotations
 from typing import Iterator
 
 from .spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
-                   Runtime, CapabilityNotFound, DuplicateCapability)
+                   Runtime, CapabilityNotFound, DuplicateCapability,
+                   provider_guard)
 
 
 class CapabilityRegistry:
@@ -56,10 +57,16 @@ class CapabilityRegistry:
 
     # -- discovery -----------------------------------------------------------
     def describe(self, cap_id: str) -> CapabilitySpec:
-        return self.provider(cap_id).describe()
+        # Provider-boundary guard (HIGH-2): a describe() that raises surfaces a
+        # coded ProviderError, never the exception text.
+        with provider_guard("describe_failed"):
+            return self.provider(cap_id).describe()
 
     def describe_all(self) -> list[CapabilitySpec]:
-        specs = [self._providers[cap_id].describe() for cap_id in self.ids()]
+        specs = []
+        for cap_id in self.ids():
+            with provider_guard("describe_failed"):
+                specs.append(self._providers[cap_id].describe())
         return specs
 
     def by_surface(self, surface_kind: str) -> list[CapabilitySpec]:
@@ -77,7 +84,12 @@ class CapabilityRegistry:
     # -- binding -------------------------------------------------------------
     def prepare(self, cap_id: str, runtime: Runtime,
                 target_or_finding=None, credential_ref=None) -> PreparedCapability:
-        return self.provider(cap_id).prepare(runtime, target_or_finding, credential_ref)
+        provider = self.provider(cap_id)
+        # Provider-boundary guard (HIGH-2): module/executor construction,
+        # param_specs(), and describe() all run inside provider.prepare -- any
+        # exception becomes a coded ProviderError with detail kept private.
+        with provider_guard("prepare_failed"):
+            return provider.prepare(runtime, target_or_finding, credential_ref)
 
 # NOTE (MEDIUM-2): there is deliberately NO import-time process-global registry.
 # Surfaces build one explicitly via ``loader.build_registry(framework)`` (the

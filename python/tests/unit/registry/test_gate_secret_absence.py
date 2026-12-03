@@ -153,7 +153,8 @@ def test_executor_receipt_sentinel_absent_from_public(tmp_path):
     codes = result.public.get("error_codes")
     assert all(SENTINEL_RECEIPT not in c for c in codes)  # every error collapsed
     assert "unspecified" in codes                  # the sentinel error -> opaque code
-    assert result.public.get("target") == {"host": "dc01.lab.local"}  # leak_field dropped
+    target = result.public.get("target")           # operator-derived identity only
+    assert target.get("host") == "dc01.lab.local" and "leak_field" not in target
     # present privately in the raw receipt (errors + non-allowlisted identity field)
     private_receipt = json.dumps(result.private.receipt, default=str)
     assert SENTINEL_RECEIPT in private_receipt

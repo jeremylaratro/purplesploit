@@ -65,18 +65,22 @@ def test_registry_missing_capability_raises():
         reg.describe("nope/x")
 
 
-def test_build_registry_enumerates_both_families_and_aranum(tmp_path):
+def test_build_registry_enumerates_both_families(tmp_path):
     fw = make_framework(tmp_path)
     fw.register_module("test/slice_enum", SliceEnumModule)
     reg = build_registry(framework=fw, discover=False)
     surfaces = reg.surfaces()
     assert surfaces.get("technique", 0) == len([t for t in EXECUTORS if t])
     assert surfaces.get("module", 0) >= 1
-    assert surfaces.get("aranum", 0) == 1
-    # both families present in the id space
+    # both first-class families present in the id space
     assert "validation/LAPS" in reg
     assert "module/test/slice_enum" in reg
-    assert "aranum/network-enum" in reg
+    # the throwaway aranum spike is NOT in the default build (BLOCKER-2)
+    assert surfaces.get("aranum", 0) == 0
+    assert "aranum/network-enum" not in reg
+    # ...but can be added explicitly
+    reg2 = build_registry(framework=fw, discover=False, include_aranum=True)
+    assert "aranum/network-enum" in reg2
 
 
 def test_describe_is_static_and_coarse_for_validation():

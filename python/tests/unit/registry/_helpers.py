@@ -22,6 +22,12 @@ SENTINEL_EXECFIELD = "S3NTINEL-EXECFIELD-b4d2-LEAKME"   # argv/tool/artifact/err
 SENTINEL_EXC = "S3NTINEL-EXCEPTION-9a7e-LEAKME"         # exception text leak
 SENTINEL_DBDEFAULT = "S3NTINEL-DBDEFAULT-1c8f-LEAKME"   # persisted secret default
 SENTINEL_RECEIPT = "S3NTINEL-RECEIPT-55ab-LEAKME"       # executor receipt error/identity
+SENTINEL_COOKIE = "S3NTINEL-COOKIE-7e0d-LEAKME"         # COOKIE persisted default (BLOCKER-1)
+SENTINEL_IDENTITY = "S3NTINEL-IDENTITY-2b9c-LEAKME"     # secret in allowlisted identity (HIGH-1)
+SENTINEL_PREPARE = "S3NTINEL-PREPARE-4d1a-LEAKME"       # prepare-time exception text (HIGH-2)
+PERSISTED_RHOST = "10.99.99.99"                          # persisted default target (HIGH-3)
+PERSISTED_DOMAIN = "PERSISTED.LAB"                        # persisted default cred field (HIGH-3)
+PERSISTED_PASSWORD = "P3rsistedDefault-pw"               # persisted default secret (HIGH-3)
 
 
 # ------------------------------------------------------------------ fixture modules
@@ -237,6 +243,109 @@ class RequiresTargetCredModule(BaseModule):
                          "user": self.get_option("USERNAME")}}
 
 
+class CookieDefaultModule(BaseModule):
+    """A COOKIE option whose persisted default is a session secret. The canonical
+    classifier flags COOKIE as secret, so its default must be suppressed publicly
+    (BLOCKER-1 -- the old local heuristic missed COOKIE)."""
+
+    @property
+    def name(self) -> str:
+        return "Cookie Default Module"
+
+    @property
+    def description(self) -> str:
+        return "Carries a persisted COOKIE secret default"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "web"
+
+    def _init_options(self):
+        self.options = {
+            "URL": {"value": None, "required": False, "description": "u",
+                    "default": None, "type": "url"},
+            "COOKIE": {"value": None, "required": False, "description": "session cookie",
+                       "default": SENTINEL_COOKIE, "type": "string"},
+        }
+
+    def run(self) -> Dict[str, Any]:
+        return {"success": True, "data": {}}
+
+
+class RaisingInitModule(BaseModule):
+    """__init__ raises with a sentinel -- a prepare-time (construction) exception
+    whose text must stay private (HIGH-2). Register via ModuleCapabilityAdapter
+    directly (not framework.register_module, which would instantiate at register)."""
+
+    def __init__(self, framework):
+        raise RuntimeError(f"construction blew up: {SENTINEL_PREPARE}")
+
+    @property
+    def name(self) -> str:
+        return "Raising Init Module"
+
+    @property
+    def description(self) -> str:
+        return "Raises in __init__"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def run(self) -> Dict[str, Any]:
+        return {"success": True}
+
+
+class PersistedCredTargetModule(BaseModule):
+    """RHOST/PASSWORD pre-populated with PERSISTED default VALUES (as
+    _load_defaults_from_db would). The invocation target/credential must WIN over
+    these (HIGH-3): precedence is submitted > invocation > persisted."""
+
+    @property
+    def name(self) -> str:
+        return "Persisted Cred/Target Module"
+
+    @property
+    def description(self) -> str:
+        return "Persisted RHOST/PASSWORD must not beat the invocation"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "impacket"
+
+    def _init_options(self):
+        # 'value' set == a persisted default already applied at construction.
+        # RHOST + DOMAIN are non-secret (observable); PASSWORD is secret (the
+        # framework redacts its value, so precedence is proven via RHOST/DOMAIN
+        # and the persisted secret is checked for absence).
+        self.options = {
+            "RHOST": {"value": PERSISTED_RHOST, "required": False, "description": "h",
+                      "default": PERSISTED_RHOST, "type": "ip"},
+            "DOMAIN": {"value": PERSISTED_DOMAIN, "required": False, "description": "d",
+                       "default": PERSISTED_DOMAIN, "type": "string"},
+            "PASSWORD": {"value": PERSISTED_PASSWORD, "required": False, "description": "pw",
+                         "default": PERSISTED_PASSWORD, "type": "string"},
+        }
+
+    def run(self) -> Dict[str, Any]:
+        return {"success": True,
+                "data": {"seen_rhost": self.get_option("RHOST"),
+                         "seen_domain": self.get_option("DOMAIN"),
+                         "seen_password": self.get_option("PASSWORD")}}
+
+
 class SliceEnumModule(BaseModule):
     """A module with a non-interactive operation, for the vertical slice."""
 
@@ -348,3 +457,38 @@ class SentinelReceiptExecutor(ValidationExecutor):
     def target_identity(self, ctx, finding, params):
         # 'host' is allowlisted/public; the sentinel hides in a non-allowlisted key.
         return {"host": "dc01.lab.local", "leak_field": SENTINEL_RECEIPT}
+
+
+class SecretHostIdentityExecutor(ValidationExecutor):
+    """target_identity() returns a secret in the ALLOWLISTED 'host' field (HIGH-1).
+    The adapter must use the operator-derived identity, not this provider value."""
+    technique = "SECRET-HOST-TEST"
+    technique_class = "test"
+    terminal_kind = "authn_success"
+    mutating = False
+
+    def param_specs(self, ctx, finding):
+        return []
+
+    def execute(self, ctx, finding, params):
+        return {"steps": [], "gate": {"classifier": "not_required", "op": None},
+                "mutation": {"applied": False}, "terminal_fact": {"ok": True},
+                "complete": True, "errors": []}
+
+    def target_identity(self, ctx, finding, params):
+        return {"host": SENTINEL_IDENTITY, "domain": SENTINEL_IDENTITY}
+
+
+class RaisingParamSpecsExecutor(ValidationExecutor):
+    """param_specs() raises with a sentinel -- a prepare-time exception whose text
+    must stay private (HIGH-2)."""
+    technique = "RAISING-PARAMSPECS-TEST"
+    technique_class = "test"
+    terminal_kind = "authn_success"
+    mutating = False
+
+    def param_specs(self, ctx, finding):
+        raise RuntimeError(f"param_specs blew up: {SENTINEL_PREPARE}")
+
+    def execute(self, ctx, finding, params):
+        return {"steps": [], "complete": False, "errors": []}

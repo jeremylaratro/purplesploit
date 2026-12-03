@@ -25,6 +25,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+# BLOCKER-1 (round 3): secret-key classification has ONE source of truth -- the
+# canonical core.secrets.is_secret_key (regex covering password/token/secret/
+# api_key/private_key/client_secret/webhook/authorization/cookie/hash). The
+# registry must NOT keep its own partial heuristic (which missed COOKIE).
+from purplesploit.core.secrets import is_secret_key as _canonical_is_secret_key
+
 
 # Core scalar kinds (short forms) + the validation semantic kinds. Closed set.
 _CORE_KINDS = frozenset({"str", "int", "bool", "path", "url", "ip", "port", "list"})
@@ -51,14 +57,9 @@ SOURCE_MODULE = "module"
 SOURCE_VALIDATION = "validation"
 SOURCE_ARANUM = "aranum"
 
-# Name-based secret heuristic (mirrors Framework._is_sensitive_name so a
-# module option whose NAME looks secret is flagged; its value is never echoed).
-_SECRET_NAME_MARKERS = ("pass", "hash", "token", "secret", "api_key", "apikey", "key")
-
-
 def is_secret_name(name: str) -> bool:
-    lowered = str(name).lower()
-    return any(marker in lowered for marker in _SECRET_NAME_MARKERS)
+    """Canonical secret-name classification (delegates to core.secrets)."""
+    return _canonical_is_secret_key(name)
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,8 @@ def from_module_option(name: str, option: dict[str, Any]) -> CanonicalParamSpec:
     """
     ptype = option.get("type")
     kind = _PARAMETER_TYPE_TO_CANONICAL.get(str(ptype), "str")
+    # Honor explicit per-option secret metadata, else the canonical classifier.
+    secret = bool(option.get("secret")) or is_secret_name(name)
     return CanonicalParamSpec(
         name=name,
         kind=kind,
@@ -133,7 +136,7 @@ def from_module_option(name: str, option: dict[str, Any]) -> CanonicalParamSpec:
         required=bool(option.get("required", False)),
         default=option.get("default"),
         source=SOURCE_MODULE,
-        secret=is_secret_name(name),
+        secret=secret,
     )
 
 
