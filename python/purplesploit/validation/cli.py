@@ -134,6 +134,7 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
         extra_targets=list(args.target or []),
         output_dir=Path(args.output),
         aranum_bin=args.aranum_bin,
+        aranum=getattr(args, "aranum", False),
         nmap_input=Path(args.nmap) if args.nmap else None,
         findings_json=Path(args.findings_json) if args.findings_json else None,
         score_proof_cmd=shlex.split(args.score_proof) if args.score_proof else None,
@@ -282,11 +283,17 @@ _COMMAND_HELP = {
         "run TECHNIQUE --explain; creds list --output ./run. Destructive unattended runs\n"
         "  require --allow-destructive --yes; interactive runs ask for acceptance."),
     "discover": (
-        "Probe technique viability from one credential and scope (read-only by default).",
+        "Probe native IOC25 technique viability from one credential and scope (read-only by default).",
         "Use before run to choose viable techniques; --proposals saves reviewed run commands.\n"
+        "  For broader host/service coverage, --aranum adds full recursive aranum enumeration:\n"
+        "  auto-enum.sh first pass + iterative-enum.sh recursive SMB listing and follow-up phases.\n"
+        "  Native IOC25 probes still run; coded aranum findings merge into a separate section.\n"
         "  Unlike autopwn, discovery alone does not execute hops or change identity.",
-        _AUTH_HELP,
+        _AUTH_HELP + "\n  --aranum needs --nmap or --findings-json; discovery never starts nmap.",
         "--proposals requires --as-cred and conflicts with --exploit.\n"
+        "  --aranum --nmap FILE runs both vendored passes, bounded by --timeout per process.\n"
+        "  --aranum --findings-json FILE reuses the first pass and needs its sibling inventory.json\n"
+        "  and auto-enum tree for the recursive pass. Failures are coded INCONCLUSIVE.\n"
         "  --param TECHNIQUE.KEY=VALUE accepts public selectors only; no secrets or private paths.",
         f"discover {_AUTH_EXAMPLE} --proposals --scope-domain corp.local",
         "Viability table: OK=viable, ?=unknown, X=not viable. Human output prints each\n"
@@ -647,6 +654,9 @@ def build_parser() -> argparse.ArgumentParser:
                                    formatter_class=argparse.RawDescriptionHelpFormatter,
                                    help="probe EVERY technique from the creds+scope; report "
                                         "viability (read-only), optionally auto-exploit the eligible set")
+    discover.add_argument("--aranum", action="store_true",
+                          help="hybrid native IOC25 probing + full recursive vendored aranum enum "
+                               "(auto-enum + iterative); needs --nmap or --findings-json")
     discover.add_argument("--exploit", action="store_true",
                           help="auto-exploit the eligible techniques (verified + viable + complete + "
                                "non-mutating unless --allow-destructive); discovery alone is read-only")
@@ -959,6 +969,9 @@ def _creds(args) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if (args.command == "discover" and args.aranum
+            and not (args.nmap or args.findings_json)):
+        parser.error("--aranum needs --nmap or --findings-json")
     # Operator opt-in: allow --show-flag reveals to fall back to stdout when there
     # is no controlling terminal (the credential store stays receipt-safe either way).
     set_insecure(getattr(args, "insecure", False))
@@ -1248,6 +1261,12 @@ def _dispatch(args: argparse.Namespace, config: ValidationConfig) -> int:
         orch.context._private_errors.append(str(exc))
         report, status = {"errors": ["dispatch_error"]}, 2
     render.emit(report, args, command=args.command, receipt_path=receipt_path)
+    if args.command == "discover" and render.want_human(args) and "aranum_enumeration" in report:
+        section = report["aranum_enumeration"]
+        print("\naranum enumeration: " + section["status"] + " (" + section["reason"] + ")")
+        print(f"  hosts {len(section['hosts'])}; services {len(section['services'])}; "
+              f"findings {len(section['findings'])}; duplicates {section['duplicates']}")
+        print("  Use --json for the coded host/service/finding records.")
     return status
 
 

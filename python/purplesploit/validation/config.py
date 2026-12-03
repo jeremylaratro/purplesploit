@@ -159,6 +159,7 @@ class ValidationConfig:
 
     # --- detection layer (aranum) ---------------------------------------
     aranum_bin: str = "aranum"
+    aranum: bool = False                  # discover: native probes + vendored recursive enum
     nmap_input: Optional[Path] = None       # fed to `aranum run -i`; required unless findings_json set
     findings_json: Optional[Path] = None    # pre-existing aranum findings.json -> skip enumeration
 
