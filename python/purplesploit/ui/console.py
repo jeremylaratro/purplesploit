@@ -91,7 +91,8 @@ class Console:
         # Add common subcommands and options
         suggestions = commands.copy()
         suggestions.extend([
-            'select', 'list', 'add', 'remove', 'set',
+            'select', 'list', 'add', 'remove', 'set', 'explain',
+            'registry list', 'registry explain', 'registry run',
             'auth', 'enum', 'shares', 'users', 'groups',
             'bloodhound', 'dump', 'spray', 'brute',
         ])

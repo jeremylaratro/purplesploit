@@ -164,7 +164,7 @@ class JobManager:
     def get(self, job_id: str) -> dict:
         with self._condition:
             if job_id not in self._jobs:
-                raise KeyError(f"Unknown in-process job: {job_id}")
+                raise KeyError(f"Unknown job: {job_id}")
             return deepcopy(serializable(asdict(self._jobs[job_id])))
 
     def list(self) -> list[dict]:
