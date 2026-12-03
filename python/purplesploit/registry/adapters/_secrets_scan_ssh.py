@@ -74,6 +74,25 @@ from ...validation.executors import loot_rules
 _STAT_TIMEOUT = 5
 _READ_TIMEOUT = 15
 
+# The per-file READ, run as ``timeout N bash -c "$RD" _ <path> <expected> <cap>``:
+# the file is opened ONCE (``exec 3<``), then -- BEFORE a byte is read -- the open
+# descriptor is checked through procfs: its kernel-resolved path must be exactly
+# the in-tree path we expect (``realpath(root)/<relative path>``) and it must be a
+# regular file. That binds the data to the file at that very location: a symlink
+# anywhere along the path (an ANCESTOR directory swapped for a link, or the file
+# itself) resolves the open somewhere else and is refused, and swapping the link
+# back afterwards cannot launder it, because the check is on the opened file, not
+# on a path string that can change again. (A FIFO swapped in blocks the open and
+# is killed by ``timeout``.) Exit codes: 3 open failed, 4 no /proc, 5 wrong place,
+# 6 not a regular file.
+_READ_SNIPPET = (
+    'exec 3<"$1" || exit 3; '
+    'real=$(readlink "/proc/$$/fd/3") || exit 4; '
+    '[ "$real" = "$2" ] || exit 5; '
+    '[ -f "/proc/$$/fd/3" ] || exit 6; '
+    'exec dd bs=65536 count="$3" iflag=count_bytes <&3 2>/dev/null'
+)
+
 # Characters that may never appear in a root: control characters (incl. newline/
 # tab/NUL) and every shell / find metacharacter. (Space is allowed -- the value
 # only ever reaches the remote as ONE double-quoted word.)
@@ -156,23 +175,33 @@ def build_wrapper(root: str, nonce: str, *, max_depth: int, max_entries: int,
         f"mapfile -t FRX < <(printf '%s' '{_b64(chr(10).join(fetch))}' | base64 -d)",
         f"mapfile -t PRX < <(printf '%s' '{_b64(chr(10).join(presence))}' | base64 -d)",
         f"BIN=$(printf '%s' '{_b64(binary)}' | base64 -d)",
+        f"RD='{_READ_SNIPPET}'",
         "SECONDS=0",
-        "entries=0; files=0; total=0; partial=false; findrc=-1; rootok=0; rulesok=1",
+        "entries=0; files=0; total=0; uns=0; partial=false; findrc=-1; rootok=0; rulesok=1",
         # a pattern bash cannot compile would silently never match: refuse to scan
         'for rx in "${FRX[@]}" "${PRX[@]}" "$BIN"; do [[ "" =~ $rx ]]; [ "$?" -le 1 ] || rulesok=0; done',
         'case "$ROOT" in /*) ;; *) ROOT="" ;; esac',
+        'while [ "${#ROOT}" -gt 1 ] && [ "${ROOT%/}" != "$ROOT" ]; do ROOT="${ROOT%/}"; done',
+        'RPFX="${ROOT%/}/"; ROOTREAL=""',
         'if [ -n "$ROOT" ] && [ -d "$ROOT" ] && [ ! -L "$ROOT" ] && [ -r "$ROOT" ] && [ -x "$ROOT" ]; then rootok=1; fi',
+        'if [ "$rootok" -eq 1 ]; then ROOTREAL=$(readlink -f -- "$ROOT" 2>/dev/null) || ROOTREAL=""; [ -n "$ROOTREAL" ] || rootok=0; fi',
+        # every DIRECTORY between the root and the file must be a real directory:
+        # an ancestor swapped for a symlink would otherwise be followed by stat/open
+        # (``nofollow`` only guards the FINAL component). Builtins only: no fork.
+        'chain_ok() { local rel="$1" cur="${ROOT%/}" seg; '
+        'while [[ $rel == */* ]]; do seg="${rel%%/*}"; rel="${rel#*/}"; cur="$cur/$seg"; '
+        '[ -L "$cur" ] && return 1; [ -d "$cur" ] || return 1; done; return 0; }',
         'if [ "$rootok" -eq 1 ] && [ "$rulesok" -eq 1 ]; then',
         "  while IFS= read -r -d '' rec; do",
         '    case "$rec" in RC:*) findrc="${rec#RC:}"; continue ;; esac',
         '    d="${rec%% *}"; rest="${rec#* }"; ty="${rest%% *}"; p="${rest#* }"',
-        '    case "$p" in /*) ;; *) continue ;; esac',
+        '    case "$p" in "$RPFX"*) ;; *) continue ;; esac',
         '    if [ "$SECONDS" -ge "$OD" ]; then partial=true; break; fi',
         "    entries=$((entries+1))",
         '    if [ "$entries" -gt "$ME" ]; then partial=true; break; fi',
         '    if [ "$d" -gt "$MD" ]; then partial=true; continue; fi',
         '    [ "$ty" = f ] || continue',
-        '    rel="${p#"$ROOT"}"; lp="${rel,,}"',
+        '    rel="${p#"$RPFX"}"; lp="${rel,,}"',
         "    want=0; pres=0",
         '    for rx in "${FRX[@]}"; do if [[ $lp =~ $rx ]]; then want=1; break; fi; done',
         # an obvious-binary name is never READ (should_fetch), but the local
@@ -185,29 +214,39 @@ def build_wrapper(root: str, nonce: str, *, max_depth: int, max_entries: int,
         '      [ "$pres" -eq 1 ] || continue',
         "    fi",
         '    pb=$(printf "%s" "$p" | base64 | tr -d "\\n")',
-        f"    st=$(timeout {_STAT_TIMEOUT} stat -c '%F|%s|%d:%i' \"$p\" 2>/dev/null) || {{ partial=true; continue; }}",
+        # a candidate skipped from here on is counted in ``uns`` (not scanned)
+        '    chain_ok "$rel" || { partial=true; uns=$((uns+1)); continue; }',
+        f"    st=$(timeout {_STAT_TIMEOUT} stat -c '%F|%s|%d:%i' \"$p\" 2>/dev/null) || {{ partial=true; uns=$((uns+1)); continue; }}",
         '    ft="${st%%|*}"; r2="${st#*|}"; size="${r2%%|*}"; ident="${r2#*|}"',
-        '    case "$ft" in "regular file"|"regular empty file") ;; *) partial=true; continue ;; esac',
+        '    case "$ft" in "regular file"|"regular empty file") ;; *) partial=true; uns=$((uns+1)); continue ;; esac',
         '    if [ "$pres" -eq 1 ] || [ "$size" -eq 0 ]; then printf "%s|F|%s|\\n" "$N" "$pb"; continue; fi',
-        '    if [ "$size" -gt "$MB" ]; then partial=true; printf "%s|F|%s|\\n" "$N" "$pb"; continue; fi',
+        '    if [ "$size" -gt "$MB" ]; then partial=true; uns=$((uns+1)); printf "%s|F|%s|\\n" "$N" "$pb"; continue; fi',
         '    if [ "$files" -ge "$MF" ]; then partial=true; break; fi',
-        '    if [ $((total+size)) -gt "$MT" ]; then partial=true; break; fi',
-        # nofollow open: ELOOP if the path became a symlink after find listed it
-        f'    db=$(timeout {_READ_TIMEOUT} dd if="$p" iflag=nofollow,count_bytes bs=65536 count="$MB" 2>/dev/null | base64 | tr -d "\\n"); rrc=$?',
-        '    if [ "$rrc" -ne 0 ]; then partial=true; continue; fi',
-        # re-verify after the read: still the SAME regular file at that path
-        f"    st2=$(timeout {_STAT_TIMEOUT} stat -c '%F|%s|%d:%i' \"$p\" 2>/dev/null) || {{ partial=true; continue; }}",
-        '    ft2="${st2%%|*}"; ident2="${st2##*|}"',
-        '    if [ "$ident2" != "$ident" ]; then partial=true; continue; fi',
-        '    case "$ft2" in "regular file"|"regular empty file") ;; *) partial=true; continue ;; esac',
-        "    files=$((files+1)); total=$((total+size))",
+        # never read past what is left of the TOTAL allowance, nor past the per-file cap
+        '    cap=$((MT-total)); [ "$cap" -gt "$MB" ] && cap="$MB"',
+        '    if [ "$cap" -lt "$size" ]; then partial=true; break; fi',
+        # fd-bound read (see _READ_SNIPPET): ships nothing unless the OPENED file is
+        # the in-tree one at this exact location
+        f'    db=$(timeout {_READ_TIMEOUT} bash -c "$RD" _ "$p" "${{ROOTREAL%/}}/$rel" "$cap" 2>/dev/null | base64 | tr -d "\\n"); rrc=$?',
+        '    if [ "$rrc" -ne 0 ]; then partial=true; uns=$((uns+1)); continue; fi',
+        # re-verify after the read: still the SAME regular file, same real path chain
+        f"    st2=$(timeout {_STAT_TIMEOUT} stat -c '%F|%s|%d:%i' \"$p\" 2>/dev/null) || {{ partial=true; uns=$((uns+1)); continue; }}",
+        '    ft2="${st2%%|*}"; ident2="${st2##*|}"; size2="${st2#*|}"; size2="${size2%%|*}"',
+        '    if [ "$ident2" != "$ident" ]; then partial=true; uns=$((uns+1)); continue; fi',
+        '    case "$ft2" in "regular file"|"regular empty file") ;; *) partial=true; uns=$((uns+1)); continue ;; esac',
+        '    chain_ok "$rel" || { partial=true; uns=$((uns+1)); continue; }',
+        # honest coverage: account the bytes ACTUALLY read; a file that is not exactly
+        # what was read (grew past the cap / changed under us) is incomplete
+        '    pad="${db##*[!=]}"; nread=$(( ${#db} / 4 * 3 - ${#pad} ))',
+        '    if [ "$nread" -ne "$size2" ]; then partial=true; uns=$((uns+1)); fi',
+        "    files=$((files+1)); total=$((total+nread))",
         '    printf "%s|F|%s|%s\\n" "$N" "$pb" "$db"',
         ('  done < <( { timeout -k 2 "$OD" find -P "$ROOT" -xdev -maxdepth "$((MD+1))" '
          "\\( -type f -o -type d \\) -printf '%d %y %p\\0' 2>/dev/null; "
          "printf 'RC:%s\\0' \"$?\"; } )"),
         '  if [ "$findrc" -ne 0 ]; then partial=true; fi',
         "fi",
-        'printf "%s|D|%s|%s|%s|%s|%s|%s\\n" "$N" "$entries" "$files" "$partial" "$rootok" "$rulesok" "$findrc"',
+        'printf "%s|D|%s|%s|%s|%s|%s|%s|%s\\n" "$N" "$entries" "$files" "$partial" "$rootok" "$rulesok" "$findrc" "$uns"',
     ]
     return "\n".join(lines)
 
@@ -285,19 +324,22 @@ def parse_records(stdout: str, nonce: str, *, max_files: Optional[int] = None,
             total += len(data)
             if data:
                 nonempty += 1
-        elif len(parts) == 7 and parts[0] == "D":
+        elif len(parts) in (7, 8) and parts[0] == "D":
             try:
                 entries, files = int(parts[1]), int(parts[2])
                 find_rc = int(parts[6])
+                # 8th field (``uns``): candidates the wrapper skipped or read only
+                # in part (oversize, swapped, unreadable, grew past what was read)
+                unscanned = int(parts[7]) if len(parts) == 8 else 0
             except ValueError:
                 continue
             if (parts[3] in ("true", "false") and parts[4] in ("0", "1")
                     and parts[5] in ("0", "1") and entries >= 0 and files >= 0
-                    and -1 <= find_rc <= 255):
+                    and unscanned >= 0 and -1 <= find_rc <= 255):
                 done = {"entries": entries, "files": files,
                         "partial": parts[3] == "true",
                         "root_ok": parts[4] == "1", "rules_ok": parts[5] == "1",
-                        "find_rc": find_rc}
+                        "find_rc": find_rc, "unscanned": unscanned}
     if done is not None:
         done["dropped"] = dropped
     return rows, done

@@ -735,8 +735,11 @@ def test_ssh_parse_records_ignores_nonce_less_banner_line():
     rows, done = ssh_mod.parse_records(stdout, nonce)
     assert rows == [("/tmp/f", b"hello")]
     assert done == {"entries": 1, "files": 1, "partial": False, "root_ok": True,
-                    "rules_ok": True, "find_rc": 0, "dropped": 0}
+                    "rules_ok": True, "find_rc": 0, "unscanned": 0, "dropped": 0}
     assert all(NXC_BANNER_PW not in str(r) for r in rows)
+    # the 8-field terminator (wrapper-reported unscanned count) parses too
+    _rows, done8 = ssh_mod.parse_records(f"{nonce}|D|1|1|true|1|1|0|3\n", nonce)
+    assert done8["unscanned"] == 3 and done8["partial"] is True
 
 
 def test_ssh_parse_records_enforces_local_caps_and_counts_drops():
@@ -929,6 +932,56 @@ def test_remote_host_injection_rejected_before_any_command(transport, host):
     assert runner.calls == []
 
 
+# ------------------------------------------------------------------ round-2 HIGH-C
+# ONE target is ONE host. nxc expands ``192.0.2.1-2`` / ``a-b`` ranges, CIDR and
+# comma lists into MANY hosts that would share one command, one nonce and one
+# merged result (a later host's clean result could mask an earlier failure).
+_MULTI_HOST = ["192.0.2.1-2", "192.0.2.1-192.0.2.9", "192.168.1-3.5", "192.0.2.1-",
+               "10.0.0.0/24", "10.0.0.0/8", "::1/128", "a,b", "host1,host2",
+               "192.0.2.1,192.0.2.2", "192.0.2.1, 192.0.2.2", "192.0.2.1 192.0.2.2",
+               "1-2", "fe80::1-fe80::5", "10-0-0-1.example.com", "192.0.2.", "[::1]",
+               "12345", "1.2.3", "0x7f.1"]
+_SINGLE_HOST = ["192.0.2.1", "10.0.0.5", "dc01", "web-01.corp.local", "localhost", "1host",
+                "3com-switch.lan", "fe80::1", "2001:db8::1", "fe80::1%eth0", "host.example.com."]
+
+
+@pytest.mark.parametrize("transport", ["winrm", "ssh"])
+@pytest.mark.parametrize("host", _MULTI_HOST)
+def test_remote_target_host_ranges_cidr_and_lists_are_rejected_before_any_command(
+        transport, host):
+    """round-2 HIGH-C: the reviewer's ``192.0.2.1-2`` (and every other multi-host
+    spelling) is refused with the coded error and nxc is never run."""
+    runner = _fake_for(transport, [])
+    result = _prepare(_reg(), runner=runner,
+                      target={"transport": transport, "root": _root_for(transport),
+                              "target_host": host}, cred=_CRED).submit({})
+    assert result.status == "inconclusive"
+    assert result.public["error_code"] == "invalid_target_host"
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("host", _MULTI_HOST)
+def test_is_single_host_rejects_every_multi_host_spelling(host):
+    assert scan_mod._is_single_host(host) is False
+
+
+@pytest.mark.parametrize("host", _SINGLE_HOST)
+def test_is_single_host_accepts_one_ip_or_one_hostname(host):
+    assert scan_mod._is_single_host(host) is True
+
+
+@pytest.mark.parametrize("transport", ["winrm", "ssh"])
+@pytest.mark.parametrize("host", ["192.0.2.1", "dc01", "web-01.corp.local", "2001:db8::1"])
+def test_remote_single_host_is_accepted_and_is_the_only_target_word(transport, host):
+    path, data = _secret_fixture_row(SENTINEL_SSH)
+    runner = _fake_for(transport, [(path, data)])
+    result = _prepare(_reg(), runner=runner,
+                      target={"transport": transport, "root": _root_for(transport),
+                              "target_host": host}, cred=_CRED).submit({})
+    assert result.status == "complete"
+    assert len(runner.calls) == 1 and runner.calls[0][2] == host
+
+
 @pytest.mark.parametrize("transport", ["winrm", "ssh"])
 @pytest.mark.parametrize("user", ["-x", "--help", "bob\nroot", ""])
 def test_remote_username_injection_rejected_before_any_command(transport, user):
@@ -971,11 +1024,14 @@ def _toctou_tree(tmp_path):
     return root, target, outside
 
 
-def _toctou_shim(tmp_path, where, swap, target, outside, marker):
+def _toctou_shim(tmp_path, where, swap, target, outside, marker, do_swap=None):
     """A shim for ``find`` / ``stat`` / ``dd`` that performs the swap at exactly
     the window named by ``where`` (after find's listing / after the pre-read
-    lstat / after the read, before the re-verify)."""
-    if swap == "symlink":
+    lstat / after the read, before the re-verify). ``do_swap`` overrides the
+    shell snippet that performs the swap (used for the ANCESTOR-directory swap)."""
+    if do_swap is not None:
+        pass
+    elif swap == "symlink":
         do_swap = f'rm -f -- "{target}"; ln -s "{outside}" "{target}"'
     else:                                    # a different regular file, new inode
         repl = tmp_path / "replacement.env"
@@ -986,8 +1042,10 @@ def _toctou_shim(tmp_path, where, swap, target, outside, marker):
         return _shim(tmp_path, "find",
                      f'o=$(mktemp); "{_FIND}" "$@" > "$o"; rc=$?; {once}; cat "$o"; rm -f "$o"; exit $rc\n')
     real = {"stat": _STAT, "dd": _DD}[where]
+    # stat: the PRE-read lstat of the target. dd: the (stdin-fed, fd-verified) read
+    # of ANY candidate -- it runs once the open descriptor has already been checked.
     cond = ('[ "${@: -1}" = "%s" ]' % target) if where == "stat" else \
-           ('[ "$1" = "if=%s" ]' % target)
+           ('[ "$1" = "bs=65536" ]')
     return _shim(tmp_path, where,
                  f'"{real}" "$@"; rc=$?; if {cond}; then {once}; fi; exit $rc\n')
 
@@ -1013,24 +1071,280 @@ def test_ssh_symlink_or_file_swap_between_listing_and_read_ships_nothing(tmp_pat
     assert done["partial"] is True                    # the skipped file is reported, not hidden
 
 
+_FD_CHECK = '[ "$real" = "$2" ] || exit 5; '        # the open-descriptor path check in _READ_SNIPPET
+
+
+def _mutate(wrapper, *, drop_fd_check=False, drop_chain=False, drop_post_verify=False,
+            drop_nread=False):
+    """Return ``wrapper`` with one family of read-time defenses stripped (the
+    mutation-proof tests: each defense must be what stops its attack)."""
+    out = []
+    for line in wrapper.splitlines():
+        if drop_fd_check:
+            line = line.replace(_FD_CHECK, "")
+        if drop_chain and 'chain_ok "$rel"' in line:
+            continue
+        if drop_post_verify and ("st2=" in line or "ft2" in line or "ident2" in line):
+            continue
+        if (drop_post_verify or drop_nread) and "size2" in line and "st2=" not in line \
+                and "ft2" not in line:
+            continue                                   # the nread-vs-size2 comparison
+        if (drop_post_verify or drop_nread) and "nread=$(" in line:
+            line = '    nread=0'
+        out.append(line)
+    mutated = "\n".join(out)
+    assert mutated != wrapper, "mutation changed nothing (test would be vacuous)"
+    return mutated
+
+
 @needs_bash
-def test_ssh_toctou_mutation_proof_stripping_nofollow_and_reverify_leaks(tmp_path):
-    """Non-vacuous: the SAME lstat->open swap DOES ship the target's contents from
-    a wrapper with the nofollow read and the re-verification removed -- proving
-    the test above discriminates, and that those two defenses are what stop it."""
+def test_ssh_toctou_mutation_proof_stripping_fd_check_and_reverify_leaks(tmp_path):
+    """Non-vacuous: the SAME lstat->open final-component swap DOES ship the target's
+    contents from a wrapper with the open-descriptor check and the post-read
+    re-verification removed -- proving the test above discriminates, and that
+    those defenses are what stop it."""
     root, target, outside = _toctou_tree(tmp_path)
     marker = tmp_path / "swapped.marker"
     shim = _toctou_shim(tmp_path, "stat", "symlink", target, outside, marker)
     nonce = "5566778899aabbccddee"
-    wrapper = _wrap(root, nonce)
-    mutated = "\n".join(
-        line.replace("iflag=nofollow,count_bytes", "iflag=count_bytes")
-        for line in wrapper.splitlines()
-        if "st2=" not in line and "ft2" not in line and "ident2" not in line)
-    assert mutated != wrapper
+    mutated = _mutate(_wrap(root, nonce), drop_fd_check=True, drop_post_verify=True)
     proc = _run_wrapper(mutated, tmp_path, path_prefix=shim)
+    assert marker.exists()
     rows, _done = ssh_mod.parse_records(proc.stdout, nonce)
     assert TOCTOU_SECRET.encode() in b"".join(d for _p, d in rows)
+
+
+# ------------------------------------------------------------------ round-2 HIGH-B
+# The final-component checks above do not cover an ANCESTOR directory: after find
+# lists ``root/sub/target.env``, swapping ``sub`` for a symlink makes stat AND the
+# open follow it. The wrapper therefore (1) refuses any candidate with a symlink
+# component between the root and the file (pre- AND post-read) and (2) opens the
+# file once and checks, on the OPEN descriptor, that the kernel-resolved path is
+# exactly ``realpath(root)/<relative path>``.
+def _ancestor_tree(tmp_path):
+    root = tmp_path / "tree"
+    (root / "sub").mkdir(parents=True)
+    secret_line = f"password={TOCTOU_SECRET}\n"
+    decoy = root / "sub" / "target.env"
+    decoy.write_text("d" * len(secret_line))             # same size as the outside file
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "target.env").write_text(secret_line)
+    return root, decoy, outside
+
+
+def _ancestor_cmds(root, outside):
+    swap = f'mv -- "{root}/sub" "{root}/sub.real" && ln -s "{outside}" "{root}/sub"'
+    restore = f'rm -- "{root}/sub" && mv -- "{root}/sub.real" "{root}/sub"'
+    return swap, restore
+
+
+@needs_bash
+@pytest.mark.parametrize("where", ["find", "stat", "dd"])
+def test_ssh_ancestor_directory_swapped_for_symlink_ships_nothing(tmp_path, where):
+    """HIGH-B: ``sub`` becomes a symlink to a directory holding a secret, after the
+    listing / after the pre-read stat / after the read. Nothing at all ships and
+    the scan is reported partial with the skipped candidate counted."""
+    root, decoy, outside = _ancestor_tree(tmp_path)
+    swap, _restore = _ancestor_cmds(root, outside)
+    marker = tmp_path / "swapped.marker"
+    shim = _toctou_shim(tmp_path, where, None, decoy, outside, marker, do_swap=swap)
+    nonce = "a1b2c3d4e5f60718293a"
+    proc = _run_wrapper(_wrap(root, nonce), tmp_path, path_prefix=shim)
+    assert marker.exists(), "the swap shim never fired (test would be vacuous)"
+    assert (root / "sub").is_symlink()
+    rows, done = ssh_mod.parse_records(proc.stdout, nonce)
+    assert TOCTOU_SECRET.encode() not in b"".join(d for _p, d in rows)
+    assert [d for _p, d in rows if d] == []              # not even the decoy's bytes
+    assert done["partial"] is True and done["unscanned"] >= 1
+
+
+@needs_bash
+def test_ssh_ancestor_swap_each_layer_independently_stops_it_and_both_off_leaks(tmp_path):
+    """Non-vacuous: with the swap persisted after the listing, EITHER the per-
+    component symlink check or the open-descriptor path check alone ships nothing;
+    only with BOTH stripped does the secret ship."""
+    nonce = "a1b2c3d4e5f60718293b"
+
+    def run(**mutation):
+        base = tmp_path / ("m" + "".join(sorted(mutation)))
+        base.mkdir()
+        root, decoy, outside = _ancestor_tree(base)
+        swap, _restore = _ancestor_cmds(root, outside)
+        marker = base / "swapped.marker"
+        shim = _toctou_shim(base, "find", None, decoy, outside, marker, do_swap=swap)
+        wrapper = _wrap(root, nonce)
+        wrapper = _mutate(wrapper, **mutation) if mutation else wrapper
+        proc = _run_wrapper(wrapper, base, path_prefix=shim)
+        assert marker.exists()
+        rows, done = ssh_mod.parse_records(proc.stdout, nonce)
+        return b"".join(d for _p, d in rows), done
+
+    secret = TOCTOU_SECRET.encode()
+    assert secret not in run()[0]
+    assert secret not in run(drop_fd_check=True)[0]                 # chain check stops it
+    assert secret not in run(drop_chain=True)[0]                    # fd check stops it
+    assert secret in run(drop_fd_check=True, drop_chain=True)[0]    # both gone -> leaks
+
+
+def _swap_then_restore_stat_shim(tmp_path, root, decoy, outside):
+    """``stat`` shim: swap ``sub`` for a symlink right AFTER the pre-read stat of the
+    candidate, and swap it back right BEFORE the post-read stat -- so the open
+    happens inside the window and every path-string check before/after sees the
+    genuine tree."""
+    swap, restore = _ancestor_cmds(root, outside)
+    cnt = tmp_path / "stat.count"
+    body = (f'last="${{@: -1}}"; n=0\n'
+            f'if [ "$last" = "{decoy}" ]; then n=$(cat "{cnt}" 2>/dev/null || echo 0); '
+            f'n=$((n+1)); echo "$n" > "{cnt}"; if [ "$n" -eq 2 ]; then {restore}; fi; fi\n'
+            f'"{_STAT}" "$@"; rc=$?\n'
+            f'if [ "$last" = "{decoy}" ] && [ "$n" -eq 1 ]; then {swap}; fi\n'
+            f'exit $rc\n')
+    return _shim(tmp_path, "stat", body), cnt
+
+
+@needs_bash
+def test_ssh_ancestor_swap_and_restore_around_the_open_ships_nothing(tmp_path):
+    """HIGH-B (the nasty variant): ``sub`` is a symlink ONLY while the file is
+    opened, and would be restored before the re-verification. Every path-string
+    check (chain, inode) passes on both sides of that window; only the check on the
+    open descriptor itself catches it -- here it refuses the read outright, so the
+    post-read stat (where the shim restores ``sub``) is never even reached. The
+    mutation test below shows the restore DOES launder the read without that check."""
+    root, decoy, outside = _ancestor_tree(tmp_path)
+    shim, cnt = _swap_then_restore_stat_shim(tmp_path, root, decoy, outside)
+    nonce = "a1b2c3d4e5f60718293c"
+    proc = _run_wrapper(_wrap(root, nonce), tmp_path, path_prefix=shim)
+    assert cnt.read_text().strip() == "1", "the swap must have fired (test not vacuous)"
+    assert (root / "sub").is_symlink()
+    rows, done = ssh_mod.parse_records(proc.stdout, nonce)
+    assert TOCTOU_SECRET.encode() not in b"".join(d for _p, d in rows)
+    assert [d for _p, d in rows if d] == []
+    assert done["partial"] is True and done["unscanned"] >= 1
+
+
+@needs_bash
+def test_ssh_ancestor_swap_and_restore_mutation_proof_only_the_fd_check_stops_it(tmp_path):
+    """Non-vacuous: strip ONLY the open-descriptor path check and the same swap-and-
+    restore ships the outside secret -- the chain/inode re-verification cannot see it."""
+    root, decoy, outside = _ancestor_tree(tmp_path)
+    shim, cnt = _swap_then_restore_stat_shim(tmp_path, root, decoy, outside)
+    nonce = "a1b2c3d4e5f60718293d"
+    proc = _run_wrapper(_mutate(_wrap(root, nonce), drop_fd_check=True), tmp_path,
+                        path_prefix=shim)
+    assert cnt.read_text().strip() == "2"
+    rows, _done = ssh_mod.parse_records(proc.stdout, nonce)
+    assert TOCTOU_SECRET.encode() in b"".join(d for _p, d in rows)
+
+
+@needs_bash
+def test_ssh_ancestor_swap_through_the_provider_is_incomplete_and_leaks_nothing(tmp_path):
+    """End to end (``_prepare`` -> real bash): the ancestor swap leaves the scan
+    ``incomplete`` with the skipped candidate counted, and no secret anywhere."""
+    root, decoy, outside = _ancestor_tree(tmp_path)
+    swap, _restore = _ancestor_cmds(root, outside)
+    marker = tmp_path / "swapped.marker"
+    shim = _toctou_shim(tmp_path, "find", None, decoy, outside, marker, do_swap=swap)
+    result = _prepare(_reg(), runner=LocalBashSshRunner(tmp_path, path_prefix=shim),
+                      target={"transport": "ssh", "root": str(root), "target_host": "h"},
+                      cred=_CRED).submit({})
+    assert marker.exists()
+    assert result.status == "incomplete" and result.public["partial"] is True
+    assert result.public["unscanned"] >= 1
+    assert TOCTOU_SECRET not in _public_blob(result)
+    assert TOCTOU_SECRET not in json.dumps(result.private, default=str)
+
+
+@needs_bash
+def test_ssh_ordinary_nested_tree_is_still_fully_scanned_by_the_fd_bound_read(tmp_path):
+    """Regression guard for the new read path: deep nesting, spaces in names, and a
+    root reached through a symlinked PARENT (realpath) all still ship and complete."""
+    real_parent = tmp_path / "realparent"
+    (real_parent / "tree" / "a b" / "c").mkdir(parents=True)
+    (real_parent / "tree" / "a b" / "c" / "app.env").write_text(f"K={SENTINEL_SSH}\n")
+    (real_parent / "tree" / "top.env").write_text("T=1\n")
+    (tmp_path / "linkparent").symlink_to(real_parent)
+    root = tmp_path / "linkparent" / "tree"              # root itself is a real dir
+    result = _prepare(_reg(), runner=LocalBashSshRunner(tmp_path),
+                      target={"transport": "ssh", "root": str(root), "target_host": "h"},
+                      cred=_CRED).submit({})
+    assert result.status == "complete" and result.public["unscanned"] == 0
+    assert result.public["by_category"] == {"dotenv": 2}
+    assert result.public["files_fetched"] == 2
+
+
+# ------------------------------------------------------------------ round-2 HIGH-D
+def _grow_after_first_stat_shim(tmp_path, target, to_bytes):
+    """``stat`` shim: the FIRST stat of ``target`` reports its small size, then the
+    file is grown to ``to_bytes`` -- the 'candidate grew past the cap after the
+    stat' race."""
+    marker = tmp_path / "grown.marker"
+    body = (f'"{_STAT}" "$@"; rc=$?\n'
+            f'if [ "${{@: -1}}" = "{target}" ] && [ ! -e "{marker}" ]; then : > "{marker}"; '
+            f'head -c {int(to_bytes)} /dev/zero | tr "\\0" "g" >> "{target}"; fi\n'
+            f'exit $rc\n')
+    return _shim(tmp_path, "stat", body), marker
+
+
+@needs_bash
+def test_ssh_file_growing_past_the_cap_after_the_stat_is_partial_with_honest_accounting(tmp_path):
+    """HIGH-D: a 101-byte candidate (under a 128-byte cap) that grows to 29KB after
+    the stat used to ship its 128-byte prefix as a COMPLETE read (``partial=false``,
+    stale size accounting). It is now flagged partial and counted unscanned."""
+    root = tmp_path / "tree"
+    root.mkdir()
+    target = root / "app.env"
+    target.write_text("K=" + "a" * 98 + "\n")
+    assert target.stat().st_size == 101
+    shim, marker = _grow_after_first_stat_shim(tmp_path, target, 29_000)
+    nonce = "b1b2c3d4e5f60718293a"
+    proc = _run_wrapper(_wrap(root, nonce, max_file_bytes=128), tmp_path, path_prefix=shim)
+    assert marker.exists() and target.stat().st_size > 29_000
+    rows, done = ssh_mod.parse_records(proc.stdout, nonce)
+    assert [len(d) for _p, d in rows] == [128]          # only the capped prefix was read
+    assert done["partial"] is True and done["unscanned"] == 1
+    assert done["files"] == 1
+
+
+@needs_bash
+def test_ssh_file_growth_through_the_provider_is_incomplete_not_complete(tmp_path):
+    root = tmp_path / "tree"
+    root.mkdir()
+    target = root / "app.env"
+    target.write_text("K=" + "a" * 98 + "\n")
+    shim, marker = _grow_after_first_stat_shim(tmp_path, target, 29_000)
+    result = _prepare(_reg(), runner=LocalBashSshRunner(tmp_path, path_prefix=shim),
+                      target={"transport": "ssh", "root": str(root), "target_host": "h"},
+                      cred=_CRED).submit({"max_file_bytes": 128})
+    assert marker.exists()
+    assert result.status == "incomplete" and result.public["partial"] is True
+    assert result.public["unscanned"] >= 1
+    # non-vacuous control: the SAME file with no growth is complete / fully scanned
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "app.env").write_text("K=" + "a" * 98 + "\n")
+    ok = _prepare(_reg(), runner=LocalBashSshRunner(tmp_path),
+                  target={"transport": "ssh", "root": str(control), "target_host": "h"},
+                  cred=_CRED).submit({"max_file_bytes": 128})
+    assert ok.status == "complete" and ok.public["unscanned"] == 0
+
+
+@needs_bash
+def test_ssh_file_growth_mutation_proof_without_the_nread_check_reports_complete(tmp_path):
+    """Non-vacuous: with the post-read byte accounting stripped, the same growth
+    race is reported ``partial=false`` -- the exact reviewer symptom."""
+    root = tmp_path / "tree"
+    root.mkdir()
+    target = root / "app.env"
+    target.write_text("K=" + "a" * 98 + "\n")
+    shim, marker = _grow_after_first_stat_shim(tmp_path, target, 29_000)
+    nonce = "b1b2c3d4e5f60718293b"
+    wrapper = _mutate(_wrap(root, nonce, max_file_bytes=128), drop_nread=True)
+    proc = _run_wrapper(wrapper, tmp_path, path_prefix=shim)
+    assert marker.exists()
+    rows, done = ssh_mod.parse_records(proc.stdout, nonce)
+    assert [len(d) for _p, d in rows] == [128]
+    assert done["partial"] is False and done["unscanned"] == 0
 
 
 @needs_bash
@@ -1219,9 +1533,20 @@ def test_local_unreadable_listing_of_a_subdir_is_incomplete(tmp_path, monkeypatc
     assert result.status == "incomplete" and "dotenv" in result.public["by_category"]
 
 
-# ------------------------------------------------------------------ HIGH-4
-_BOUND_S = 3.0           # measured ~0.15s at this size; the quadratic forms took 8s+ at HALF this
+# ------------------------------------------------------------------ HIGH-4 / round-2 HIGH-A
+# The shared content patterns are at their ORIGINAL match behavior (SHARE-LOOT and
+# HOST-FILE-SEARCH depend on it); ReDoS is bounded by gating the WORK SECRETS-SCAN
+# feeds them (``content_work_estimate``), never by changing a pattern.
+_BOUND_S = 3.0           # generous: gate-passing inputs are budgeted at ~1s of regex work
 _REDOS_N = 262_144
+_MB_INPUT = 900_000      # a "pathological MB input" that still fits the default per-file cap
+
+_ORIGINAL_JWT = rb"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
+
+_JWT_HDR = b"eyJhbGciOiJIUzI1NiJ9"
+_JWT_SIG = b"dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+_JWT_REAL = _JWT_HDR + b".eyJzdWIiOiIxMjM0NTY3ODkwIn0." + _JWT_SIG
+_JWT_17K = _JWT_HDR + b"." + b"A" * 17_371 + b"." + _JWT_SIG        # the reviewer's long-segment case
 
 
 def _timed(fn, *args):
@@ -1230,53 +1555,43 @@ def _timed(fn, *args):
     return out, time.perf_counter() - t0
 
 
-def test_jwt_regex_is_linear_on_pathological_input():
-    """HIGH-4: ``eyJ`` + a long run of the JWT class was quadratic (0.5s/2s/8s at
-    28K/56K/112K). Now bounded/anchored: a ~256KB adversary scans in << _BOUND_S."""
-    for buf in (b"eyJ-" * (_REDOS_N // 4), b"eyJ" + b"A" * _REDOS_N,
-                (b"eyJ" + b"A" * 20 + b".") * (_REDOS_N // 24)):
-        _f, dt = _timed(loot_rules.content_findings, buf)
-        assert dt < _BOUND_S, f"jwt scan took {dt:.2f}s"
+def _cats(blob: bytes) -> set:
+    return {f.category for f in loot_rules.content_findings(blob)}
 
 
-def test_jwt_regex_still_detects_a_real_token_and_rejects_near_misses():
-    jwt = (b"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
-           b"dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U")
-    cats = lambda b: {f.category for f in loot_rules.content_findings(b)}   # noqa: E731
-    assert "jwt_token" in cats(b"Authorization: Bearer " + jwt)
-    assert "jwt_token" in cats(b'token="' + jwt + b'"')
-    assert "jwt_token" not in cats(b"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0")   # 2 segments
-    assert "jwt_token" not in cats(b"eyJshort.a.b")                                       # too short
-    assert "jwt_token" not in cats(b"x" + jwt)                  # not at a token boundary
+def test_jwt_pattern_is_the_original_verbatim():
+    """HIGH-A: the shared jwt rule must be byte-for-byte the pre-change pattern."""
+    pats = {rx.pattern: cat for rx, cat in loot_rules._CONTENT_RULES}
+    assert pats[_ORIGINAL_JWT] == "jwt_token"
 
 
-_ADVERSARIAL = {
-    "dash": b"-" * _REDOS_N, "a": b"a" * _REDOS_N,
-    "eyJ-run": b"eyJ-" * (_REDOS_N // 4),
-    "pass-run": b"password " * (_REDOS_N // 9), "pw-eq-run": b"password=" * (_REDOS_N // 9),
-    "pw-dash": b"a-" * (_REDOS_N // 2) + b"password",
-    "proto": b"://a:" * (_REDOS_N // 5), "acctkey": b"AccountKey=" + b"A" * _REDOS_N,
-    "begin": b"-----BEGIN PRIVATE KEY-----\n" * (_REDOS_N // 28),
-    "begin-rsa": b"-----BEGIN RSA PRIVATE KEY-----\n" * (_REDOS_N // 32),
-    "slack-url": b"https://hooks.slack.com/services/" + b"A" * _REDOS_N,
-    "ghp": b"ghp_" * (_REDOS_N // 4), "glpat": b"glpat-" + b"A" * _REDOS_N,
-    "conn": b"connection string " * (_REDOS_N // 18), "api": b"api_key= " * (_REDOS_N // 9),
-}
+def test_restored_jwt_pattern_matches_the_reviewers_cases_and_the_basics():
+    """HIGH-A (the regression): a ``-``-prefixed token and a ~17k-char payload
+    segment matched with the original pattern, and must match again."""
+    assert "jwt_token" in _cats(b"Authorization: Bearer " + _JWT_REAL)
+    assert "jwt_token" in _cats(b'token="' + _JWT_REAL + b'"')
+    assert "jwt_token" in _cats(b"-" + _JWT_REAL)                      # '-'-prefixed
+    assert "jwt_token" in _cats(b"token-" + _JWT_REAL)
+    assert "jwt_token" in _cats(_JWT_17K)                              # 17,371-char payload
+    assert "jwt_token" in _cats(b"x=" + _JWT_17K + b"\n")
+    assert "jwt_token" not in _cats(b"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0")   # 2 segments
+    assert "jwt_token" not in _cats(b"eyJshort.a.b")                                       # too short
+    assert "jwt_token" not in _cats(b"x" + _JWT_REAL)               # not at a token boundary
 
 
-@pytest.mark.parametrize("name", sorted(_ADVERSARIAL))
-def test_every_content_rule_and_loot_secrets_are_linear_on_adversarial_input(name):
-    """HIGH-4 (sweep): the OTHER new patterns, and the shared ``loot_secrets``
-    regexes every transport runs (private_key / password were quadratic too)."""
-    buf = _ADVERSARIAL[name]
-    _f, dt = _timed(loot_rules.content_findings, buf)
-    assert dt < _BOUND_S, f"content_findings[{name}] took {dt:.2f}s"
-    _r, dt = _timed(_reveal_common.loot_secrets, "T", "loc", buf)
-    assert dt < _BOUND_S, f"loot_secrets[{name}] took {dt:.2f}s"
+@pytest.mark.parametrize("name,blob", [("dash-prefixed", b"-" + _JWT_REAL),
+                                       ("17k-payload", _JWT_17K)])
+def test_secrets_scan_still_detects_the_restored_jwt_cases_end_to_end(tmp_path, name, blob):
+    """The same two cases through the SECRETS-SCAN gate: they are real findings,
+    NOT skipped as 'too expensive'."""
+    root = _local_tree(tmp_path, {"secrets.ini": blob.decode() + "\n"})
+    result = _prepare(_reg(), target={"transport": "local_path", "root": str(root)}).submit({})
+    assert result.public["by_category"].get("jwt_token") == 1, name
+    assert result.public["content_skipped"] == 0 and result.status == "complete"
 
 
-# the pre-fix loot_secrets patterns, verbatim, to prove the linear rewrite is
-# SEMANTICALLY identical (the module is shared with SHARE-LOOT / HOST-FILE-SEARCH).
+# the pre-change loot_secrets patterns, verbatim: the shared function must STILL equal
+# them (a future "linearizing" rewrite of a shared pattern would change the match set).
 _OLD_PATTERNS = [
     ("private_key", re.compile(
         r"-----BEGIN (?P<label>(?:(?:RSA|EC|OPENSSH|DSA|ENCRYPTED) )?PRIVATE KEY)-----"
@@ -1312,7 +1627,8 @@ def _old_loot_secrets(technique, location, data):
     return reveals
 
 
-def test_loot_secrets_linear_rewrite_is_semantically_identical_to_the_old_patterns():
+def test_shared_loot_secrets_still_equals_the_original_patterns():
+    """HIGH-A: differential, original patterns vs the shared ``loot_secrets``."""
     toks = ["-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----",
             "-----END PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----",
             "-----BEGIN EC PRIVATE KEY-----", "-----END EC PRIVATE KEY-----", "MIIBxxxx\n",
@@ -1335,6 +1651,141 @@ def test_private_key_block_reveals_unchanged():
     mismatched = "-----BEGIN RSA PRIVATE KEY-----\nQQ==\n-----END EC PRIVATE KEY-----"
     assert not [r for r in _reveal_common.loot_secrets("T", "loc", mismatched.encode())
                 if r.kind == "private_key"]
+
+
+# ---- bounded WORK: adversarial inputs at 256KB / ~1MB --------------------------
+_ADVERSARIAL = {
+    "dash": b"-" * _REDOS_N, "a": b"a" * _REDOS_N,
+    "eyJ-run": b"eyJ-" * (_REDOS_N // 4),
+    "pass-run": b"password " * (_REDOS_N // 9), "pw-eq-run": b"password=" * (_REDOS_N // 9),
+    "pw-dash": b"a-" * (_REDOS_N // 2) + b"password",
+    "proto": b"://a:" * (_REDOS_N // 5), "acctkey": b"AccountKey=" + b"A" * _REDOS_N,
+    "begin": b"-----BEGIN PRIVATE KEY-----\n" * (_REDOS_N // 28),
+    "begin-rsa": b"-----BEGIN RSA PRIVATE KEY-----\n" * (_REDOS_N // 32),
+    "slack-url": b"https://hooks.slack.com/services/" + b"A" * _REDOS_N,
+    "ghp": b"ghp_" * (_REDOS_N // 4), "glpat": b"glpat-" + b"A" * _REDOS_N,
+    "conn": b"connection string " * (_REDOS_N // 18), "api": b"api_key= " * (_REDOS_N // 9),
+}
+# the families the UNCHANGED rules are quadratic on (measured: 0.6s/2.4s/10s at 32K/64K/128K)
+_QUADRATIC = {"dash", "eyJ-run", "pw-dash", "begin", "begin-rsa"}
+
+
+@pytest.mark.parametrize("name", sorted(_ADVERSARIAL))
+def test_rule_work_is_linear_except_where_the_estimate_gates_it(name):
+    """Sweep over every content rule (and the shared ``loot_secrets``): each family is
+    either LINEAR under the unchanged rules (timed here, and NOT gated -- the gate
+    must not needlessly skip linear shapes) or one of the known quadratic shapes,
+    which the work estimate flags (and is itself fast)."""
+    buf = _ADVERSARIAL[name]
+    est, est_dt = _timed(common_mod.content_work_estimate, buf)
+    assert est_dt < _BOUND_S, f"estimator took {est_dt:.2f}s on {name}"
+    if name in _QUADRATIC:
+        assert est > common_mod._FILE_WORK_BUDGET, f"{name}: quadratic shape not gated (est={est})"
+        return
+    assert est <= common_mod._FILE_WORK_BUDGET, f"{name}: linear shape wrongly gated (est={est})"
+    _f, dt = _timed(loot_rules.content_findings, buf)
+    assert dt < _BOUND_S, f"content_findings[{name}] took {dt:.2f}s"
+    _r, dt = _timed(_reveal_common.loot_secrets, "T", "loc", buf)
+    assert dt < _BOUND_S, f"loot_secrets[{name}] took {dt:.2f}s"
+
+
+_PATHOLOGICAL = {
+    "eyJ-run": lambda n: b"eyJ-" * (n // 4),
+    "password-hyphen-run": lambda n: b"a-" * (n // 2),
+    "glpat-run": lambda n: b"glpat-" * (n // 6),
+    "unicode-hyphen-run": lambda n: "\u00e9-".encode() * (n // 3),
+    "utf16-hyphen-run": lambda n: ("a-" * (n // 4)).encode("utf-16-le"),
+    "pem-begin-no-end": lambda n: b"-----BEGIN PRIVATE KEY-----\n" * (n // 28),
+    "base64url-blob": lambda n: b"Ab3-_xYz" * (n // 8),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PATHOLOGICAL))
+def test_pathological_megabyte_input_is_bounded_by_the_work_gate_not_a_changed_pattern(
+        tmp_path, name):
+    """HIGH-A: a ~1MB adversarial file used to pin the CPU for MINUTES (the original
+    patterns are quadratic, ``re`` is uninterruptible). SECRETS-SCAN now estimates the
+    work first: the file is not content-scanned, is counted ``unscanned`` and the
+    scan is ``incomplete`` -- all well inside the time bound -- and the shared
+    patterns are untouched (see ``test_jwt_pattern_is_the_original_verbatim``)."""
+    buf = _PATHOLOGICAL[name](_MB_INPUT)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "secrets.ini").write_bytes(buf)
+    t0 = time.perf_counter()
+    result = _prepare(_reg(), target={"transport": "local_path", "root": str(root)}).submit({})
+    dt = time.perf_counter() - t0
+    assert dt < _BOUND_S, f"scan of a pathological MB file took {dt:.2f}s"
+    assert result.status == "incomplete" and result.public["partial"] is True
+    assert result.public["unscanned"] == 1 and result.public["content_skipped"] == 1
+    # the filename rule still applies; no content finding exists
+    assert result.public["by_category"] == {"suggestive_name": 1}
+
+
+@pytest.mark.parametrize("name", ["eyJ-run", "password-hyphen-run", "glpat-run",
+                                  "utf16-hyphen-run", "pem-begin-no-end"])
+def test_work_estimate_is_a_sound_bound_for_inputs_the_gate_lets_through(name):
+    """Calibration: grow the input until the estimate is just under the budget;
+    the REAL (unchanged) rules must then finish in bounded time -- i.e. the gate's
+    'ok' really means 'cheap'. (Estimate ~= regex steps; ~1s budget, 3s bound.)"""
+    gen = _PATHOLOGICAL[name]
+    n = 2048
+    while common_mod.content_work_estimate(gen(n * 2)) <= common_mod._FILE_WORK_BUDGET and n < 1 << 20:
+        n *= 2
+    buf = gen(n)
+    assert common_mod.content_work_estimate(buf) <= common_mod._FILE_WORK_BUDGET
+    _f, dt = _timed(loot_rules.content_findings, buf)
+    assert dt < _BOUND_S, f"content_findings took {dt:.2f}s at n={n}"
+    _r, dt = _timed(_reveal_common.loot_secrets, "T", "loc", buf)
+    assert dt < _BOUND_S, f"loot_secrets took {dt:.2f}s at n={n}"
+
+
+def test_gate_does_not_change_detection_on_ordinary_large_content(tmp_path):
+    """A big ordinary file is scanned in full -- same findings as the unchanged rules
+    produce directly -- and is not counted as skipped."""
+    body = ("# config\nname=value\n" * 20_000
+            + f"password={SENTINEL_LOCAL}\n" + "-----BEGIN RSA PRIVATE KEY-----\nQQ==\n"
+            "-----END RSA PRIVATE KEY-----\n").encode()
+    assert len(body) < 1_000_000
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "secrets.ini").write_bytes(body)
+    session = common_mod.ScanSession(bounds=common_mod.ScanBounds())
+    session.record("local_path", "local", "secrets.ini", body)
+    assert session.content_skipped == 0
+    direct = {f.category for f in loot_rules.content_findings(body)} | {"suggestive_name"}
+    assert set(session.by_category) == direct
+    assert any(r.kind == "private_key" for r in session.reveals)
+    assert any(r.value == SENTINEL_LOCAL for r in session.reveals)
+
+
+def test_session_work_budget_is_enforced_across_files(monkeypatch):
+    """Many individually-cheap-enough files cannot add up to unbounded CPU: once the
+    session budget is spent, later content is skipped (counted) while earlier files
+    were scanned."""
+    monkeypatch.setattr(common_mod, "_SESSION_WORK_BUDGET", 5_000_000)
+    blob = b"a-" * 1500 + b"\npassword=x\n"                 # est ~ 2.3M
+    assert 1_000_000 < common_mod.content_work_estimate(blob) < 5_000_000
+    session = common_mod.ScanSession(bounds=common_mod.ScanBounds())
+    for i in range(5):
+        session.record("local_path", "local", f"f{i}.ini", blob)
+    assert session.content_skipped >= 2 and session.work_used <= 5_000_000
+    assert session.files_scanned == 5 and 1 <= session.content_skipped < 5
+    assert session.public_summary()["content_skipped"] == session.content_skipped
+
+
+@pytest.mark.parametrize("transport", ["ssh", "winrm"])
+def test_remote_pathological_file_is_counted_unscanned_not_complete(transport):
+    """The gate lives in ScanSession, so it covers the remote transports too."""
+    path = "/x/secrets.ini" if transport == "ssh" else r"C:\loot\secrets.ini"
+    runner = _fake_for(transport, [(path, _PATHOLOGICAL["password-hyphen-run"](_MB_INPUT))])
+    t0 = time.perf_counter()
+    result = _prepare(_reg(), runner=runner,
+                      target={"transport": transport, "root": _root_for(transport),
+                              "target_host": "h"}, cred=_CRED).submit({})
+    assert time.perf_counter() - t0 < _BOUND_S
+    assert result.status == "incomplete"
+    assert result.public["unscanned"] >= 1 and result.public["content_skipped"] == 1
 
 
 # ------------------------------------------------------------------ HIGH-5

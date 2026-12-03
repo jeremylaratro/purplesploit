@@ -10,6 +10,7 @@ of the public summary; it is reachable only through
 """
 from __future__ import annotations
 
+import re
 import secrets as _secrets
 import shutil
 import tempfile
@@ -59,6 +60,85 @@ class ScanBounds:
                 n = default
             out[name] = max(1, min(n, ceiling))
         return cls(**out)
+
+
+# ---------------------------------------------------------------- regex work gate
+# The shared content rules (loot_rules / _reveal_common) are kept at their
+# ORIGINAL match behavior -- SHARE-LOOT and HOST-FILE-SEARCH depend on it -- and a
+# few of them (the unbounded jwt segments, the password ``[\w-]*`` prefix, the
+# lazy PEM ``BEGIN .*? END``) are QUADRATIC on adversarial content, and Python's
+# ``re`` cannot be interrupted. So SECRETS-SCAN bounds the WORK instead of the
+# patterns: before a file's content is handed to the rules, its regex work is
+# ESTIMATED in linear time, and a file whose estimate is over budget is not
+# content-scanned (it is counted as ``content_skipped`` -> ``unscanned`` and the
+# scan is reported ``incomplete``). Every file under the budget gets the exact,
+# unchanged rule behavior. One unit ~ one regex step (~25-30 ns on CI hardware).
+_FILE_WORK_BUDGET = 40_000_000          # ~1 s worst case for any ONE scanned file
+_SESSION_WORK_BUDGET = 1_000_000_000    # ~30 s worst case across a whole scan
+
+# password: ``(?<![\w])[\w-]*password`` re-starts after every hyphen of a run, and
+# each start swallows the rest of the run -> (hyphens+1) x run length.
+_HYPHEN_RUN = re.compile(r"(?<![\w-])[\w-]*-[\w-]*")
+# jwt: every ``eyJ`` inside a ``[A-Za-z0-9_.-]`` run is a start that can read the
+# rest of that run -> (eyJ count) x run length (an upper bound).
+_JWT_RUN = re.compile(rb"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*eyJ[A-Za-z0-9_.-]*")
+# private key: the lazy ``BEGIN .*? END <same label>`` scans to the nearest END
+# of its label, or to the end of the text when it has none.
+_PK_BEGIN = re.compile(
+    r"-----BEGIN (?P<label>(?:(?:RSA|EC|OPENSSH|DSA|ENCRYPTED) )?PRIVATE KEY)-----")
+
+
+def _str_view_work(view: str, limit: int) -> int:
+    cost = 0
+    for m in _HYPHEN_RUN.finditer(view):
+        s, e = m.span()
+        cost += (view.count("-", s, e) + 1) * (e - s)
+        if cost > limit:
+            return cost
+    pos, n, no_end = 0, len(view), set()
+    while True:
+        m = _PK_BEGIN.search(view, pos)
+        if m is None:
+            return cost
+        label = m.group("label")
+        end_tok = f"-----END {label}-----"
+        j = -1 if label in no_end else view.find(end_tok, m.end())
+        if j < 0:
+            no_end.add(label)
+            cost += n - m.start()           # this start scans to the end of the text
+            pos = m.start() + 1
+        else:
+            cost += j - m.start()
+            pos = j + len(end_tok)
+        if cost > limit:
+            return cost
+
+
+def _bytes_view_work(view: bytes, limit: int) -> int:
+    cost = 0
+    for m in _JWT_RUN.finditer(view):
+        s, e = m.span()
+        cost += view.count(b"eyJ", s, e) * (e - s)
+        if cost > limit:
+            return cost
+    return cost
+
+
+def content_work_estimate(data: bytes, limit: int = _FILE_WORK_BUDGET) -> int:
+    """Upper-bound estimate of the regex work the unchanged content rules would
+    do on ``data`` (summed over every decoded/byte view they scan). Linear time;
+    stops early once it exceeds ``limit``. Everything outside the three
+    quadratic shapes above is linear and not counted."""
+    cost = 0
+    for view in loot_rules._scan_views(data):
+        cost += _bytes_view_work(view, limit - cost)
+        if cost > limit:
+            return cost
+    for view in loot_rules._decoded_text_views(data):
+        cost += _str_view_work(view, limit - cost)
+        if cost > limit:
+            return cost
+    return cost
 
 
 @contextmanager
@@ -121,6 +201,8 @@ class ScanSession:
     files_scanned: int = 0
     files_fetched: int = 0
     bytes_fetched: int = 0
+    work_used: int = 0           # estimated regex work spent so far (see content_work_estimate)
+    content_skipped: int = 0     # files whose CONTENT was not scanned (over the work budget)
 
     def _loc(self, transport: str, host: str, path: str) -> str:
         lid = "loc:" + _secrets.token_hex(8)
@@ -154,9 +236,19 @@ class ScanSession:
         if data:
             self.files_fetched += 1
             self.bytes_fetched += len(data)
-            findings += loot_rules.content_findings(data)
-            location_tag = f"{transport}:{host}:{path}"
-            self.reveals.extend(loot_secrets(TECHNIQUE, location_tag, data))
+            # Bound the WORK, not the patterns: the unchanged content rules are
+            # quadratic on adversarial content (and ``re`` cannot be interrupted),
+            # so a file whose estimated regex work is over budget is NOT content-
+            # scanned -- it is counted (-> ``unscanned`` / ``incomplete``), and
+            # its filename findings still apply.
+            cost = content_work_estimate(data)
+            if cost > _FILE_WORK_BUDGET or self.work_used + cost > _SESSION_WORK_BUDGET:
+                self.content_skipped += 1
+            else:
+                self.work_used += cost
+                findings += loot_rules.content_findings(data)
+                location_tag = f"{transport}:{host}:{path}"
+                self.reveals.extend(loot_secrets(TECHNIQUE, location_tag, data))
         if not findings:
             return
         # PUBLIC-safe per-location record: category + match_type (both fixed
@@ -181,6 +273,7 @@ class ScanSession:
             "files_scanned": self.files_scanned,
             "files_fetched": self.files_fetched,
             "bytes_fetched": self.bytes_fetched,
+            "content_skipped": self.content_skipped,
         }
 
     def private_detail(self) -> dict:

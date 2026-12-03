@@ -41,6 +41,7 @@ never a crash or a false ``complete``.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import secrets
 import time
@@ -63,10 +64,15 @@ _DEFAULTS = ScanBounds()
 
 # A remote host/username is passed to nxc as a bare argv word: a leading "-"
 # would be read as an nxc option, and whitespace/control characters have no
-# business in either. Hosts are additionally restricted to hostname / IPv4 /
-# IPv6-literal characters (no "/": a CIDR/range would fan ONE scan, ONE nonce,
-# out across many hosts).
-_HOST_OK = re.compile(r"[A-Za-z0-9._:%\[\]-]{1,255}")
+# business in either. ONE SECRETS-SCAN target is ONE host (a caller wanting many
+# drives many runs): nxc itself EXPANDS ``192.0.2.1-2`` / ``192.0.2.1-192.0.2.9``
+# / ``10.0.0.0/24`` (and a comma list) into many hosts that would share ONE
+# command, ONE nonce and one merged result -- a later host could then mask an
+# earlier host's failure. So the host must be a single IP literal or a single
+# DNS name (see :func:`_is_single_host`); nothing nxc can read as a range.
+_DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_ZONE_OK = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+_NXC_RANGE_PREFIX = re.compile(r"[0-9.]+-")
 _USER_BAD = re.compile(r"[\x00-\x1f\x7f]")
 
 # Rule-pack-driven PowerShell prefilter for the winrm transport, substituted for
@@ -112,10 +118,36 @@ def _count_f_records(stdout: str, nonce: str) -> int:
     return n
 
 
+def _is_single_host(host: str) -> bool:
+    """True only for ONE host: an IPv4 dotted quad, an IPv6 literal (optional
+    ``%zone``), or a DNS name. Ranges (``a-b``), CIDR (``/``), comma/space lists,
+    brackets, and any numeric-looking name nxc would parse as an address range are
+    rejected."""
+    if not host or len(host) > 255 or host.startswith("-"):
+        return False
+    base, pct, zone = host.partition("%")
+    if pct and not _ZONE_OK.fullmatch(zone):
+        return False
+    try:
+        addr = ipaddress.ip_address(base)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        return not pct or addr.version == 6
+    if pct:
+        return False
+    name = host[:-1] if host.endswith(".") else host
+    labels = name.split(".")
+    if not name or len(name) > 253 or not all(_DNS_LABEL.fullmatch(lab) for lab in labels):
+        return False
+    # "192.0.2.1-2", "10.0.0.1-10.0.0.9", "1.2.3", "12345": nothing alphabetic in
+    # the last label, or nxc's "<ip-or-int>-<...>" range syntax at the front.
+    return any(ch.isalpha() for ch in labels[-1]) and not _NXC_RANGE_PREFIX.match(name)
+
+
 def _target_error(host, username) -> Optional[str]:
     """Coded reason when the remote host / username cannot safely be an argv word."""
-    if (not isinstance(host, str) or host.startswith("-")
-            or not _HOST_OK.fullmatch(host)):
+    if not isinstance(host, str) or not _is_single_host(host):
         return "invalid_target_host"
     if username is not None and (not isinstance(username, str) or not username
                                  or username.startswith("-") or len(username) > 256
@@ -414,6 +446,7 @@ class SecretsScanProvider(CapabilityProvider):
                         if not data:
                             unscanned += 1                  # unreadable / swapped / vanished
                 session.record("local_path", "local", child, data)
+        unscanned += session.content_skipped        # over the regex-work budget
         if unscanned or getattr(fs, "scan_truncated", False):
             partial = True
         return {"entries": entries, "files": session.files_fetched,
@@ -463,6 +496,7 @@ class SecretsScanProvider(CapabilityProvider):
                 dropped += 1                    # never scored: do not call it complete
                 continue
             session.record("winrm", host, path, data, rel_path=relative_path(path, str(root)))
+        dropped += session.content_skipped      # over the regex-work budget: not scanned
         partial = (bool(done.get("partial")) or bool(getattr(run, "timed_out", False))
                    or dropped > 0)
         if int(done.get("entries") or 0) == 0 and partial:
@@ -517,9 +551,13 @@ class SecretsScanProvider(CapabilityProvider):
             return self._inconclusive("ssh", host, "root_unreadable")
         if not done["rules_ok"]:
             return self._inconclusive("ssh", host, "rules_unusable")
-        dropped = int(done.get("dropped") or 0)
+        # ``dropped``: records this side refused; ``unscanned``: candidates the
+        # remote skipped or read only in part (oversize / swapped / unreadable /
+        # grew past what was read)
+        dropped = int(done.get("dropped") or 0) + int(done.get("unscanned") or 0)
         for path, data in rows:
             session.record("ssh", host, path, data, rel_path=relative_path(path, str(root)))
+        dropped += session.content_skipped      # over the regex-work budget: not scanned
         partial = (bool(done.get("partial")) or bool(getattr(run, "timed_out", False))
                    or dropped > 0 or done.get("find_rc") != 0)
         status = "incomplete" if partial else "complete"

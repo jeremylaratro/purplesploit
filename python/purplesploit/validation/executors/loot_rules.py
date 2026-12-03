@@ -67,14 +67,13 @@ _CONTENT_RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(rb"(?i)pass(?:word|wd)?\s*[=:]\s*\S{2,}"), "password_assignment"),
     # Common config/token/key classes (SECRETS-SCAN): high-signal, curated --
     # mirrors the filename additions above, applied to fetched content.
-    # LINEAR by construction (ReDoS review): the start is anchored to a token
-    # boundary with a lookbehind over the SAME class as the segments (so a long
-    # run of base64url bytes / "eyJ-eyJ-eyJ-..." can only be started ONCE, not
-    # re-tried from every "eyJ" inside it), every segment is length-bounded, and
-    # the tail is a lookahead (no backtracking into a segment). The class has no
-    # overlap with the "." separator, so a failed segment costs O(segment).
-    (re.compile(rb"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,16384}"
-                rb"\.[A-Za-z0-9_-]{10,2048}(?![A-Za-z0-9_-])"), "jwt_token"),
+    # NOTE (do not "fix" this pattern's ReDoS shape here): this is the ORIGINAL
+    # match set and it is shared with SHARE-LOOT / HOST-FILE-SEARCH, which must
+    # keep detecting exactly what they always did (a "-"-prefixed token, a very
+    # long payload segment). Worst-case work is bounded where the content is FED
+    # to the rules instead -- SECRETS-SCAN's ScanSession gates every file on an
+    # estimate of the regex work (_secrets_scan_common.content_work_estimate).
+    (re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "jwt_token"),
     (re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{36,255}\b"), "github_token"),
     (re.compile(rb"\bglpat-[A-Za-z0-9_-]{20,}\b"), "gitlab_token"),
     (re.compile(rb"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"), "slack_webhook_url"),
