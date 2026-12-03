@@ -38,6 +38,7 @@ private diagnostic sink and returns a fixed coded result.
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import re
 from dataclasses import dataclass, field
 from threading import Lock
@@ -80,11 +81,32 @@ _VARIANT_MUTATING = frozenset({"NTLM-RELAY"})
 # A destination-bearing option/param NAME the broker's classified target set
 # (TARGET_KEYS + target_host + folded config fields) does NOT cover. Under ENFORCED
 # policy any such input with a live value fails closed (unclassified_target) rather
-# than letting the broker authorize only the visible subset. Bounded + conservative;
-# complete per-capability destination enumeration is a future hardening sprint.
+# than letting the broker authorize only the visible subset. Covers the shipped
+# free-form destination names (SHARE-LOOT/SIGNING-RELAY ``hosts``, SIGNING-RELAY
+# ``callback_name``/``coerce_victim``, module ``PROXY``/``LISTENER``). Bounded +
+# conservative; complete per-capability destination enumeration is a future sprint.
 _DEST_SIGNAL = re.compile(
     r"HOSTS|HOSTFILE|HOSTLIST|TARGET_?FILE|LHOST|SRVHOST|SMBHOST|SERVER|ADDR|"
-    r"SUBNET|CIDR|RANGE|SPN|PORT", re.I)
+    r"SUBNET|CIDR|RANGE|SPN|PORT|PROXY|LISTENER|CALLBACK|VICTIM|RELAY", re.I)
+
+
+def _looks_like_destination(value) -> bool:
+    """A free-form value that looks like a URL / IP / dotted host (so a ``free``
+    param carrying a destination fails closed under enforced policy even when its
+    name gives no signal)."""
+    s = str(value).strip()
+    if not s:
+        return False
+    if "://" in s:
+        return True
+    head = s.split("/", 1)[0].split("\\", 1)[0]
+    bare = head.rsplit(":", 1)[0] if head.rsplit(":", 1)[-1].isdigit() else head
+    try:
+        ipaddress.ip_address(bare)
+        return True
+    except ValueError:
+        pass
+    return "." in bare and " " not in bare and all(part for part in bare.split("."))
 
 _DETAIL_MAX = 200
 
@@ -209,6 +231,11 @@ class ExecutionBroker:
         except Exception as exc:                          # HIGH-5: nothing escapes
             record_diagnostic(_safe_repr(exc))            # diagnostic render is safe
             return self._coded(cap_id, state.surface, "error", "run_failed")
+        # MEDIUM: shutdown signals (SystemExit / KeyboardInterrupt) are DELIBERATELY
+        # allowed to propagate -- they are not provider failures and must stop the
+        # process; provider/authorizer code must never raise them. The ``finally``
+        # below still releases any policy reservation on that path, so no reservation
+        # leaks even when a BaseException propagates.
         finally:
             self._safe_release(state.decision)
 
@@ -325,7 +352,11 @@ class ExecutionBroker:
                 spec.id, {"capability": spec.id, "class": spec.category})
         except Exception:
             return "authorizer_denied"
-        return "allowed" if verdict in ("approved", "not_required") else "authorizer_denied"
+        # Require an actual str BEFORE the membership check: a forged ``__eq__`` object
+        # must not compare equal to a verdict string (HIGH).
+        if type(verdict) is str and verdict in ("approved", "not_required"):
+            return "allowed"
+        return "authorizer_denied"
 
     def _apply_destructive(self, spec, runtime, confirmed) -> Runtime:
         """Lift ``allow_destructive`` for THIS run only, and only when the operator
@@ -430,7 +461,10 @@ class ExecutionBroker:
         for item in self._context_targets(target_or_finding):
             add(item)
         if isinstance(credential_ref, dict):
-            for key in ("dc_ip", "dcip", "domain"):
+            # Include the credential_ref destination OVERRIDES the executor adapter
+            # merges onto the config (kdc_host/dns_server) -- _effective_targets would
+            # otherwise only see the BASE config and miss an out-of-scope override.
+            for key in ("dc_ip", "dcip", "domain", "kdc_host", "dns_server"):
                 if credential_ref.get(key):
                     add(credential_ref[key])
         inputs = inputs or {}
@@ -486,13 +520,26 @@ class ExecutionBroker:
                 if _DEST_SIGNAL.search(up):
                     return True
             return False
+        # Technique world: ``target_host`` params are classified (folded into the
+        # effective set). Any OTHER param with a live value that carries a destination
+        # fails closed: spn/share by kind; a name that signals a destination; or a
+        # ``free`` param whose value looks host/URL/IP-like (SHARE-LOOT/SIGNING-RELAY
+        # ``hosts``/``callback_name``/``coerce_victim``, etc.).
         for param in prepared.schema():
+            if param.kind == "target_host":
+                continue
+            value = inputs.get(param.name)
+            if value in (None, ""):
+                value = param.default
+            if value in (None, ""):
+                continue
             if param.kind in ("spn", "share"):
-                value = inputs.get(param.name)
-                if value in (None, ""):
-                    value = param.default
-                if value not in (None, ""):
-                    return True
+                return True
+            if _DEST_SIGNAL.search(str(param.name).upper()):
+                return True
+            if param.kind == "free" and any(
+                    _looks_like_destination(v) for v in self._split(value)):
+                return True
         return False
 
     def _target_conflict(self, spec, prepared, target_or_finding, inputs) -> bool:

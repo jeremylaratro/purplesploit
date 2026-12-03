@@ -69,9 +69,10 @@ HIGH-5). Gates, fail-closed:
    can proceed.
 2. **Validation authorizer gate** (technique world). An **explicit**
    `runtime.authorizer` is REQUIRED (HIGH-1 — a missing one ⇒
-   `reason="authorizer_required"`, no implicit `AuthorizedLabProvider(True)`). Only
-   `"approved"`/`"not_required"` pass; any other / missing / raising verdict ⇒
-   `reason="authorizer_denied"`. The composition root injects the production
+   `reason="authorizer_required"`, no implicit `AuthorizedLabProvider(True)`). The
+   verdict must be an actual `str` (`type(verdict) is str`) equal to `"approved"` or
+   `"not_required"`; a forged-`__eq__` object, any other value, a missing or raising
+   verdict ⇒ `reason="authorizer_denied"`. The composition root injects the production
    authorizer (`AuthorizedLabProvider(config.authorized)`).
 3. **Engagement authorization.** Bound to the invocation AFTER `prepare`, so policy
    sees the EFFECTIVE execution state (BLOCKER-1/2):
@@ -84,10 +85,16 @@ HIGH-5). Gates, fail-closed:
      is authorized — policy is NOT skipped on a missing `engagement_id` (that fails
      closed via the policy's own `missing_engagement`, BLOCKER-1). First, the broker
      **fails closed on any target-bearing input it cannot classify** into the authorized
-     set (`reason="unclassified_target"`) — free-form module target options
-     (`HOSTS`/`TARGET_FILE`/`*PORT*`/… via `_DEST_SIGNAL`, not in `TARGET_KEYS`) and
-     destination-bearing `spn`/`share` technique params — so it NEVER authorizes only
-     the visible subset (BLOCKER-2(b)). Then the `ExecutionRequest` carries a
+     set (`reason="unclassified_target"`) — module destination options
+     (`HOSTS`/`TARGET_FILE`/`*PORT*`/`PROXY`/`LISTENER`/`CALLBACK`/`VICTIM`/`RELAY` via
+     `_DEST_SIGNAL`, not in `TARGET_KEYS`); `spn`/`share` technique params; any
+     non-`target_host` technique param whose NAME signals a destination; and a `free`
+     technique param whose VALUE looks host/URL/IP-like (the shipped SHARE-LOOT /
+     SIGNING-RELAY `hosts`/`callback_name`/`coerce_victim` params) — so it NEVER
+     authorizes only the visible subset (BLOCKER-2(b)). `credential_ref`
+     `kdc_host`/`dns_server` overrides (merged onto the config by the executor adapter)
+     are folded into the effective target set, so an out-of-scope override is authorized
+     (denied), not invisible. Then the `ExecutionRequest` carries a
      **registry-owned risk** (`destructive→critical`, `mutating`/variant-mutating→high,
      else the name-heuristic floor — HIGH-3), `side_effects`, the optional
      `approval_id`, and is authorized against EVERY effective target: module inputs +
@@ -273,6 +280,25 @@ Round-2 verification closed a further 1 BLOCKER + 3 HIGH residuals:
   `malformed_decision`, and any reservation the decision took is released.
 - **HIGH-3 (round 2)** — diagnostic rendering (`_safe_repr`/`_safe_detail`) is itself
   exception-safe (a raising `__repr__`/`__str__` cannot escape); `run()` can never raise.
+
+Round-3 verification closed the final residuals:
+
+- **HIGH (authorizer type)** — the authorizer verdict must be an actual `str`
+  (`type(verdict) is str`) before the `approved`/`not_required` membership check, so a
+  forged-`__eq__` object cannot compare equal to a verdict ⇒ `authorizer_denied`.
+- **BLOCKER-shrink (enforced path destination coverage)** — the enforced-mode
+  unclassified-target guard now covers the shipped destination-bearing names
+  (`_DEST_SIGNAL` gains `PROXY`/`LISTENER`/`CALLBACK`/`VICTIM`/`RELAY`), all
+  non-`target_host` technique params whose name signals a destination, and `free`
+  technique params whose value looks host/URL/IP-like (SHARE-LOOT/SIGNING-RELAY
+  `hosts`/`callback_name`/`coerce_victim`); and `credential_ref`
+  `kdc_host`/`dns_server` overrides are folded into the authorized target set.
+- **MEDIUM (shutdown signals)** — decided: the boundary catches `Exception` only.
+  `SystemExit`/`KeyboardInterrupt` are INTENTIONALLY allowed to propagate (they stop
+  the process and are not provider failures; provider/authorizer code must never raise
+  them). The `finally` still releases any policy reservation on that path, so no
+  reservation leaks even when a `BaseException` propagates. Documented in a code comment
+  at the `run()` boundary.
 
 **Future hardening sprint (documented limitation).** COMPLETE engagement-scope
 enforcement requires each capability to expose a resolved destination set (all hosts,

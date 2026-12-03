@@ -30,6 +30,7 @@ from purplesploit.validation.executors import REGISTRY as EXECUTORS
 from purplesploit.validation.executors.base import (
     AuthorizedLabProvider, Credential, ValidationExecutor,
     CAP_PASSWORD, CAP_NT_HASH)
+from purplesploit.validation.recommend import ParamSpec
 
 from purplesploit.services.broker import ExecutionBroker, PublicJobResult
 from purplesploit.services.credentials import (CredentialResolver,
@@ -58,6 +59,71 @@ class _DestructiveTech(ValidationExecutor):
         return {"steps": [], "gate": {"classifier": "not_required", "op": None},
                 "mutation": {"applied": True}, "terminal_fact": {"ok": True},
                 "complete": True, "errors": []}
+
+
+class _NoParamTech(ValidationExecutor):
+    """A read-only technique with no params (isolates config/credential targets)."""
+    technique = "NOPARAM-TEST"
+    technique_class = "test"
+    terminal_kind = "authn_success"
+    mutating = False
+
+    def param_specs(self, ctx, finding):
+        return []
+
+    def execute(self, ctx, finding, params):
+        return {"steps": [], "gate": {"classifier": "not_required", "op": None},
+                "mutation": {"applied": False}, "terminal_fact": {"ok": True},
+                "complete": True, "errors": []}
+
+
+class _HostsParamTech(ValidationExecutor):
+    """A technique exposing a free-form ``hosts`` destination param (as SHARE-LOOT /
+    SIGNING-RELAY do) that the broker must fail closed on under enforced policy."""
+    technique = "HOSTS-PARAM-TEST"
+    technique_class = "test"
+    terminal_kind = "authn_success"
+    mutating = False
+
+    def param_specs(self, ctx, finding):
+        return [ParamSpec(name="hosts", kind="free", description="free-form hosts",
+                          recommended="", rationale="", required=False)]
+
+    def execute(self, ctx, finding, params):
+        return {"steps": [], "gate": {"classifier": "not_required", "op": None},
+                "mutation": {"applied": False}, "terminal_fact": {"ok": True},
+                "complete": True, "errors": []}
+
+
+class _ProxyModule(BaseModule):
+    """A module with a ``PROXY`` destination option the broker cannot classify."""
+
+    @property
+    def name(self) -> str:
+        return "Proxy Module"
+
+    @property
+    def description(self) -> str:
+        return "RHOST + an unclassifiable PROXY destination"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def _init_options(self):
+        self.options = {
+            "RHOST": {"value": None, "required": True, "description": "host",
+                      "default": None, "type": "ip"},
+            "PROXY": {"value": None, "required": False, "description": "proxy URL",
+                      "default": None, "type": "string"},
+        }
+
+    def run(self):
+        return {"success": True, "data": {}}
 
 
 class _ScopeModule(BaseModule):
@@ -275,6 +341,79 @@ def test_blocker2_unclassified_target_fails_closed_under_policy(tmp_path):
                         inputs={"HOSTS": "203.0.113.99"}, engagement_id="e1")
     assert denied.status == "incomplete"
     assert denied.to_dict()["result"]["reason"] == "unclassified_target"
+
+
+def test_round3_module_proxy_destination_fails_closed(tmp_path):
+    """A module PROXY destination (not a TARGET_KEYS key) fails closed under policy."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/proxy", _ProxyModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/proxy", _ProxyModule))
+    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), ["10.0.0.0/24"]))
+    denied = broker.run("module/test/proxy", Runtime(framework=fw),
+                        inputs={"RHOST": "10.0.0.5", "PROXY": "203.0.113.99"},
+                        engagement_id="e1")
+    assert denied.to_dict()["result"]["reason"] == "unclassified_target"
+
+
+def test_round3_technique_freeform_hosts_param_fails_closed(tmp_path):
+    """A technique free-form ``hosts`` destination param (SHARE-LOOT/SIGNING-RELAY
+    shape) fails closed under enforced policy."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("HOSTS-PARAM-TEST", _HostsParamTech))
+    policy = _engagement(PolicyEngine(), ["dc01.lab.local", "lab.local", "10.0.0.1"])
+    broker = ExecutionBroker(reg, policy=policy)
+    denied = broker.run("validation/HOSTS-PARAM-TEST", _tech_runtime(tmp_path),
+                        target_or_finding={"host": "dc01.lab.local"},
+                        inputs={"hosts": "203.0.113.99"}, engagement_id="e1")
+    assert denied.to_dict()["result"]["reason"] == "unclassified_target"
+
+
+def test_round3_credential_ref_kdc_override_is_authorized(tmp_path):
+    """A credential_ref kdc_host override (merged onto the config by the adapter) is
+    folded into the authorized set, so an out-of-scope override is denied."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("NOPARAM-TEST", _NoParamTech))
+    policy = _engagement(PolicyEngine(), ["dc01.lab.local", "lab.local", "10.0.0.1"])
+    broker = ExecutionBroker(reg, policy=policy)
+    denied = broker.run("validation/NOPARAM-TEST", _tech_runtime(tmp_path),
+                        target_or_finding={"host": "dc01.lab.local"},
+                        credential_ref={"username": "u", "kdc_host": "203.0.113.50"},
+                        engagement_id="e1")
+    body = denied.to_dict()["result"]
+    assert body["reason"] == "policy_denied" and body["code"] == "out_of_scope"
+    # control: an in-scope kdc_host override is authorized (runs)
+    ok = broker.run("validation/NOPARAM-TEST", _tech_runtime(tmp_path),
+                    target_or_finding={"host": "dc01.lab.local"},
+                    credential_ref={"username": "u", "kdc_host": "10.0.0.1"},
+                    engagement_id="e1")
+    assert ok.status == "complete"
+
+
+def test_round3_authorizer_verdict_must_be_a_real_string(tmp_path):
+    """A forged-__eq__ verdict object that compares equal to 'approved' must NOT pass
+    the authorizer gate (type(verdict) is str is required)."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
+    broker = ExecutionBroker(reg)
+
+    class _ForgedVerdict:
+        def __eq__(self, other):
+            return True
+        def __hash__(self):
+            return 0
+
+    class _ForgedAuthorizer:
+        def authorize(self, op, detail):
+            return _ForgedVerdict()
+
+    runner = ScriptedLapsRunner()
+    rt = make_runtime(validation_config=make_validation_config(tmp_path),
+                      command_runner=runner)
+    rt.authorizer = _ForgedAuthorizer()
+    result = broker.run("validation/LAPS", rt, target_or_finding={"host": "dc01.lab.local"})
+    assert result.to_dict()["result"]["reason"] == "authorizer_denied"
+    assert not runner.calls
 
 
 def test_blocker2_validation_config_target_is_authorized(tmp_path):
