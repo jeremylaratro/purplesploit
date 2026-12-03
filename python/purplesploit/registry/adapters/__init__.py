@@ -1,0 +1,10 @@
+"""Registry adapters: adapt existing capabilities, never rewrite them."""
+from .executor_adapter import ExecutorCapabilityAdapter
+from .module_adapter import ModuleCapabilityAdapter
+from .aranum_spike import AranumEnumCapabilityAdapter
+
+__all__ = [
+    "ExecutorCapabilityAdapter",
+    "ModuleCapabilityAdapter",
+    "AranumEnumCapabilityAdapter",
+]
