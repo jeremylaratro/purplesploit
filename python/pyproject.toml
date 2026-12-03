@@ -57,14 +57,17 @@ dev = [
 ]
 
 [project.scripts]
-purplesploit = "purplesploit.entrypoint:main"
-purplesploit-api = "purplesploit.services.server:main"
-purplesploit-legacy-api = "purplesploit.api.server:main"
-purplesploit-web = "purplesploit.web.dashboard:main"
-purplesploit-report = "purplesploit.reporting.cli:main"
-purplesploit-validate = "purplesploit.validation.cli:main"
-purplesploit-playbook = "purplesploit.validation.playbook:main"
-purplesploit-validate-web = "purplesploit.services.validation_api:main"
+purplesploit-cli = "purplesploit.cli:main"
+purplesploit-tui = "purplesploit.tui:main"
+purplesploit-web = "purplesploit.web_portal:main"
+# Deprecated forwarding aliases, retained for one release.
+purplesploit = "purplesploit._deprecated:operator_main"
+purplesploit-api = "purplesploit._deprecated:api_main"
+purplesploit-legacy-api = "purplesploit._deprecated:legacy_api_main"
+purplesploit-report = "purplesploit._deprecated:report_main"
+purplesploit-validate = "purplesploit._deprecated:validate_main"
+purplesploit-playbook = "purplesploit._deprecated:playbook_main"
+purplesploit-validate-web = "purplesploit._deprecated:validate_web_main"
 
 [project.urls]
 Homepage = "https://github.com/jeremylaratro/purplesploit"

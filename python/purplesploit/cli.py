@@ -1,0 +1,39 @@
+"""Unified command dispatcher over the existing command-line interfaces."""
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def main(argv: list[str] | None = None) -> int | None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args in (["-h"], ["--help"]):
+        parser = argparse.ArgumentParser(
+            prog="purplesploit-cli",
+            description="PurpleSploit validation, reports, and operator playbooks.",
+            epilog="Validation subcommands also work directly, e.g. purplesploit-cli run --help.",
+        )
+        commands = parser.add_subparsers(metavar="COMMAND")
+        commands.add_parser("validate", help="validation commands (use validate --help for the catalog)")
+        commands.add_parser("report", help="generate an assessment report")
+        commands.add_parser("playbook", help="generate an operator command book")
+        parser.print_help()
+        return 0
+
+    if args and args[0] == "report":
+        from ._argv import call_with_argv
+        from .reporting.cli import main as report_main
+
+        return call_with_argv(report_main, "purplesploit-cli report", args[1:])
+    if args and args[0] == "playbook":
+        from .validation.playbook import main as playbook_main
+
+        return playbook_main(args[1:])
+
+    from .validation.cli import main as validation_main
+
+    return validation_main(args[1:] if args and args[0] == "validate" else args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
