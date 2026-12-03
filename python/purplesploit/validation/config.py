@@ -164,6 +164,15 @@ class ValidationConfig:
     share_max_entries: int = 50000      # total dir entries visited per run
     share_max_files: int = 20000        # files recorded in the inventory per run
     share_crawl_deadline_s: int = 300   # whole-run wall-clock deadline for the crawl
+    # SHARELOOT mount-mode usability (S2): elevate ONLY the mount/umount syscall via
+    # `sudo -n` so a venv operator never runs the whole crawl process as root
+    # ('auto' = wrap iff euid!=0; 'always'; 'never'). SMB auth hardening (explicit
+    # sec=ntlmssp, configurable dialect, operator -o passthrough) + an already-mounted
+    # local path crawled in place (operator owns the mount; never un/mounted by us).
+    share_mount_sudo: str = "auto"              # 'auto' | 'always' | 'never'
+    share_smb_vers: str = "3.0"                 # CIFS dialect for mount mode
+    share_mount_opts: Optional[str] = None      # extra comma-separated -o options (passthrough)
+    share_local_path: Optional[Path] = None     # crawl this already-mounted mountpoint in place
     # SHARELOOT S3 loot search: fetch candidate files (matched by the curated
     # secrets-first rule pack) read-only and scan for credentials/keys. Findings are
     # PRESENCE+LOCATION (opaque) in the receipt; recovered values go ONLY to the
@@ -202,6 +211,10 @@ class ValidationConfig:
             raise ValueError("share_protocol must be 'smb' or 'nfs'")
         if self.share_access_mode not in ("crawl", "mount"):
             raise ValueError("share_access_mode must be 'crawl' or 'mount'")
+        if self.share_mount_sudo not in ("auto", "always", "never"):
+            raise ValueError("share_mount_sudo must be 'auto', 'always', or 'never'")
+        if self.share_local_path is not None:
+            self.share_local_path = Path(self.share_local_path)
 
     # --- derived helpers -------------------------------------------------
     @property
@@ -265,7 +278,8 @@ class ValidationConfig:
         for key in ("password", "nt_hash", "aes_key", "forge_key", "forge_key_nt", "ca_pfx_path"):
             if data.get(key):
                 data[key] = "***redacted***"
-        for key in ("output_dir", "nmap_input", "findings_json", "proof_truth"):
+        for key in ("output_dir", "nmap_input", "findings_json", "proof_truth",
+                    "share_local_path"):
             if data.get(key) is not None:
                 data[key] = str(data[key])
         return data
