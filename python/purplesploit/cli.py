@@ -10,16 +10,21 @@ def main(argv: list[str] | None = None) -> int | None:
     if args in (["-h"], ["--help"]):
         parser = argparse.ArgumentParser(
             prog="purplesploit-cli",
-            description="PurpleSploit validation, reports, and operator playbooks.",
+            description="PurpleSploit validation, registry, reports, and operator playbooks.",
             epilog="Validation subcommands also work directly, e.g. purplesploit-cli run --help.",
         )
         commands = parser.add_subparsers(metavar="COMMAND")
         commands.add_parser("validate", help="validation commands (use validate --help for the catalog)")
+        commands.add_parser("registry", help="list, explain, and run the shared capability registry")
         commands.add_parser("report", help="generate an assessment report")
         commands.add_parser("playbook", help="generate an operator command book")
         parser.print_help()
         return 0
 
+    if args and args[0] == "registry":
+        from .registry_cli import main as registry_main
+
+        return registry_main(args[1:])
     if args and args[0] == "report":
         from ._argv import call_with_argv
         from .reporting.cli import main as report_main
