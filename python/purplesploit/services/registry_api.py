@@ -74,6 +74,9 @@ class RegistrySurface:
             raise PublicError("inputs must be an object")
         engagement_id = body.get("engagement_id")
         confirm = body.get("confirm_destructive") is True
+        approval_id = body.get("approval_id")
+        if approval_id is not None and not isinstance(approval_id, str):
+            raise PublicError("approval_id must be a string")
         target = body.get("target")
 
         runtime, resolver = self._runtime_for(cap_id, body.get("config") or {})
@@ -86,7 +89,8 @@ class RegistrySurface:
         result = self.broker.run(cap_id, runtime, target_or_finding=target,
                                  credential_ref=credential_ref, inputs=inputs,
                                  engagement_id=engagement_id,
-                                 confirm_destructive=confirm)
+                                 confirm_destructive=confirm,
+                                 approval_id=approval_id)
         return result.to_dict()        # PUBLIC only, by construction
 
     def _runtime_for(self, cap_id: str, config: dict):
@@ -106,7 +110,12 @@ class RegistrySurface:
                 domain=str(domain), dc_ip=str(dc_ip),
                 output_dir=self.data_dir / "registry-runs" / _safe_label(cap_id),
                 cred_store_dir=str(self.data_dir / "cred-store"))
-            runtime = Runtime(validation_config=cfg, output_dir=cfg.output_dir)
+            # HIGH-1: the composition root injects the EXPLICIT production authorizer
+            # (the broker refuses a technique run with no authorizer). AuthorizedLab
+            # keyed on config.authorized (an authorized lab -> not_required).
+            from purplesploit.validation.executors.base import AuthorizedLabProvider
+            runtime = Runtime(validation_config=cfg, output_dir=cfg.output_dir,
+                              authorizer=AuthorizedLabProvider(bool(cfg.authorized)))
             return runtime, CredentialResolver.from_config(cfg)
         raise PublicNotFound("unsupported_capability_surface")
 

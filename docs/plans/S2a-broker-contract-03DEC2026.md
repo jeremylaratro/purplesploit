@@ -13,6 +13,10 @@ Packages (all under `purplesploit/services/`):
 - `registry_api.py` — `RegistrySurface` + `create_registry_router` (HTTP surface)
 - `server.py` — `build_application` (composition root) + `_mount_web_surfaces`
 
+> **Hardened 03DEC2026** after an independent security review (2 BLOCKER + 5 HIGH).
+> The broker is the web-exposed ENFORCEMENT point; the gates are strict /
+> fail-closed / guard-everything (see "Security hardening" at the end).
+
 ## 1. Execution broker (`services.broker.ExecutionBroker`)
 
 One component drives the whole S1 lifecycle with the shared gates applied.
@@ -24,9 +28,15 @@ from purplesploit.services.broker import ExecutionBroker
 broker = ExecutionBroker(build_registry(framework), policy=services.policy)
 result = broker.run(cap_id, runtime,
                     target_or_finding=..., credential_ref=..., inputs=...,
-                    engagement_id=None, confirm_destructive=False)   # -> JobResult
+                    engagement_id=None, confirm_destructive=False,
+                    approval_id=None)                   # -> PublicJobResult
 surface.render(result.to_dict())      # PUBLIC-only, secret-free by construction
 ```
+
+`run()` returns a **`PublicJobResult`** (frozen DTO: `capability_id`,
+`surface_kind`, `status`, `job_id`, `result`) with **no `.private` accessor**
+(HIGH-4). The secret-bearing internal `JobResult` is kept inside the broker;
+privileged retrieval is ONLY via `broker.private(job_id)`.
 
 ### Constructor
 `ExecutionBroker(registry, *, policy=None, jobs=None)`
@@ -38,30 +48,46 @@ surface.render(result.to_dict())      # PUBLIC-only, secret-free by construction
 - `jobs` — optional `services.validation_jobs.ValidationJobs` for background runs
   (lazily created on first use).
 
-### `run(cap_id, runtime, *, target_or_finding=None, credential_ref=None, inputs=None, engagement_id=None, confirm_destructive=False) -> JobResult`
-Runs `describe() → [gates] → prepare() → submit()`. **Always returns a `JobResult`;
-never raises** for a gate/prepare/submit outcome, so a surface renders
-`JobResult.to_dict()` uniformly. Gates, fail-closed, applied in order:
+### `run(cap_id, runtime, *, target_or_finding=None, credential_ref=None, inputs=None, engagement_id=None, confirm_destructive=False, approval_id=None) -> PublicJobResult`
+Runs `describe() → [gates 1–2] → prepare() → [gates 3a–3b] → submit()`. **Always
+returns a `PublicJobResult`; never raises** (one outer guard records unexpected
+detail to the private diagnostic sink and returns a fixed `run_failed` code —
+HIGH-5). Gates, fail-closed:
 
 1. **Destructive-confirmation gate.** If `describe().metadata["destructive"] is True`
-   or `["mutating"] is True` and `confirm_destructive` is not `True` ⇒ a safe
-   *incomplete* result (`reason="destructive_unconfirmed"`), nothing runs. Module
-   posture is unknown at `describe` time (`None`), so modules are not gated here —
-   module destructive posture is governed by the risk-based `PolicyEngine`
-   (`classify_risk`) when an engagement is supplied. When confirmed for a
-   **technique**, the broker lifts `allow_destructive` on a *per-run* `ValidationConfig`
-   copy (the shared base is never mutated) so the engine's own fail-closed
-   `DestructiveConfirmationProvider` can proceed.
-2. **Validation authorizer gate** (technique world only). Consults
-   `runtime.authorizer` (or `AuthorizedLabProvider(config.authorized)` when unset); a
-   `"denied"` verdict ⇒ safe incomplete (`reason="authorizer_denied"`). A misbehaving
-   authorizer is treated as denied.
-3. **Engagement authorization** (opt-in). Builds an `ExecutionRequest`
-   (`module_path` = module path for modules / cap id for techniques; targets derived
-   from `target_or_finding` + credential domain/dc_ip) and calls
-   `policy.authorize(..., reserve=True)`. A `PolicyViolation` ⇒ safe incomplete
-   (`reason="policy_denied"`, `code=<violation code>`). A granted reservation is
-   released when the run finishes.
+   or `["mutating"] is True` and `confirm_destructive is True` is **not** satisfied
+   (STRICT — a truthy string/int does not confirm, HIGH-2) ⇒ safe *incomplete*
+   (`reason="destructive_unconfirmed"`), nothing runs. Module posture is unknown at
+   `describe` time (`None`), so modules are governed instead by the risk-based
+   `PolicyEngine`. When confirmed for a **mutating/destructive technique**, the broker
+   lifts `allow_destructive` on a *per-run* `ValidationConfig` copy only (shared base
+   untouched) so the engine's own fail-closed `DestructiveConfirmationProvider` can
+   proceed.
+2. **Validation authorizer gate** (technique world). An **explicit**
+   `runtime.authorizer` is REQUIRED (HIGH-1 — a missing one ⇒
+   `reason="authorizer_required"`, no implicit `AuthorizedLabProvider(True)`). Only
+   `"approved"`/`"not_required"` pass; any other / missing / raising verdict ⇒
+   `reason="authorizer_denied"`. The composition root injects the production
+   authorizer (`AuthorizedLabProvider(config.authorized)`).
+3. **Engagement authorization.** Bound to the invocation AFTER `prepare`, so policy
+   sees the EFFECTIVE execution state (BLOCKER-1/2):
+   - **3a target-conflict:** a submitted PRIMARY target (module `RHOST/TARGET/URL/…`
+     or a technique `target_host` param) that disagrees with the authorized target
+     context ⇒ `reason="target_conflict"` (rejects authorize-one / run-another).
+   - **3b policy:** whenever `policy` is configured AND `policy.enforce` is true,
+     EVERY run is authorized — policy is NOT skipped on a missing `engagement_id`
+     (that fails closed via the policy's own `missing_engagement`, BLOCKER-1). The
+     `ExecutionRequest` carries a **registry-owned risk** (`destructive→critical`,
+     `mutating→high`, else the name-heuristic floor — HIGH-3), `side_effects`, the
+     optional `approval_id`, and is authorized against EVERY effective target derived
+     from module inputs + target context + credential domain/dc_ip + the
+     `ValidationConfig` dc_ip/domain + bound `target_host` params (BLOCKER-2). A
+     `PolicyViolation` ⇒ safe incomplete (`reason="policy_denied"`, `code=<code>`). The
+     reservation is taken immediately before `submit` and always released
+     (exception-safe).
+
+   Policy is skipped ONLY when it is absent (`policy is None`) or explicitly disabled
+   (`policy.enforce` false, e.g. `PolicyEngine.disabled()`).
 
 **Denied / error envelope shapes** (always `private is None`, nothing in the private store):
 - gate denial → `status="incomplete"`, `public={capability_id, status, allowed:false, reason[, code]}`
@@ -85,7 +111,7 @@ produced:
 
 ### Background (`execution_mode == "background"`)
 `submit_background(cap_id, runtime, *, ...) -> Job` runs the lifecycle in a thread via
-the **existing** `ValidationJobs` model; `Job.result` holds `JobResult.to_dict()`
+the **existing** `ValidationJobs` model; `Job.result` holds `PublicJobResult.to_dict()`
 (public only) once terminal. S1 runs sync inline; this is where real background
 scheduling lives. `interactive_tty` caps are rejected by the module adapter (S2b
 supplies non-interactive equivalents) — unchanged.
@@ -173,33 +199,64 @@ It never imports the legacy `api.server.app`. `app.state` exposes `registry`,
   - fixed secret-free error codes (`PublicError`/`PublicNotFound`), mirroring the
     validation surface; unknown ids return the broker's coded 200 envelope.
 
-## PUBLIC / PRIVATE boundary (inherited, not weakened)
+## PUBLIC / PRIVATE boundary (inherited, strengthened)
 
-The broker only ever returns `JobResult`; `to_dict()` emits `public` only. Private
-products stay out-of-band in S1's `_PRIVATE_STORE`, reachable solely via the
-broker's `private(job_id)`. The resolver's secret lives only on `credential_ref` +
-`handle` (passed to `prepare`), never in any projection. Freeze tests
-(`tests/unit/services/test_broker_s2a.py`) prove: module stdout sentinel and operator
-+ recovered (`SENTINEL_LAPS`) credentials are absent from the broker's public output
-AND the `RegistrySurface.run` HTTP path; present only in the broker-held private store.
+`run()` returns a `PublicJobResult` (no `.private` accessor — HIGH-4); the internal
+secret-bearing `JobResult` stays inside the broker and private products stay
+out-of-band in S1's `_PRIVATE_STORE`, reachable solely via `broker.private(job_id)`.
+The resolver's secret lives only on `credential_ref` + `handle` (passed to `prepare`),
+never in any projection. Freeze tests (`tests/unit/services/test_broker_s2a.py`)
+prove: module stdout sentinel and operator + recovered (`SENTINEL_LAPS`) credentials
+are absent from the broker's public output AND the `RegistrySurface.run` HTTP path,
+present only in the broker-held private store; and that the `run()` return value has
+no `private`/`release_private` attribute.
+
+## Security hardening (03DEC2026 — 2 BLOCKER + 5 HIGH)
+
+Structural fixes, each with a proving test in `tests/unit/services/test_broker_s2a.py`:
+
+- **BLOCKER-1** — policy is enforced on EVERY run when configured+enforcing; a missing
+  `engagement_id` fails closed (`missing_engagement`), never silently executes.
+- **BLOCKER-2** — policy is bound to the EFFECTIVE targets (module inputs, target
+  context, credential domain/dc_ip, `ValidationConfig` dc_ip/domain, bound
+  `target_host` params); conflicting primary-target aliases are rejected. Binding
+  happens before reservation (prepare → effective targets → reserve → submit).
+- **HIGH-1** — an explicit `runtime.authorizer` is required for technique runs; only
+  `approved`/`not_required` pass; missing/malformed/raising ⇒ denied.
+- **HIGH-2** — destructive confirmation is strict `is True`; only then (and only for a
+  mutating/destructive technique) is `allow_destructive` lifted on a per-run copy.
+- **HIGH-3** — a registry-owned risk (`critical`/`high`) is carried into
+  `ExecutionRequest.action_risk` so destructive/mutating caps cannot be under-rated by
+  the name heuristic into a low-risk contract.
+- **HIGH-4** — `run()` returns a public-only `PublicJobResult`; private via
+  `broker.private(job_id)` only.
+- **HIGH-5** — the whole lifecycle is under one outer guard (detail → private
+  diagnostic sink, fixed `run_failed` code); reservation cleanup is exception-safe.
 
 ## Contract gaps S3 / S4 must know
 
-1. **Destructive is two-layer.** `confirm_destructive=True` is the BROKER gate and, for
-   a technique, lifts `allow_destructive` for that one run. The engine's own per-call
-   `DestructiveConfirmationProvider` still governs the actual op. The web/TUI gate
-   (an interactive approve/deny) belongs to the surface; `validation_jobs`'
-   `_WebDestructiveConfirmer` remains the background-job pause/approve path and is NOT
-   yet wired into `broker.submit_background` (S3/S4 wire their own confirmer into the
-   `Runtime`/`ExecutorContext` if they need interactive mid-run approval).
-2. **`run()` never raises.** `InputValidationError` becomes an `input_invalid`
-   *incomplete* envelope (with a field-naming `detail`), not an exception — a form
-   surface re-renders from that. `PolicyViolation` becomes a `policy_denied` envelope.
-   The HTTP surface maps missing/invalid request shape to a fixed 422 before the
-   broker.
-3. **Policy is opt-in.** Without `engagement_id` (or without an enforcing policy) there
-   is no engagement authorization — the broker still applies the destructive +
-   authorizer gates. A surface that needs engagement scoping must pass `engagement_id`.
+1. **Destructive is two-layer and strict.** `confirm_destructive is True` is the BROKER
+   gate and, only for a mutating/destructive technique, lifts `allow_destructive` for
+   that one run. The engine's own per-call `DestructiveConfirmationProvider` still
+   governs the actual op. The web/TUI gate (an interactive approve/deny) belongs to the
+   surface; `validation_jobs`' `_WebDestructiveConfirmer` remains the background-job
+   pause/approve path and is NOT yet wired into `broker.submit_background` (S3/S4 wire
+   their own confirmer into the `Runtime`/`ExecutorContext` for interactive mid-run
+   approval).
+2. **`run()` never raises** (one outer guard — HIGH-5). `InputValidationError` becomes
+   an `input_invalid` *incomplete* envelope (with a field-naming `detail`);
+   `PolicyViolation` becomes a `policy_denied` envelope; anything unexpected becomes a
+   fixed `run_failed` error with detail private. The HTTP surface maps missing/invalid
+   request shape to a fixed 422 before the broker.
+3. **Policy is enforced, not opt-in** (BLOCKER-1). Whenever the broker has a configured
+   enforcing `PolicyEngine`, EVERY run is authorized and a missing `engagement_id`
+   fails closed (`missing_engagement`). The composition root wires `services.policy`
+   (`PolicyEngine()`, enforce=True), so the registry `/run` surface requires a
+   registered engagement contract + an `engagement_id` (and the contract must include
+   the technique's dc_ip/domain as scope targets). A deliberately lab-open deployment
+   must construct the broker with `policy=None` or `PolicyEngine.disabled()`; the
+   validation-dashboard path (`build_validation_app`) is unchanged and does not route
+   through the broker/policy.
 4. **Credential UPN normalization.** The resolver maps store/supplied identity
    directly; deep UPN/`DOMAIN\\SAM` normalization (`identity.derive_config`,
    `credential_scope` + `KRB5CCNAME`) stays on the validation discover path and is not

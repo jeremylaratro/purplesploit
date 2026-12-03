@@ -1,12 +1,14 @@
 """S2a: execution broker + shared credential resolver + composition root.
 
 Proves the broker drives a MODULE capability and a VALIDATION technique end-to-end
-returning only the PUBLIC JobResult; that the gate-denial and destructive-deny paths
-produce safe, secret-free, incomplete results without executing; that the shared
-resolver produces the credential_ref BOTH worlds consume (supplied + store); and
-that no sentinel secret reaches the broker's public output or the registry HTTP
-surface. The composition root (`build_application`) mounts the validation + registry
-surfaces under one ApplicationSecurity and stays fail-closed.
+returning only a PUBLIC result; that the gate-denial / destructive-deny / policy /
+authorizer paths produce safe, secret-free, incomplete results without executing;
+that the shared resolver produces the credential_ref BOTH worlds consume (supplied +
+store); and that no sentinel secret reaches the broker's public output or the
+registry HTTP surface. Includes a proving test per finding of the independent
+security review (BLOCKER-1/2, HIGH-1..5). The composition root (`build_application`)
+mounts the validation + registry surfaces under one ApplicationSecurity and stays
+fail-closed.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from purplesploit.core.policy import PolicyEngine
 from purplesploit.registry import CapabilityRegistry
 from purplesploit.registry.adapters import (ExecutorCapabilityAdapter,
                                              ModuleCapabilityAdapter)
@@ -27,7 +30,7 @@ from purplesploit.validation.executors.base import (
     AuthorizedLabProvider, Credential, ValidationExecutor,
     CAP_PASSWORD, CAP_NT_HASH)
 
-from purplesploit.services.broker import ExecutionBroker
+from purplesploit.services.broker import ExecutionBroker, PublicJobResult
 from purplesploit.services.credentials import (CredentialResolver,
                                                CredentialResolutionError,
                                                ResolvedCredential)
@@ -56,6 +59,27 @@ class _DestructiveTech(ValidationExecutor):
                 "complete": True, "errors": []}
 
 
+def _tech_runtime(tmp_path, *, runner=None, authorized=True, **cfg):
+    """A technique runtime WITH an explicit authorizer (HIGH-1 requires one)."""
+    rt = make_runtime(validation_config=make_validation_config(tmp_path, **cfg),
+                      command_runner=runner or ScriptedLapsRunner())
+    rt.authorizer = AuthorizedLabProvider(authorized)
+    return rt
+
+
+def _engagement(policy, include, *, risks=("passive", "low"), max_concurrency=4,
+                engagement_id="e1"):
+    policy.register({
+        "engagement_id": engagement_id, "authorized_by": "op",
+        "authorization_reference": "ref-1",
+        "starts_at": "2000-01-01T00:00:00+00:00",
+        "ends_at": "2999-01-01T00:00:00+00:00",
+        "scope": {"include": list(include)},
+        "allowed_risks": list(risks), "max_concurrency": max_concurrency,
+    })
+    return policy
+
+
 # ------------------------------------------------------------------ broker: both worlds
 def test_broker_runs_module_capability_returns_public_only(tmp_path):
     fw = make_framework(tmp_path)
@@ -66,55 +90,46 @@ def test_broker_runs_module_capability_returns_public_only(tmp_path):
     broker = ExecutionBroker(reg)
     result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
                         inputs={"RHOST": "10.9.9.9"})
-    assert result.status == "success"
+    assert isinstance(result, PublicJobResult) and result.status == "success"
     public = result.to_dict()
     assert public["result"]["capability_id"] == "module/test/slice_enum#scan"
     assert public["surface_kind"] == "module"
-    # the raw result (with the echoed host) is private, reachable only via the broker
     assert broker.private(result.job_id)["data"]["host"] == "10.9.9.9"
 
 
 def test_broker_runs_validation_technique_end_to_end(tmp_path):
-    fw = make_framework(tmp_path)
     reg = CapabilityRegistry()
     reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
     broker = ExecutionBroker(reg)
     runner = ScriptedLapsRunner()
-    rt = make_runtime(framework=fw, validation_config=make_validation_config(tmp_path),
-                      command_runner=runner)
-    result = broker.run("validation/LAPS", rt,
+    result = broker.run("validation/LAPS", _tech_runtime(tmp_path, runner=runner),
                         target_or_finding={"host": "dc01.lab.local"})
-    assert result.status == "complete"
-    assert result.surface_kind == "technique"
+    assert result.status == "complete" and result.surface_kind == "technique"
     assert result.to_dict()["result"]["schema"] == "proof.v1"
     assert runner.calls, "the technique actually executed"
 
 
 # ------------------------------------------------------------------ gates
 def test_authorizer_denied_is_safe_incomplete_and_does_not_execute(tmp_path):
-    fw = make_framework(tmp_path)
     reg = CapabilityRegistry()
     reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
     broker = ExecutionBroker(reg)
     runner = ScriptedLapsRunner()
-    rt = Runtime(framework=fw, validation_config=make_validation_config(tmp_path),
-                 command_runner=runner, authorizer=AuthorizedLabProvider(False),
-                 output_dir=tmp_path / "val-run")
+    rt = _tech_runtime(tmp_path, runner=runner, authorized=False)
     result = broker.run("validation/LAPS", rt,
                         target_or_finding={"host": "dc01.lab.local"})
     assert result.status == "incomplete"
     body = result.to_dict()["result"]
     assert body["allowed"] is False and body["reason"] == "authorizer_denied"
     assert not runner.calls, "a denied run must NOT execute"
-    assert result.private is None            # nothing stashed out-of-band
+    assert broker.private(result.job_id) is None       # nothing stashed out-of-band
 
 
 def test_destructive_gate_denies_unless_confirmed(tmp_path):
-    fw = make_framework(tmp_path)
     reg = CapabilityRegistry()
     reg.register(ExecutorCapabilityAdapter("DESTRUCTIVE-TEST", _DestructiveTech))
     broker = ExecutionBroker(reg)
-    rt = make_runtime(framework=fw, validation_config=make_validation_config(tmp_path))
+    rt = _tech_runtime(tmp_path)
 
     denied = broker.run("validation/DESTRUCTIVE-TEST", rt,
                         target_or_finding={"host": "dc01.lab.local"},
@@ -122,41 +137,208 @@ def test_destructive_gate_denies_unless_confirmed(tmp_path):
     assert denied.status == "incomplete"
     assert denied.to_dict()["result"]["reason"] == "destructive_unconfirmed"
 
-    confirmed = broker.run("validation/DESTRUCTIVE-TEST", rt,
+    confirmed = broker.run("validation/DESTRUCTIVE-TEST", _tech_runtime(tmp_path),
                            target_or_finding={"host": "dc01.lab.local"},
                            confirm_destructive=True)
     assert confirmed.status == "complete"
 
 
 def test_engagement_policy_denies_out_of_scope(tmp_path):
-    from purplesploit.core.policy import PolicyEngine
     fw = make_framework(tmp_path)
     fw.register_module("test/slice_enum", SliceEnumModule)
     reg = CapabilityRegistry()
     reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
                                          operation="scan"))
-    policy = PolicyEngine()
-    policy.register({
-        "engagement_id": "e1", "authorized_by": "op",
-        "authorization_reference": "ref-1",
-        "starts_at": "2000-01-01T00:00:00+00:00",
-        "ends_at": "2999-01-01T00:00:00+00:00",
-        "scope": {"include": ["10.0.0.0/24"]},
-        "allowed_risks": ["passive", "low", "medium", "high", "critical"],
-    })
-    broker = ExecutionBroker(reg, policy=policy)
-    # in-scope target runs
+    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), ["10.0.0.0/24"]))
     ok = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
                     inputs={"RHOST": "10.0.0.5"}, engagement_id="e1",
                     target_or_finding={"ip": "10.0.0.5"})
     assert ok.status == "success"
-    # out-of-scope target is a safe, coded denial
     denied = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
                         inputs={"RHOST": "192.168.1.9"}, engagement_id="e1",
                         target_or_finding={"ip": "192.168.1.9"})
+    body = denied.to_dict()["result"]
     assert denied.status == "incomplete"
+    assert body["reason"] == "policy_denied" and body["code"] == "out_of_scope"
+
+
+# ------------------------------------------------------------------ security-review findings
+def test_blocker1_policy_always_enforced_without_engagement_id(tmp_path):
+    """A configured enforcing policy must gate EVERY run; a missing engagement_id
+    fails closed (not silently executes)."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/slice_enum", SliceEnumModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
+                                         operation="scan"))
+    broker = ExecutionBroker(reg, policy=PolicyEngine())     # enforce=True default
+    result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+                        inputs={"RHOST": "10.0.0.5"})         # NO engagement_id
+    assert result.status == "incomplete"
+    body = result.to_dict()["result"]
+    assert body["reason"] == "policy_denied" and body["code"] == "missing_engagement"
+
+
+def test_blocker2_submitted_input_target_is_authorized(tmp_path):
+    """An out-of-scope target supplied via module INPUTS (not the authorized target
+    context) must be caught -- old code only authorized the target context."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/slice_enum", SliceEnumModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
+                                         operation="scan"))
+    broker = ExecutionBroker(reg, policy=_engagement(PolicyEngine(), ["10.0.0.0/24"]))
+    denied = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+                        inputs={"RHOST": "192.168.1.9"}, engagement_id="e1")
+    assert denied.to_dict()["result"]["code"] == "out_of_scope"
+    ok = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+                    inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
+    assert ok.status == "success"
+
+
+def test_blocker2_validation_config_target_is_authorized(tmp_path):
+    """A technique's effective dc_ip (from ValidationConfig) must be authorized, even
+    when the finding host is in scope -- old code ignored the config target."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
+    policy = _engagement(PolicyEngine(), ["dc01.lab.local", "lab.local"])   # dc_ip NOT in scope
+    broker = ExecutionBroker(reg, policy=policy)
+    rt = _tech_runtime(tmp_path, dc_ip="10.9.9.9")
+    denied = broker.run("validation/LAPS", rt, engagement_id="e1",
+                        target_or_finding={"host": "dc01.lab.local"})
     body = denied.to_dict()["result"]
     assert body["reason"] == "policy_denied" and body["code"] == "out_of_scope"
+
+
+def test_blocker2_conflicting_target_alias_is_rejected(tmp_path):
+    """A submitted primary target that disagrees with the authorized target context
+    is rejected before anything runs (authorize-one / run-another)."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/slice_enum", SliceEnumModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
+                                         operation="scan"))
+    broker = ExecutionBroker(reg)                      # no policy -> guard is broker-level
+    result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+                        target_or_finding={"ip": "10.0.0.5"},
+                        inputs={"RHOST": "10.0.0.6"})
+    assert result.status == "incomplete"
+    assert result.to_dict()["result"]["reason"] == "target_conflict"
+
+
+def test_high1_technique_requires_explicit_authorizer(tmp_path):
+    """A missing or malformed authorizer verdict is DENIED (no implicit allow)."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
+    broker = ExecutionBroker(reg)
+    runner = ScriptedLapsRunner()
+    # no authorizer injected -> runtime.authorizer is None
+    rt = make_runtime(validation_config=make_validation_config(tmp_path),
+                      command_runner=runner)
+    result = broker.run("validation/LAPS", rt, target_or_finding={"host": "dc01.lab.local"})
+    assert result.to_dict()["result"]["reason"] == "authorizer_required"
+    assert not runner.calls
+
+    class _MalformedAuthorizer:
+        def authorize(self, op, detail):
+            return None            # not "approved"/"not_required"
+    rt2 = make_runtime(validation_config=make_validation_config(tmp_path),
+                       command_runner=ScriptedLapsRunner())
+    rt2.authorizer = _MalformedAuthorizer()
+    result2 = broker.run("validation/LAPS", rt2, target_or_finding={"host": "dc01.lab.local"})
+    assert result2.to_dict()["result"]["reason"] == "authorizer_denied"
+
+    class _RaisingAuthorizer:
+        def authorize(self, op, detail):
+            raise RuntimeError("authz blew up")
+    rt3 = make_runtime(validation_config=make_validation_config(tmp_path),
+                       command_runner=ScriptedLapsRunner())
+    rt3.authorizer = _RaisingAuthorizer()
+    result3 = broker.run("validation/LAPS", rt3, target_or_finding={"host": "dc01.lab.local"})
+    assert result3.to_dict()["result"]["reason"] == "authorizer_denied"
+
+
+def test_high2_destructive_confirmation_is_strict_true(tmp_path):
+    """A truthy-but-not-True confirm value does NOT confirm (string 'false', int 1)."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("DESTRUCTIVE-TEST", _DestructiveTech))
+    broker = ExecutionBroker(reg)
+    for bad in ("false", "true", 1, "yes"):
+        result = broker.run("validation/DESTRUCTIVE-TEST", _tech_runtime(tmp_path),
+                            target_or_finding={"host": "dc01.lab.local"},
+                            confirm_destructive=bad)
+        assert result.to_dict()["result"]["reason"] == "destructive_unconfirmed"
+
+
+def test_high3_destructive_posture_forces_elevated_risk(tmp_path):
+    """A destructive technique must not satisfy a low-risk-only contract via name
+    heuristics -- the broker forces a critical risk, so approval is required."""
+    reg = CapabilityRegistry()
+    reg.register(ExecutorCapabilityAdapter("DESTRUCTIVE-TEST", _DestructiveTech))
+    policy = _engagement(PolicyEngine(), ["dc01.lab.local", "lab.local", "10.0.0.1"],
+                         risks=("passive", "low"))
+    broker = ExecutionBroker(reg, policy=policy)
+    result = broker.run("validation/DESTRUCTIVE-TEST", _tech_runtime(tmp_path),
+                        target_or_finding={"host": "dc01.lab.local"},
+                        engagement_id="e1", confirm_destructive=True)
+    body = result.to_dict()["result"]
+    assert body["reason"] == "policy_denied" and body["code"] == "approval_required"
+
+
+def test_high4_run_return_value_exposes_no_private(tmp_path):
+    """run() returns a PUBLIC-only DTO with no private accessor; private products are
+    reachable ONLY via broker.private(job_id)."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/sentinel", SentinelStdoutModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/sentinel", SentinelStdoutModule))
+    broker = ExecutionBroker(reg)
+    result = broker.run("module/test/sentinel", Runtime(framework=fw))
+    assert isinstance(result, PublicJobResult)
+    assert not hasattr(result, "private") and not hasattr(result, "release_private")
+    assert SENTINEL_STDOUT not in json.dumps(result.to_dict())
+    # privileged retrieval only, and only from the broker
+    assert SENTINEL_STDOUT in json.dumps(broker.private(result.job_id), default=str)
+
+
+def test_high5_run_never_raises_and_releases_reservation(tmp_path):
+    """An unexpected (non-RegistryError) failure in the lifecycle becomes a fixed
+    coded result with detail kept private; nothing escapes and no secret leaks."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/slice_enum", SliceEnumModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
+                                         operation="scan"))
+
+    class _ExplodingPolicy:
+        enforce = True
+        def authorize(self, request, *, targets=None, reserve=True):
+            raise RuntimeError("secret boom 9XYZ in policy")
+        def release(self, *a, **k):
+            pass
+
+    broker = ExecutionBroker(reg, policy=_ExplodingPolicy())
+    result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+                        inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
+    body = result.to_dict()["result"]
+    assert result.status == "error" and body["error_code"] == "run_failed"
+    assert "boom" not in json.dumps(result.to_dict())
+
+
+def test_reservation_is_released_between_sequential_runs(tmp_path):
+    """A successful run releases its policy reservation, so a concurrency budget of 1
+    does not block the next run."""
+    fw = make_framework(tmp_path)
+    fw.register_module("test/slice_enum", SliceEnumModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule,
+                                         operation="scan"))
+    policy = _engagement(PolicyEngine(), ["10.0.0.0/24"], max_concurrency=1)
+    broker = ExecutionBroker(reg, policy=policy)
+    for _ in range(3):
+        result = broker.run("module/test/slice_enum#scan", Runtime(framework=fw),
+                            inputs={"RHOST": "10.0.0.5"}, engagement_id="e1")
+        assert result.status == "success"
 
 
 # ------------------------------------------------------------------ credential resolver
@@ -168,7 +350,6 @@ def test_resolver_supplied_produces_both_world_keys():
     assert pw.credential_ref["password"] == "PwSecret!1"
     assert pw.secret_type == "password" and pw.source == "supplied"
     assert pw.handle.channel == CAP_PASSWORD and pw.handle.value == "PwSecret!1"
-    # to_public carries NO secret value
     assert "PwSecret!1" not in json.dumps(pw.to_public())
     assert pw.to_public()["has_secret"] is True
 
@@ -195,7 +376,6 @@ def test_resolver_store_reference(tmp_path):
     assert res.source == "store" and res.principal == "alice"
     assert res.credential_ref["username"] == "alice"
     assert res.credential_ref["password"] == "StorePw!1"
-    # a store resolver is needed for a store ref
     with pytest.raises(CredentialResolutionError):
         CredentialResolver().resolve({"index": 0})
 
@@ -208,7 +388,6 @@ def test_resolved_ref_is_consumed_by_the_module_world(tmp_path):
     broker = ExecutionBroker(reg)
     res = CredentialResolver().resolve(
         {"username": "administrator", "domain": "lab.local", "password": OPERATOR_PASSWORD})
-    # required RHOST+USERNAME satisfied by target + resolved credential (submit({}))
     result = broker.run("module/impacket/reqcred", Runtime(framework=fw),
                         target_or_finding={"ip": "10.0.0.5"},
                         credential_ref=res.credential_ref, inputs={})
@@ -219,14 +398,10 @@ def test_resolved_ref_is_consumed_by_the_module_world(tmp_path):
 
 
 def test_resolved_ref_is_accepted_by_the_validation_world(tmp_path):
-    fw = make_framework(tmp_path)
     reg = CapabilityRegistry()
     reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
     broker = ExecutionBroker(reg)
-    # a base config with NO creds; the resolved ref supplies them to the technique
-    cfg = make_validation_config(tmp_path, username="", password=None)
-    rt = make_runtime(framework=fw, validation_config=cfg,
-                      command_runner=ScriptedLapsRunner())
+    rt = _tech_runtime(tmp_path, username="", password=None)
     res = CredentialResolver().resolve(
         {"username": "administrator", "domain": "lab.local", "password": OPERATOR_PASSWORD})
     result = broker.run("validation/LAPS", rt, target_or_finding={"host": "dc01.lab.local"},
@@ -244,20 +419,17 @@ def test_sentinel_absent_from_module_public_output(tmp_path):
     broker = ExecutionBroker(reg)
     result = broker.run("module/test/sentinel", Runtime(framework=fw))
     assert SENTINEL_STDOUT not in json.dumps(result.to_dict())
-    # but it IS in the private products the broker holds out-of-band
     assert SENTINEL_STDOUT in json.dumps(broker.private(result.job_id), default=str)
     broker.release(result.job_id)
     assert broker.private(result.job_id) is None
 
 
 def test_sentinel_credential_absent_from_validation_public_output(tmp_path):
-    fw = make_framework(tmp_path)
     reg = CapabilityRegistry()
     reg.register(ExecutorCapabilityAdapter("LAPS", EXECUTORS["LAPS"]))
     broker = ExecutionBroker(reg)
-    rt = make_runtime(framework=fw, validation_config=make_validation_config(tmp_path),
-                      command_runner=ScriptedLapsRunner())
-    result = broker.run("validation/LAPS", rt, target_or_finding={"host": "dc01.lab.local"})
+    result = broker.run("validation/LAPS", _tech_runtime(tmp_path),
+                        target_or_finding={"host": "dc01.lab.local"})
     blob = json.dumps(result.to_dict())
     assert OPERATOR_PASSWORD not in blob         # operator credential never public
     assert SENTINEL_LAPS not in blob             # the recovered LAPS secret never public
@@ -298,11 +470,9 @@ def test_registry_surface_catalog_and_errors(tmp_path):
     ids = {c["id"] for c in catalog["capabilities"]}
     assert "module/test/slice_enum" in ids and "validation/LAPS" in ids
     assert catalog["surfaces"]["technique"] >= 1
-    # a validation run without config.domain/dc_ip is a fixed public error
     from purplesploit.services.validation_jobs import PublicError
     with pytest.raises(PublicError):
         surface.run({"id": "validation/LAPS", "target": {"host": "dc01"}})
-    # an unknown id is a coded (non-raising) broker envelope
     unknown = surface.run({"id": "module/does/not/exist", "inputs": {}})
     assert unknown["result"]["error_code"] == "capability_not_found"
 
@@ -319,13 +489,10 @@ def composed_client(tmp_path):
 
 def test_build_application_mounts_validation_and_registry_under_one_security(composed_client):
     h = {"Authorization": "Bearer production-fixture-token"}
-    # unchanged module-framework API still works + is fail-closed
     assert composed_client.get("/api/v1/modules").status_code == 401
     assert composed_client.get("/api/v1/modules", headers=h).status_code == 200
-    # validation surface mounted under the SAME security
     assert composed_client.get("/api/v1/validation/techniques").status_code == 401
     assert composed_client.get("/api/v1/validation/techniques", headers=h).status_code == 200
-    # registry-driven surface mounted + driven by the broker
     cat = composed_client.get("/api/v1/registry/capabilities", headers=h)
     assert cat.status_code == 200
     body = cat.json()
@@ -335,13 +502,10 @@ def test_build_application_mounts_validation_and_registry_under_one_security(com
 
 def test_build_application_registry_run_is_coded_and_fail_closed(composed_client):
     h = {"Authorization": "Bearer production-fixture-token"}
-    # token-gated
     assert composed_client.post("/api/v1/registry/run", json={"id": "validation/LAPS"}).status_code == 401
-    # missing validation config -> fixed 422, nothing leaks
     r = composed_client.post("/api/v1/registry/run", headers=h,
                              json={"id": "validation/LAPS", "target": {"host": "dc01"}})
     assert r.status_code == 422
-    # unknown capability -> coded public envelope (200, broker-owned)
     r2 = composed_client.post("/api/v1/registry/run", headers=h,
                               json={"id": "module/nope/nope", "inputs": {}})
     assert r2.status_code == 200

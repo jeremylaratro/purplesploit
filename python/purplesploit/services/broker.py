@@ -3,44 +3,105 @@
 ONE component every surface (web S3, TUI S4) drives to run a capability. Given a
 capability id, a registry :class:`~purplesploit.registry.Runtime`, a target/finding,
 a resolved ``credential_ref`` and inputs, it runs the registry lifecycle
-``describe() -> prepare() -> submit()`` and returns the PUBLIC
-:class:`~purplesploit.registry.JobResult`.
+``describe() -> prepare() -> submit()`` and returns a PUBLIC-ONLY result
+(:class:`PublicJobResult`). The broker is the web-exposed ENFORCEMENT point, so the
+gates below are strict / fail-closed / guard-everything, mirroring the registry's
+own structural posture (strict-true comparisons, explicit allowlists, one outer
+guard).
 
-Before anything runs it applies three gates, fail-closed:
+Gates, applied in order:
 
   1. **Destructive-confirmation gate** -- a capability whose STATIC posture
      (``describe().metadata``) is ``mutating``/``destructive`` is REFUSED unless the
-     operator passes ``confirm_destructive=True``. When confirmed for a technique,
-     the broker also lifts ``allow_destructive`` on a *per-run* config copy so the
-     engine's own fail-closed confirmer can proceed (the shared config is never
-     mutated).
-  2. **Validation authorizer gate** -- for ``technique`` capabilities the broker
-     consults ``runtime.authorizer`` (default
-     :class:`AuthorizedLabProvider` keyed on ``config.authorized``); a ``denied``
-     verdict refuses the run.
-  3. **Engagement authorization** -- OPT-IN: only when a :class:`PolicyEngine` is
-     configured AND an ``engagement_id`` is supplied. A :class:`PolicyViolation`
-     refuses the run; a granted reservation is released when the run finishes.
+     operator passes ``confirm_destructive is True`` (STRICT: a truthy string such as
+     ``"false"`` does NOT confirm). When confirmed for such a technique the broker
+     lifts ``allow_destructive`` on a *per-run* config copy only (the shared base is
+     never mutated) so the engine's own fail-closed confirmer can proceed.
+  2. **Validation authorizer gate** (technique world) -- an EXPLICIT
+     ``runtime.authorizer`` is required (no implicit allow); only ``approved`` /
+     ``not_required`` pass. Missing / malformed / raising verdicts are DENIED.
+  3. **Engagement authorization** -- whenever a :class:`PolicyEngine` is configured
+     AND ``policy.enforce`` is true, EVERY run is authorized (a missing
+     ``engagement_id`` fails closed via the policy's own ``missing_engagement``).
+     Policy is bound to the EFFECTIVE execution targets (module inputs + target
+     context + credential context + validation config + target-bearing technique
+     params), carries a registry-owned risk classification, and the reservation is
+     taken immediately before ``submit`` and always released.
 
-A denied gate (or a controlled registry error) yields a SAFE, secret-free,
-*incomplete* ``JobResult`` and nothing executes. The broker only ever RETURNS a
-``JobResult`` -- it never raises for a gate/prepare/submit outcome, so a surface
-renders ``JobResult.to_dict()`` uniformly. The private products stay out-of-band in
-the registry's private store; the broker OWNS their lifecycle via
-:meth:`private` / :meth:`release`.
+A denied gate (or a controlled error) yields a SAFE, secret-free, *incomplete*/
+*error* result and nothing executes. :meth:`run` NEVER raises and NEVER returns an
+object exposing private products -- the internal secret-bearing ``JobResult`` stays
+inside the broker (privileged retrieval only via :meth:`private`), and the whole
+lifecycle sits under one outer guard that records any unexpected detail to the
+private diagnostic sink and returns a fixed coded result.
 """
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Optional
+from urllib.parse import urlsplit
+from uuid import uuid4
 
+from purplesploit.core.policy import TARGET_KEYS
 from purplesploit.registry.drivers import RegistryDriver
 from purplesploit.registry.registry import CapabilityRegistry
-from purplesploit.registry.spec import (JobResult, Runtime, make_job_result,
-                                        CapabilityNotFound, InputValidationError,
-                                        ReplayError, ProviderError, RegistryError)
+from purplesploit.registry.spec import (JobResult, Runtime, CapabilityNotFound,
+                                        InputValidationError, ReplayError,
+                                        ProviderError, RegistryError,
+                                        record_diagnostic)
+
+
+# Registry-owned risk floor derived from the capability's STATIC posture (HIGH-3):
+# a destructive/mutating capability must NOT be rated low by the PolicyEngine's name
+# heuristic, so the broker sets action_risk explicitly. Non-mutating caps carry no
+# forced risk (None) so the name heuristic still applies as a floor.
+_RISK_DESTRUCTIVE = "critical"
+_RISK_MUTATING = "high"
+
+# Validation semantic param kinds that name a NETWORK target (authorize them too).
+_TARGET_PARAM_KINDS = frozenset({"target_host"})
+
+# Module option names that name the PRIMARY target of a run (for conflict detection).
+_PRIMARY_TARGET_KEYS = frozenset({"RHOST", "RHOSTS", "TARGET", "TARGETS", "URL",
+                                  "HOST", "ENDPOINT"})
+
+_DETAIL_MAX = 200
+
+
+def _safe_detail(exc: BaseException) -> str:
+    """A capped, whitespace-collapsed message. Registry input errors are controlled
+    (they name fields / choices, never values), so this carries no secret."""
+    text = " ".join(str(exc).split())
+    return text[:_DETAIL_MAX]
+
+
+@dataclass(frozen=True)
+class PublicJobResult:
+    """The PUBLIC-ONLY result :meth:`ExecutionBroker.run` returns (HIGH-4).
+
+    Carries NO ``private`` accessor -- the secret-bearing internal ``JobResult`` is
+    kept inside the broker and reachable only via :meth:`ExecutionBroker.private` by
+    ``job_id``. Any generic serialization of this object is safe by construction.
+    """
+    capability_id: str
+    surface_kind: str
+    status: str
+    job_id: str
+    result: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {"capability_id": self.capability_id, "surface_kind": self.surface_kind,
+                "status": self.status, "job_id": self.job_id, "result": self.result}
+
+    @classmethod
+    def from_job_result(cls, jr: JobResult) -> "PublicJobResult":
+        public = jr.to_dict()          # public-only projection
+        return cls(capability_id=public["capability_id"],
+                   surface_kind=public["surface_kind"], status=public["status"],
+                   job_id=public["job_id"], result=public["result"])
 
 
 @dataclass(frozen=True)
@@ -48,10 +109,21 @@ class BrokerDecision:
     """The outcome of the broker's pre-execution gates (no secret)."""
     allowed: bool
     reason: str = "authorized"         # 'authorized'|'destructive_unconfirmed'|
-                                       # 'authorizer_denied'|'policy_denied'
+                                       # 'authorizer_required'|'authorizer_denied'|
+                                       # 'target_conflict'|'policy_denied'
     code: str = ""                     # policy-violation code when reason=policy_denied
     reservation: Optional[str] = None
     engagement_id: Optional[str] = None
+
+
+class _RunState:
+    """Per-run scratch so the outer guard/finally can see the bound surface + the
+    policy reservation to release, whatever happens."""
+    __slots__ = ("surface", "decision")
+
+    def __init__(self) -> None:
+        self.surface = ""
+        self.decision: Optional[BrokerDecision] = None
 
 
 class ExecutionBroker:
@@ -80,71 +152,101 @@ class ExecutionBroker:
     def run(self, cap_id: str, runtime: Runtime, *, target_or_finding=None,
             credential_ref=None, inputs: Optional[dict] = None,
             engagement_id: Optional[str] = None,
-            confirm_destructive: bool = False) -> JobResult:
-        """Gate, then describe->prepare->submit. ALWAYS returns a public JobResult."""
+            confirm_destructive: bool = False,
+            approval_id: Optional[str] = None) -> PublicJobResult:
+        """Gate, then describe->prepare->submit. ALWAYS returns a PUBLIC-only result
+        and NEVER raises (HIGH-5): every exception becomes a fixed coded result with
+        detail kept private, and any policy reservation is always released."""
+        confirmed = confirm_destructive is True          # STRICT (HIGH-2)
+        state = _RunState()
         try:
-            spec = self.registry.describe(cap_id)
+            return self._execute(cap_id, runtime, target_or_finding, credential_ref,
+                                 inputs, engagement_id, confirmed, approval_id, state)
         except CapabilityNotFound:
-            return self._coded(cap_id, "", "error", "capability_not_found")
+            return self._coded(cap_id, state.surface, "error", "capability_not_found")
+        except InputValidationError as exc:
+            return self._coded(cap_id, state.surface, "incomplete", "input_invalid",
+                               detail=_safe_detail(exc))
+        except ReplayError:
+            return self._coded(cap_id, state.surface, "error", "already_submitted")
         except ProviderError as exc:
-            return self._coded(cap_id, "", "error", exc.code)
+            return self._coded(cap_id, state.surface, "error", exc.code)
+        except RegistryError:
+            return self._coded(cap_id, state.surface, "error", "registry_error")
+        except Exception as exc:                          # HIGH-5: nothing escapes
+            record_diagnostic(repr(exc))
+            return self._coded(cap_id, state.surface, "error", "run_failed")
+        finally:
+            self._safe_release(state.decision)
 
-        decision = self._gate(spec, runtime, engagement_id, target_or_finding,
-                              credential_ref, confirm_destructive)
+    def _execute(self, cap_id, runtime, target_or_finding, credential_ref, inputs,
+                 engagement_id, confirmed, approval_id, state) -> PublicJobResult:
+        spec = self.registry.describe(cap_id)
+        state.surface = spec.surface_kind
+
+        # Gate 1: destructive posture (strict True only).
+        if self._is_mutating(spec) and not confirmed:
+            return self._denied(spec, BrokerDecision(False, "destructive_unconfirmed"))
+
+        # Gate 2: validation authorizer (technique world; explicit + strict).
+        if spec.surface_kind == "technique":
+            verdict = self._authorizer_verdict(runtime, spec)
+            if verdict != "allowed":
+                return self._denied(spec, BrokerDecision(False, verdict))
+
+        # Bind BEFORE policy so the effective targets come from the bound invocation.
+        runtime = self._apply_destructive(spec, runtime, confirmed)
+        prepared = self.registry.prepare(cap_id, runtime, target_or_finding,
+                                         credential_ref)
+
+        # Gate 3a: reject a submitted target that conflicts with the authorized
+        # target context (authorize-one / run-another), independent of policy.
+        if self._target_conflict(spec, prepared, target_or_finding, inputs):
+            return self._denied(spec, BrokerDecision(False, "target_conflict"))
+
+        # Gate 3b: engagement authorization over EVERY effective target.
+        decision = self._authorize_policy(spec, prepared, runtime, engagement_id,
+                                         target_or_finding, credential_ref, inputs,
+                                         approval_id)
+        state.decision = decision
         if not decision.allowed:
             return self._denied(spec, decision)
 
-        runtime = self._apply_destructive(spec, runtime, confirm_destructive)
-        try:
-            prepared = self.registry.prepare(cap_id, runtime, target_or_finding,
-                                             credential_ref)
-            result = prepared.submit(inputs)
-        except InputValidationError as exc:
-            return self._coded(cap_id, spec.surface_kind, "incomplete",
-                               "input_invalid", detail=str(exc))
-        except ReplayError:
-            return self._coded(cap_id, spec.surface_kind, "error", "already_submitted")
-        except ProviderError as exc:
-            return self._coded(cap_id, spec.surface_kind, "error", exc.code)
-        except RegistryError:
-            return self._coded(cap_id, spec.surface_kind, "error", "prepare_failed")
-        finally:
-            if decision.reservation is not None:
-                self._release_reservation(decision)
-        self._track(result)
-        return result
+        jr = prepared.submit(inputs)
+        self._track(jr)
+        return PublicJobResult.from_job_result(jr)
 
     # -- background (existing services job model) ---------------------------
     def submit_background(self, cap_id: str, runtime: Runtime, *,
                           target_or_finding=None, credential_ref=None,
                           inputs: Optional[dict] = None,
                           engagement_id: Optional[str] = None,
-                          confirm_destructive: bool = False):
+                          confirm_destructive: bool = False,
+                          approval_id: Optional[str] = None):
         """Run the lifecycle in a background thread via the existing
         :class:`~purplesploit.services.validation_jobs.ValidationJobs` model.
 
-        Returns the services ``Job``; its ``result`` holds ``JobResult.to_dict()``
-        (public only) once terminal. Use for ``execution_mode`` ``background``."""
+        The job's ``result`` holds the PUBLIC ``PublicJobResult.to_dict()`` once
+        terminal. Use for ``execution_mode`` ``background``."""
         jobs = self._ensure_jobs()
 
         def work(_job):
-            result = self.run(cap_id, runtime, target_or_finding=target_or_finding,
-                              credential_ref=credential_ref, inputs=inputs,
-                              engagement_id=engagement_id,
-                              confirm_destructive=confirm_destructive)
-            return result.to_dict()
+            return self.run(cap_id, runtime, target_or_finding=target_or_finding,
+                            credential_ref=credential_ref, inputs=inputs,
+                            engagement_id=engagement_id,
+                            confirm_destructive=confirm_destructive,
+                            approval_id=approval_id).to_dict()
 
         return jobs.submit(cap_id, work)
 
     # -- private-store lifecycle (broker-owned) -----------------------------
     def private(self, job_id: str) -> Any:
-        """Fetch a tracked job's out-of-band private products (never serialized)."""
+        """Privileged retrieval of a tracked job's out-of-band private products."""
         with self._lock:
             result = self._tracked.get(job_id)
         return result.private if result is not None else None
 
     def release(self, job_id: str) -> None:
-        """Release one job's private products and stop tracking it."""
         with self._lock:
             result = self._tracked.pop(job_id, None)
         if result is not None:
@@ -161,89 +263,30 @@ class ExecutionBroker:
         with self._lock:
             return list(self._tracked)
 
-    # -- gates --------------------------------------------------------------
-    def _gate(self, spec, runtime, engagement_id, target_or_finding,
-              credential_ref, confirm_destructive) -> BrokerDecision:
+    # -- gate helpers -------------------------------------------------------
+    @staticmethod
+    def _is_mutating(spec) -> bool:
         meta = spec.metadata or {}
-        # 1. destructive posture (static). Module posture is unknown at describe
-        #    time (None) -> only a KNOWN-True posture gates here.
-        if (meta.get("destructive") is True or meta.get("mutating") is True) \
-                and not confirm_destructive:
-            return BrokerDecision(False, "destructive_unconfirmed")
-        # 2. validation authorizer (technique world)
-        if spec.surface_kind == "technique":
-            if self._authorizer_verdict(runtime, spec) == "denied":
-                return BrokerDecision(False, "authorizer_denied")
-        # 3. engagement policy (opt-in)
-        if (self.policy is not None and getattr(self.policy, "enforce", False)
-                and engagement_id):
-            from purplesploit.core.policy import PolicyViolation
-            request = self._execution_request(spec, engagement_id,
-                                              target_or_finding, credential_ref)
-            targets = self._targets(spec, target_or_finding, credential_ref)
-            try:
-                decision = self.policy.authorize(request, targets=targets, reserve=True)
-            except PolicyViolation as exc:
-                return BrokerDecision(False, "policy_denied", code=exc.code)
-            return BrokerDecision(True, "authorized",
-                                  reservation=decision.get("reservation"),
-                                  engagement_id=engagement_id)
-        return BrokerDecision(True, "authorized")
+        return meta.get("destructive") is True or meta.get("mutating") is True
 
     @staticmethod
     def _authorizer_verdict(runtime, spec) -> str:
+        """HIGH-1: an EXPLICIT authorizer is required for brokered technique runs;
+        only ``approved``/``not_required`` pass; everything else is DENIED."""
         authorizer = getattr(runtime, "authorizer", None)
         if authorizer is None:
-            from purplesploit.validation.executors.base import AuthorizedLabProvider
-            authorized = getattr(runtime.validation_config, "authorized", True)
-            authorizer = AuthorizedLabProvider(
-                True if authorized is None else bool(authorized))
+            return "authorizer_required"
         try:
-            return authorizer.authorize(
+            verdict = authorizer.authorize(
                 spec.id, {"capability": spec.id, "class": spec.category})
         except Exception:
-            return "denied"            # fail closed on a misbehaving authorizer
+            return "authorizer_denied"
+        return "allowed" if verdict in ("approved", "not_required") else "authorizer_denied"
 
-    def _execution_request(self, spec, engagement_id, target_or_finding, credential_ref):
-        from purplesploit.core.execution import ExecutionRequest
-        meta = spec.metadata or {}
-        module_path = meta.get("module_path") if spec.surface_kind == "module" else spec.id
-        options: dict[str, Any] = {}
-        if isinstance(credential_ref, dict):
-            if credential_ref.get("domain"):
-                options["DOMAIN"] = credential_ref["domain"]
-            if credential_ref.get("dc_ip") or credential_ref.get("dcip"):
-                options["DC_IP"] = credential_ref.get("dc_ip") or credential_ref.get("dcip")
-        return ExecutionRequest(
-            module_path=str(module_path or spec.id),
-            operation_name=None,
-            options=options,
-            engagement_id=engagement_id,
-            targets=self._targets(spec, target_or_finding, credential_ref),
-        )
-
-    @staticmethod
-    def _targets(spec, target_or_finding, credential_ref) -> list[str]:
-        targets: list[str] = []
-        tof = target_or_finding
-        if isinstance(tof, dict):
-            for key in ("ip", "url", "host", "target", "name"):
-                value = tof.get(key)
-                if value:
-                    targets.append(str(value))
-        elif isinstance(tof, str) and tof.strip():
-            targets.append(tof.strip())
-        host = getattr(tof, "host", None)
-        if host:
-            targets.append(str(host))
-        # de-duplicate, preserve order
-        return list(dict.fromkeys(t for t in targets if t))
-
-    def _apply_destructive(self, spec, runtime, confirm_destructive) -> Runtime:
-        """When the operator confirmed a destructive/mutating TECHNIQUE, lift
-        ``allow_destructive`` on a per-run config copy so the engine's own
-        fail-closed confirmer can proceed. The shared base config is untouched."""
-        if not confirm_destructive or spec.surface_kind != "technique":
+    def _apply_destructive(self, spec, runtime, confirmed) -> Runtime:
+        """Lift ``allow_destructive`` for THIS run only, and only when the operator
+        confirmed AND the static posture is actually mutating/destructive (HIGH-2)."""
+        if not confirmed or spec.surface_kind != "technique" or not self._is_mutating(spec):
             return runtime
         config = getattr(runtime, "validation_config", None)
         if config is None or getattr(config, "allow_destructive", False):
@@ -254,31 +297,194 @@ class ExecutionBroker:
             return runtime
         return dataclasses.replace(runtime, validation_config=new_config)
 
-    # -- result builders (secret-free) --------------------------------------
-    def _denied(self, spec, decision: BrokerDecision) -> JobResult:
-        public = {"capability_id": spec.id, "status": "incomplete",
+    def _authorize_policy(self, spec, prepared, runtime, engagement_id,
+                          target_or_finding, credential_ref, inputs,
+                          approval_id) -> BrokerDecision:
+        # BLOCKER-1: policy is skipped ONLY when explicitly disabled/absent by
+        # configuration. When enforcing, EVERY run is authorized -- a missing
+        # engagement_id fails closed via the policy's own missing_engagement.
+        if self.policy is None or not getattr(self.policy, "enforce", False):
+            return BrokerDecision(True, "authorized")
+        from purplesploit.core.policy import PolicyViolation
+        targets = self._effective_targets(spec, prepared, runtime, target_or_finding,
+                                          credential_ref, inputs)
+        request = self._execution_request(spec, engagement_id, credential_ref,
+                                          inputs, approval_id, targets)
+        try:
+            result = self.policy.authorize(request, targets=targets, reserve=True)
+        except PolicyViolation as exc:
+            return BrokerDecision(False, "policy_denied", code=exc.code)
+        return BrokerDecision(True, "authorized",
+                              reservation=result.get("reservation"),
+                              engagement_id=engagement_id)
+
+    def _execution_request(self, spec, engagement_id, credential_ref, inputs,
+                           approval_id, targets):
+        from purplesploit.core.execution import ExecutionRequest
+        meta = spec.metadata or {}
+        module_path = meta.get("module_path") if spec.surface_kind == "module" else spec.id
+        options: dict[str, Any] = {}
+        for key, value in (inputs or {}).items():
+            if str(key).upper() in TARGET_KEYS and value not in (None, ""):
+                options[str(key).upper()] = value
+        if isinstance(credential_ref, dict):
+            if credential_ref.get("domain"):
+                options.setdefault("DOMAIN", credential_ref["domain"])
+            dcip = credential_ref.get("dc_ip") or credential_ref.get("dcip")
+            if dcip:
+                options.setdefault("DC_IP", dcip)
+        side_effects = []
+        if meta.get("destructive") is True:
+            side_effects.append("destructive")
+        if meta.get("mutating") is True:
+            side_effects.append("mutating")
+        return ExecutionRequest(
+            module_path=str(module_path or spec.id),
+            operation_name=None,
+            options=options,
+            engagement_id=engagement_id,
+            targets=list(targets),
+            action_risk=self._risk(spec),
+            side_effects=side_effects,
+            approval_id=approval_id,
+        )
+
+    @staticmethod
+    def _risk(spec) -> Optional[str]:
+        meta = spec.metadata or {}
+        if meta.get("destructive") is True:
+            return _RISK_DESTRUCTIVE
+        if meta.get("mutating") is True:
+            return _RISK_MUTATING
+        return None                    # name heuristic applies as a floor
+
+    # -- effective targets (BLOCKER-2) --------------------------------------
+    def _effective_targets(self, spec, prepared, runtime, target_or_finding,
+                           credential_ref, inputs) -> list[str]:
+        targets: list[str] = []
+
+        def add(value):
+            for item in self._split(value):
+                if item:
+                    targets.append(item)
+
+        for item in self._context_targets(target_or_finding):
+            add(item)
+        if isinstance(credential_ref, dict):
+            for key in ("dc_ip", "dcip", "domain"):
+                if credential_ref.get(key):
+                    add(credential_ref[key])
+        inputs = inputs or {}
+        if spec.surface_kind == "module":
+            for key, value in inputs.items():
+                if str(key).upper() in TARGET_KEYS and value not in (None, ""):
+                    add(value)
+            for param in prepared.schema():
+                if param.name.upper() in TARGET_KEYS and param.default not in (None, ""):
+                    add(param.default)
+        else:
+            config = getattr(runtime, "validation_config", None)
+            for attr in ("dc_ip", "domain"):
+                value = getattr(config, attr, None)
+                if value:
+                    add(value)
+            for param in prepared.schema():
+                if param.kind in _TARGET_PARAM_KINDS:
+                    value = inputs.get(param.name)
+                    if value in (None, ""):
+                        value = param.default
+                    if value not in (None, ""):
+                        add(value)
+        return list(dict.fromkeys(str(t) for t in targets if t))
+
+    def _target_conflict(self, spec, prepared, target_or_finding, inputs) -> bool:
+        """True when a submitted PRIMARY target disagrees with the authorized target
+        context (both present, disjoint host sets) -- authorize-one / run-another."""
+        inputs = inputs or {}
+        context = {self._host_of(t) for t in self._context_targets(target_or_finding)}
+        context.discard("")
+        if not context:
+            return False
+        submitted: set[str] = set()
+        if spec.surface_kind == "module":
+            for key, value in inputs.items():
+                if str(key).upper() in _PRIMARY_TARGET_KEYS and value not in (None, ""):
+                    submitted.update(self._host_of(v) for v in self._split(value))
+        else:
+            for param in prepared.schema():
+                if param.kind in _TARGET_PARAM_KINDS:
+                    value = inputs.get(param.name)
+                    if value not in (None, ""):
+                        submitted.add(self._host_of(value))
+        submitted.discard("")
+        if not submitted:
+            return False
+        return context.isdisjoint(submitted)
+
+    @staticmethod
+    def _context_targets(target_or_finding) -> list[str]:
+        out: list[str] = []
+        tof = target_or_finding
+        if isinstance(tof, dict):
+            for key in ("ip", "url", "host", "target", "name"):
+                if tof.get(key):
+                    out.append(str(tof[key]))
+        elif isinstance(tof, str) and tof.strip():
+            out.append(tof.strip())
+        host = getattr(tof, "host", None)
+        if host:
+            out.append(str(host))
+        return out
+
+    @staticmethod
+    def _split(value) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple)):
+            return [str(x) for x in value if x not in (None, "")]
+        return [item for item in re.split(r"[\s,]+", str(value)) if item]
+
+    @staticmethod
+    def _host_of(value) -> str:
+        s = str(value).strip().lower().rstrip(".")
+        if "://" in s:
+            try:
+                return urlsplit(s).hostname or s
+            except ValueError:
+                return s
+        head, sep, tail = s.partition(":")
+        if sep and tail.isdigit():
+            return head
+        return s
+
+    # -- result builders (PUBLIC-only, secret-free) -------------------------
+    def _denied(self, spec, decision: BrokerDecision) -> PublicJobResult:
+        result = {"capability_id": spec.id, "status": "incomplete",
                   "allowed": False, "reason": decision.reason}
         if decision.code:
-            public["code"] = decision.code
-        return make_job_result(spec.id, spec.surface_kind, "incomplete",
-                               public=public, private=None)
+            result["code"] = decision.code
+        return PublicJobResult(spec.id, spec.surface_kind, "incomplete",
+                               uuid4().hex, result)
 
     def _coded(self, cap_id: str, surface_kind: str, status: str,
-               error_code: str, detail: Optional[str] = None) -> JobResult:
-        public = {"capability_id": cap_id, "status": status, "error_code": error_code}
+               error_code: str, detail: Optional[str] = None) -> PublicJobResult:
+        result = {"capability_id": cap_id, "status": status, "error_code": error_code}
         if detail:
-            public["detail"] = detail
-        return make_job_result(cap_id, surface_kind or "", status,
-                               public=public, private=None)
+            result["detail"] = detail
+        return PublicJobResult(cap_id, surface_kind or "", status, uuid4().hex, result)
 
     # -- helpers ------------------------------------------------------------
     def _track(self, result: JobResult) -> None:
         with self._lock:
             self._tracked[result.job_id] = result
 
-    def _release_reservation(self, decision: BrokerDecision) -> None:
-        if self.policy is not None:
+    def _safe_release(self, decision: Optional[BrokerDecision]) -> None:
+        if (decision is None or decision.reservation is None or self.policy is None):
+            return
+        try:
             self.policy.release(decision.engagement_id, decision.reservation)
+        except Exception:                                 # cleanup must never raise
+            pass
 
     def _ensure_jobs(self):
         if self._jobs is None:
