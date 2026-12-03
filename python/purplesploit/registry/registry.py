@@ -11,7 +11,7 @@ shared mutable state.
 """
 from __future__ import annotations
 
-from typing import Iterator, Optional
+from typing import Iterator
 
 from .spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
                    Runtime, CapabilityNotFound, DuplicateCapability)
@@ -79,17 +79,7 @@ class CapabilityRegistry:
                 target_or_finding=None, credential_ref=None) -> PreparedCapability:
         return self.provider(cap_id).prepare(runtime, target_or_finding, credential_ref)
 
-
-# A process-wide default registry is convenient for surfaces, but is NOT created
-# at import time with any runtime bound -- call build_default_registry(framework)
-# explicitly so there is no import-time global wiring (plan: avoid import cycles
-# via an explicit composition-root factory).
-_DEFAULT: Optional[CapabilityRegistry] = None
-
-
-def get_default_registry() -> CapabilityRegistry:
-    """Return the process-wide registry, creating an EMPTY one on first use."""
-    global _DEFAULT
-    if _DEFAULT is None:
-        _DEFAULT = CapabilityRegistry()
-    return _DEFAULT
+# NOTE (MEDIUM-2): there is deliberately NO import-time process-global registry.
+# Surfaces build one explicitly via ``loader.build_registry(framework)`` (the
+# composition root), so there is no empty-global / dangling-reference hazard and
+# no import-time wiring.

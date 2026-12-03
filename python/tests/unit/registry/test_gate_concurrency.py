@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import threading
 
-from purplesploit.registry import CapabilityRegistry
+import pytest
+
+from purplesploit.registry import CapabilityRegistry, ReplayError
 from purplesploit.registry.adapters import ModuleCapabilityAdapter
 
-from ._helpers import make_framework, make_runtime, ContextEchoModule
+from ._helpers import make_framework, make_runtime, ContextEchoModule, SliceEnumModule
 from purplesploit.core.session import Session
 
 
@@ -76,3 +78,45 @@ def test_shared_global_session_would_cross_contaminate():
     t1.start(); t2.start(); t1.join(); t2.join()
     # Both readers see the SAME (last-written) target -> contamination.
     assert len(set(seen.values())) == 1
+
+
+# -- HIGH-3: one-shot lifecycle --------------------------------------------------
+def _prepared(tmp_path):
+    fw = make_framework(tmp_path)
+    fw.register_module("test/slice_enum", SliceEnumModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter("test/slice_enum", SliceEnumModule))
+    return reg.prepare("module/test/slice_enum", make_runtime(framework=fw))
+
+
+def test_sequential_replay_raises(tmp_path):
+    prepared = _prepared(tmp_path)
+    first = prepared.submit({"RHOST": "10.0.0.1"})
+    assert first.status == "success"
+    with pytest.raises(ReplayError):
+        prepared.submit({"RHOST": "10.0.0.1"})
+
+
+def test_concurrent_replay_claims_exactly_once(tmp_path):
+    prepared = _prepared(tmp_path)
+    barrier = threading.Barrier(6)
+    outcomes = {"ok": 0, "replay": 0}
+    lock = threading.Lock()
+
+    def worker():
+        barrier.wait()
+        try:
+            prepared.submit({"RHOST": "10.0.0.1"})
+            with lock:
+                outcomes["ok"] += 1
+        except ReplayError:
+            with lock:
+                outcomes["replay"] += 1
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert outcomes["ok"] == 1          # exactly one submit executed
+    assert outcomes["replay"] == 5      # all others rejected

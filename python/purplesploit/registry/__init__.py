@@ -17,10 +17,10 @@ Public API::
 from .schema import (CanonicalParamSpec, CANONICAL_KINDS, from_module_option,
                      from_validation_paramspec, is_secret_name,
                      SOURCE_MODULE, SOURCE_VALIDATION, SOURCE_ARANUM)
-from .spec import (CapabilitySpec, PreparedCapability, JobResult, Runtime,
-                   CapabilityProvider, RegistryError, CapabilityNotFound,
-                   DuplicateCapability, InputValidationError)
-from .registry import CapabilityRegistry, get_default_registry
+from .spec import (CapabilitySpec, PreparedCapability, JobResult, make_job_result,
+                   Runtime, CapabilityProvider, RegistryError, CapabilityNotFound,
+                   DuplicateCapability, InputValidationError, ReplayError)
+from .registry import CapabilityRegistry
 from .loader import (build_registry, register_validation_executors,
                      register_framework_modules, register_aranum_spike)
 from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
@@ -32,13 +32,13 @@ __all__ = [
     "from_validation_paramspec", "is_secret_name",
     "SOURCE_MODULE", "SOURCE_VALIDATION", "SOURCE_ARANUM",
     # lifecycle
-    "CapabilitySpec", "PreparedCapability", "JobResult", "Runtime",
-    "CapabilityProvider",
+    "CapabilitySpec", "PreparedCapability", "JobResult", "make_job_result",
+    "Runtime", "CapabilityProvider",
     # registry
-    "CapabilityRegistry", "get_default_registry",
+    "CapabilityRegistry",
     # errors
     "RegistryError", "CapabilityNotFound", "DuplicateCapability",
-    "InputValidationError",
+    "InputValidationError", "ReplayError",
     # loader
     "build_registry", "register_validation_executors",
     "register_framework_modules", "register_aranum_spike",

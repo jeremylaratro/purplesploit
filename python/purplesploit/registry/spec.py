@@ -19,7 +19,9 @@ executor reveals/capabilities/teardown, raw module stdout/stderr -- live on
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any, Callable, Optional
+from uuid import uuid4
 
 
 # ------------------------------------------------------------------ errors
@@ -37,6 +39,10 @@ class DuplicateCapability(RegistryError):
 
 class InputValidationError(RegistryError):
     """Submitted inputs failed validation against the bound schema."""
+
+
+class ReplayError(RegistryError):
+    """A PreparedCapability was submitted more than once (one-shot lifecycle)."""
 
 
 # ------------------------------------------------------------------ runtime
@@ -92,35 +98,81 @@ class CapabilitySpec:
         }
 
 
+# ------------------------------------------------------------------ private store
+class _PrivateStore:
+    """Out-of-band store for the secret-bearing products of a job, keyed by job id.
+
+    HIGH-4: private products are NOT kept as a field on the object handed to
+    surfaces, so ``dataclasses.asdict`` / ``vars`` / a web encoder traversing the
+    returned DTO can never reach them. A caller that legitimately needs the
+    private products fetches them by job id via :meth:`JobResult.private`.
+    """
+
+    def __init__(self) -> None:
+        self._data: dict[str, Any] = {}
+        self._lock = Lock()
+
+    def put(self, job_id: str, value: Any) -> None:
+        with self._lock:
+            self._data[job_id] = value
+
+    def get(self, job_id: str) -> Any:
+        with self._lock:
+            return self._data.get(job_id)
+
+    def release(self, job_id: str) -> None:
+        with self._lock:
+            self._data.pop(job_id, None)
+
+
+_PRIVATE_STORE = _PrivateStore()
+
+
 # ------------------------------------------------------------------ result envelope
 @dataclass
 class JobResult:
-    """Typed PUBLIC job/result envelope returned by ``submit``.
+    """PUBLIC-ONLY job/result envelope returned by ``submit`` (HIGH-4).
 
-    ``public`` is the ONLY serializable payload: a validation ``proof.v1``
-    receipt, or a module/aranum public projection. ``_private`` holds the
-    secret-bearing products by reference (a :class:`ComposableResult` with
-    reveals/capabilities/teardown, a raw module result dict, ...). ``to_dict``
-    NEVER serializes ``_private`` -- that is the proof/gate boundary in code.
+    Carries ONLY public fields -- no private member exists on the object, so any
+    generic serialization (``to_dict``, ``dataclasses.asdict``, ``vars``, a web
+    encoder) is safe by construction. ``public`` is a sanitized projection: a
+    scrubbed ``proof.v1`` receipt view, or a module/aranum public projection. The
+    secret-bearing products (``ComposableResult`` with reveals/capabilities/
+    teardown, the raw module result dict, aranum argv) live out-of-band in
+    :data:`_PRIVATE_STORE`, reachable only via :meth:`private` by job id.
     """
     capability_id: str
     surface_kind: str
     status: str                            # 'complete'|'incomplete'|'success'|'failed'|'error'|'running'
     public: dict = field(default_factory=dict)
-    _private: Any = field(default=None, repr=False)
+    job_id: str = ""
 
     @property
     def private(self) -> Any:
-        """By-reference access to the private products (never serialized)."""
-        return self._private
+        """Fetch the out-of-band private products (never a field on this object)."""
+        return _PRIVATE_STORE.get(self.job_id)
+
+    def release_private(self) -> None:
+        _PRIVATE_STORE.release(self.job_id)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "capability_id": self.capability_id,
             "surface_kind": self.surface_kind,
             "status": self.status,
+            "job_id": self.job_id,
             "result": self.public,
         }
+
+
+def make_job_result(capability_id: str, surface_kind: str, status: str,
+                    public: dict, private: Any = None) -> JobResult:
+    """Construct a JobResult, stashing any private products out-of-band."""
+    job_id = uuid4().hex
+    if private is not None:
+        _PRIVATE_STORE.put(job_id, private)
+    return JobResult(capability_id=capability_id, surface_kind=surface_kind,
+                     status=status, public=public, job_id=job_id)
 
 
 # ------------------------------------------------------------------ prepared capability
@@ -136,11 +188,21 @@ class PreparedCapability:
 
     def __init__(self, spec: CapabilitySpec, bound_params: list,
                  execute_fn: Callable[[dict], JobResult],
-                 cred_requirements: tuple = ()):
+                 cred_requirements: tuple = (),
+                 prebound: Optional[dict] = None):
         self.spec = spec
         self._bound_params = list(bound_params)
         self._execute_fn = execute_fn
         self.cred_requirements = tuple(cred_requirements)
+        # Private binding map: values pre-bound from the invocation's
+        # target/credential context (BLOCKER-1/HIGH-1). Never rendered, never
+        # serialized; it only satisfies required-field validation and feeds the
+        # adapter's own execute closure where a world needs it (aranum).
+        self._prebound = dict(prebound or {})
+        # One-shot lifecycle (HIGH-3): a prepared capability may be submitted
+        # exactly once. The claim is atomic under this lock.
+        self._claim_lock = Lock()
+        self._consumed = False
 
     # -- schema introspection ------------------------------------------------
     @property
@@ -148,23 +210,44 @@ class PreparedCapability:
         return self.spec.id
 
     def schema(self) -> list:
-        """The bound canonical param specs (with defaults)."""
+        """The bound canonical param specs (PUBLIC; secret defaults suppressed)."""
         return list(self._bound_params)
 
     def schema_dicts(self) -> list[dict]:
         return [p.to_dict() for p in self._bound_params]
 
     def defaults(self) -> dict[str, Any]:
-        return {p.name: p.default for p in self._bound_params}
+        """PUBLIC defaults only -- a secret param reports ``None`` (never its value)."""
+        return {p.name: (None if p.secret else p.default) for p in self._bound_params}
 
     def required_names(self) -> list[str]:
         return [p.name for p in self._bound_params if p.required]
 
     # -- submit --------------------------------------------------------------
     def submit(self, inputs: Optional[dict] = None) -> JobResult:
-        """Validate ``inputs`` against the bound schema, then execute once."""
-        provided = self._validate(inputs or {})
+        """Validate ``inputs`` against the bound schema, then execute exactly once.
+
+        MEDIUM-1: only ``None`` is substituted with an empty mapping; falsy
+        non-None inputs (``[]``/``""``/``0``) are rejected by ``_validate``.
+        HIGH-3: after successful validation the capability is atomically claimed;
+        any later submit (sequential OR concurrent) raises :class:`ReplayError`.
+        """
+        if inputs is None:
+            inputs = {}
+        provided = self._validate(inputs)
+        with self._claim_lock:
+            if self._consumed:
+                raise ReplayError(
+                    f"{self.spec.id}: PreparedCapability already submitted (one-shot)")
+            self._consumed = True
         return self._execute_fn(provided)
+
+    def _satisfied(self, spec) -> bool:
+        """A required param is satisfied by a public default or a pre-bound value."""
+        if spec.default is not None and spec.default != "":
+            return True
+        pre = self._prebound.get(spec.name)
+        return pre is not None and pre != ""
 
     def _validate(self, inputs: dict) -> dict:
         if not isinstance(inputs, dict):
@@ -177,20 +260,22 @@ class PreparedCapability:
         provided: dict[str, Any] = {}
         for spec in self._bound_params:
             supplied = spec.name in inputs and inputs[spec.name] is not None
-            value = inputs[spec.name] if supplied else spec.default
-            if spec.required and (value is None or value == ""):
-                raise InputValidationError(f"{spec.name}: a value is required")
-            if value is not None and value != "":
-                value = self._coerce(spec, value)
+            if supplied:
+                value = self._coerce(spec, inputs[spec.name])
                 if spec.choices is not None and value not in spec.choices:
                     raise InputValidationError(
                         f"{spec.name}: must be one of {list(spec.choices)!r}")
-            if supplied:
                 provided[spec.name] = value
+            elif spec.required and not self._satisfied(spec):
+                raise InputValidationError(f"{spec.name}: a value is required")
         return provided
 
-    @staticmethod
-    def _coerce(spec, value: Any) -> Any:
+    # explicit boolean vocabulary (MEDIUM-1): never coerce an unknown string.
+    _BOOL_TRUE = frozenset({"1", "true", "yes", "on", "enabled"})
+    _BOOL_FALSE = frozenset({"0", "false", "no", "off", "disabled"})
+
+    @classmethod
+    def _coerce(cls, spec, value: Any) -> Any:
         """Light, surface-friendly coercion for the scalar kinds only."""
         try:
             if spec.kind == "int":
@@ -203,7 +288,13 @@ class PreparedCapability:
             if spec.kind == "bool":
                 if isinstance(value, bool):
                     return value
-                return str(value).strip().lower() in {"1", "true", "yes", "on", "enabled"}
+                token = str(value).strip().lower()
+                if token in cls._BOOL_TRUE:
+                    return True
+                if token in cls._BOOL_FALSE:
+                    return False
+                raise InputValidationError(
+                    f"{spec.name}: not a recognized boolean value")
         except (TypeError, ValueError) as exc:
             raise InputValidationError(f"{spec.name}: {exc}") from exc
         return value

@@ -56,22 +56,53 @@ forms (`str,int,bool,path,url,ip,port,list`) and the validation semantic kinds
 
 ## PUBLIC / PRIVATE boundary (enforced in code — do not bypass)
 
-`JobResult.to_dict()` is the ONLY serialization path a surface uses; it emits
-ONLY `public`. Secret products live on `JobResult._private` (`.private`) and are
-NEVER serialized.
+Hardened after independent review (2 BLOCKER + 4 HIGH + 2 MEDIUM). The envelope
+handed to surfaces (`JobResult`) has **NO private member** — private products are
+stored out-of-band in a process `_PrivateStore` keyed by `job_id`, reachable only
+via `JobResult.private` (HIGH-4). So `to_dict()`, `dataclasses.asdict`, `vars`,
+and web encoders are all safe by construction, not just the blessed path.
 
 - **technique**: adapter calls `ValidationExecutor.run_composable` (NEVER
-  `execute`); extracts ONLY the public `receipt` into `public`. The whole
-  `ComposableResult` (reveals/capabilities/teardown) is `_private`.
-- **module**: adapter emits a fixed typed projection (`success, outcome,
-  exit_code, tool, command[redacted], error[scrubbed], observation_count,
-  artifact_refs, timestamps`). Raw `stdout/stderr/output/data/raw_result/parsed`
-  and observation bodies stay `_private`. A NEW secret in plain stdout therefore
-  cannot reach a surface (the framework redactor only knows sensitive NAMES).
+  `execute`), wrapped in try/except (exception text stays private). The public
+  payload is a **sanitized receipt projection**, not the raw receipt: technique/
+  class/terminal_kind/mutating come from the executor CLASS; identity is reduced
+  to an allowlist of scalar fields; errors collapse to controlled codes
+  (`error_codes`); step names are private (only `steps_ok` bools + `step_count`).
+  The whole `ComposableResult` (receipt + reveals/capabilities/teardown) is
+  private (HIGH-2).
+- **module**: the public projection exposes ONLY fixed enums/numbers + an OPAQUE
+  `error_code` + validated ISO timestamps: `{capability_id, success, outcome(enum),
+  exit_code(int|None), observation_count, error_code, started_at, finished_at}`.
+  Every module-controlled string — `stdout/stderr/output/data`, `argv_display`,
+  `tool`, artifact paths, framework `error`, exception text, observation bodies —
+  stays private (BLOCKER-2). Allowlisting keys was not enough; a module controls
+  its result VALUES.
+- **secret inputs/defaults**: `CanonicalParamSpec` forces a secret param's PUBLIC
+  default to `None` (BLOCKER-1) — a persisted secret option default or a
+  credential-derived value never appears in `schema_dicts()`/`defaults()`/a form.
+  The real pre-bound value lives in a private binding map on `PreparedCapability`;
+  the public spec shows only `resolved=True`.
 
-Freeze-gate tests prove both (sentinel absent from public, present privately) and
-that two concurrent module runs with distinct target/credential refs do not
-cross-contaminate (`tests/unit/registry/test_gate_*`).
+Freeze-gate tests (`tests/unit/registry/test_gate_*`, `test_review_fixes.py`)
+prove absence-from-public + presence-privately for: executor reveal, module
+stdout, module exec-fields (argv/tool/artifact/error), exception text, secret
+defaults, credential password in a form, executor receipt errors/identity, and
+generic serialization (asdict/vars); plus two-concurrent-run isolation and the
+one-shot replay guard.
+
+## One-shot lifecycle + input validation
+
+A `PreparedCapability` is submit-once (HIGH-3): after successful input validation
+the capability is atomically claimed under a lock; any later submit (sequential
+OR concurrent) raises `ReplayError`. `submit(None)` means "no inputs"; a falsy
+non-`None` argument (`[]`/`""`/`0`) is rejected, and booleans accept only an
+explicit true/false vocabulary (MEDIUM-1). Required fields are satisfied by a
+public default OR a private pre-bound context value (HIGH-1), so a module with
+required `RHOST`/`USERNAME` validates under `submit({})` when a target+credential
+were supplied to `prepare()`.
+
+There is NO import-time process-global registry (MEDIUM-2): build one explicitly
+via `loader.build_registry(framework)` (the composition root).
 
 ## Per-invocation session isolation (module world)
 
@@ -86,10 +117,12 @@ options so context auto-population cannot overwrite them.
 - **S2a (shared cred resolver + job protocol):** `credential_ref` is currently a
   plain dict merged per world. A shared resolver should produce that dict (and a
   `Credential`-like handle) and feed `Runtime`. `JobResult` is the seed of the
-  job protocol: it already splits public/private and serializes only `public`;
+  job protocol: a public-only DTO + `job_id`, with private products held
+  out-of-band keyed by `job_id` (`JobResult.private`, `release_private()`).
   `status` values are `complete|incomplete|success|failed|error|running`.
   Background/interactive_tty execution modes are described but S1 runs `sync`
-  inline — the broker owns real background/job scheduling.
+  inline — the broker owns real background/job scheduling AND the lifecycle of
+  the private store (the S1 store is a simple in-process dict with no eviction).
 - **S3/S4:** drive the registry via `purplesploit/registry/drivers.py`
   (`RegistryDriver` + `render_{cli,tui,web}_*`). A surface renders `schema()` as a
   param/cred form and shows only `JobResult.to_dict()`.
@@ -105,14 +138,22 @@ options so context auto-population cannot overwrite them.
    S5 should treat the aranum enum as an orchestration SOURCE feeding the
    registry (hybrid discover), not an ordinary leaf whose submit returns an
    inline result. (Spike: `adapters/aranum_spike.py`, throwaway.)
-2. **Module `error` is the one free-text public field.** It is framework-generated
-   and scrubbed of the invocation's known secret values, but a module that puts a
-   brand-new secret into `error` (not stdout) would surface it. Convention: raw
-   output belongs in stdout/data (private), not `error`. S2a's broker may want a
-   stricter error allowlist.
-3. **Module public projection is minimal by design.** Structured results
-   (parsed hosts/shares/findings) are private. Surfaces that need to render them
-   must consume observations through a redaction-aware channel S2a provides — the
-   registry does not expose observation bodies publicly.
+2. **Module public projection is intentionally minimal.** After BLOCKER-2 the
+   public module envelope carries NO module-controlled string at all — not even a
+   framework `error` (opaque `error_code` only). Structured results (parsed
+   hosts/shares/findings), argv, tool, and artifact paths are private. Surfaces
+   that need to render them must consume them through a redaction-aware,
+   framework-OWNED typed execution record that S2a provides with provenance — the
+   registry will not surface `result["execution"]` verbatim.
+3. **Pre-existing CORE issue to flag (NOT fixed here — later sprint):**
+   `validation/proof.py` (`build_receipt`, ~L194) serializes receipt `errors`
+   strings and identity fields VERBATIM into the on-disk `proof.v1` receipt. The
+   registry adapter now sanitizes these for the PUBLIC envelope, but the receipt
+   artifact itself (and `ComposableResult.receipt`) still contains verbatim
+   free-text. A core sprint should make the receipt builder intrinsically
+   secret-free (controlled error codes + allowlisted identity at the source).
 4. **Validation params need ctx+finding; describe() is param-less** for both
    non-aranum worlds. Surfaces must call `prepare()` to get a renderable form.
+5. **aranum spike `summary` is free-text** from the (injected/real) runner. The
+   throwaway spike surfaces it as-is; S5 vendoring should treat the aranum run
+   output as private and derive a controlled public summary.

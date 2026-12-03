@@ -4,16 +4,16 @@ The adapter ADAPTS -- it never rewrites module logic. ``submit`` routes to the
 framework's ``run_module`` / ``run_operation`` (the same pipeline the console
 uses). Two boundaries the plan fixed (REVIEW ROUND 2) live here:
 
-* **Typed PUBLIC projection (HIGH-2).** ``BaseModule.run`` returns an arbitrary
-  dict and external modules return raw stdout/stderr; the framework redactor
-  only knows sensitive field NAMES + known input values, so a NEW secret printed
-  to ordinary stdout would otherwise stay public. The adapter emits a fixed,
-  typed projection (``_project_module_result``) that EXCLUDES every raw stream /
-  parsed payload / observation body; those stay on ``JobResult._private`` by
-  reference. The one free-text field kept, ``error``, is framework-generated and
-  is additionally scrubbed of the invocation's known secret values.
+* **Typed PUBLIC projection (BLOCKER-2).** A module controls its own result
+  VALUES (``BaseModule.run`` returns an arbitrary dict; external modules fill
+  ``execution.argv_display``/``tool``/artifacts and the framework copies a
+  module-provided ``error``). Allowlisting KEYS is not enough. The public
+  projection (``_project_module_result``) exposes ONLY fixed enums/numbers,
+  validated timestamps, and an OPAQUE error code; every module-provided string
+  (error, exception text, argv, tool, artifact paths, stdout/stderr/output/data,
+  observation bodies) stays PRIVATE, out-of-band in the job's private store.
 
-* **Per-invocation session isolation (HIGH-3).** ``Framework`` owns one mutable
+* **Per-invocation session isolation.** ``Framework`` owns one mutable
   ``Session`` and every run auto-populates target/credential from it.
   ``prepare`` yields a per-invocation Framework VIEW (``_make_framework_view``)
   with its OWN fresh ``Session`` carrying only this invocation's target +
@@ -23,12 +23,13 @@ uses). Two boundaries the plan fixed (REVIEW ROUND 2) live here:
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from threading import RLock
 from typing import Any, Optional
 
-from ..schema import from_module_option, is_secret_name
+from ..schema import from_module_option
 from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
-                    JobResult, Runtime, RegistryError)
+                    JobResult, Runtime, RegistryError, make_job_result)
 
 
 # Public projection allowlist: ONLY these keys from a completed module result are
@@ -63,64 +64,104 @@ def _make_framework_view(framework, target: Optional[dict],
     return view
 
 
-def _secret_values(credential: Optional[dict], provided: dict) -> list[str]:
-    """Concrete secret strings for this invocation (credential + secret inputs)."""
-    out: list[str] = []
-    if credential:
-        for key in ("password", "hash", "nt_hash", "aes_key"):
-            val = credential.get(key)
-            if val:
-                out.append(str(val))
-    for name, value in provided.items():
-        if value and is_secret_name(name):
-            out.append(str(value))
-    return [s for s in out if s]
+# BLOCKER-2: a module controls its own result VALUES (BaseModule.run returns an
+# arbitrary dict; ExternalToolModule fills execution.argv_display/tool/artifacts
+# and the framework copies a module-provided `error`). Allowlisting KEYS is not
+# enough -- a NEW recovered secret in any of those strings would leak. The public
+# projection therefore exposes ONLY fixed enums / numbers / validated timestamps
+# and an OPAQUE error CODE. Every module-provided string (error, argv_display,
+# tool, artifact paths, stdout/stderr/output/data, observation bodies, exception
+# text) stays PRIVATE.
+_ALLOWED_OUTCOMES = frozenset({
+    "success", "failed", "timed_out", "cancelled", "running", "rejected", "error",
+})
+_ERROR_CODE_BY_OUTCOME = {
+    "failed": "module_failed", "timed_out": "module_timeout",
+    "cancelled": "module_cancelled", "rejected": "module_rejected",
+    "error": "module_error", "unknown": "module_error",
+}
+_MODULE_STATUS = {
+    "success": "success", "running": "running", "cancelled": "failed",
+    "timed_out": "failed", "failed": "failed", "error": "error",
+    "rejected": "failed", "unknown": "failed",
+}
 
 
-def _scrub(text: Optional[str], secrets: list[str]) -> Optional[str]:
-    if not text or not secrets:
-        return text
-    out = str(text)
-    for secret in secrets:
-        if secret:
-            out = out.replace(secret, "[redacted]")
-    return out
+def _iso_or_none(value: Any) -> Optional[str]:
+    """Return ``value`` only if it is a valid ISO-8601 timestamp, else ``None``.
+
+    Prevents a module injecting a secret as a fake ``started_at``/``finished_at``.
+    """
+    if not isinstance(value, str):
+        return None
+    from datetime import datetime
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
 
 
-def _project_module_result(cap_id: str, result: dict,
-                           secrets: list[str]) -> dict:
+def _project_module_result(cap_id: str, result: dict) -> dict:
     """Fixed, typed PUBLIC projection of a module run (the leak boundary).
 
-    Raw streams and parsed payloads are deliberately absent. ``error`` is the
-    only free-text field; it is framework-generated and scrubbed of known
-    secrets. Observations are reported by COUNT only; their bodies stay private.
+    No module-controlled string is surfaced: outcome is validated against a fixed
+    enum, exit_code is coerced to int-or-None, the error is an OPAQUE code, and
+    timestamps are validated. The full raw result (with all strings) stays private.
     """
-    execution = result.get("execution") or {}
-    observations = result.get("observations") or []
+    execution = result.get("execution") if isinstance(result.get("execution"), dict) else {}
+    raw_outcome = execution.get("outcome")
+    outcome = raw_outcome if raw_outcome in _ALLOWED_OUTCOMES else "unknown"
+    success = bool(result.get("success", False))
+    raw_exit = execution.get("exit_code")
+    exit_code = raw_exit if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+    observations = result.get("observations")
+    obs_count = len(observations) if isinstance(observations, list) else 0
     return {
         "capability_id": cap_id,
-        "success": bool(result.get("success", False)),
-        "outcome": execution.get("outcome"),
-        "exit_code": execution.get("exit_code"),
-        "tool": execution.get("tool"),
-        "command": list(execution.get("argv_display") or []),  # already redacted
-        "error": _scrub(result.get("error") or execution.get("error"), secrets),
-        "observation_count": len(observations) if isinstance(observations, list) else 0,
-        "artifact_refs": list(execution.get("artifacts") or []),  # paths, not content
-        "started_at": execution.get("started_at"),
-        "finished_at": execution.get("finished_at"),
+        "success": success,
+        "outcome": outcome,                 # fixed enum (else 'unknown')
+        "exit_code": exit_code,             # int or None
+        "observation_count": obs_count,     # number only; bodies are private
+        "error_code": None if success else _ERROR_CODE_BY_OUTCOME.get(outcome, "module_error"),
+        "started_at": _iso_or_none(execution.get("started_at")),
+        "finished_at": _iso_or_none(execution.get("finished_at")),
     }
 
 
-_MODULE_STATUS = {
-    "success": "success",
-    "running": "running",
-    "cancelled": "failed",
-    "timed_out": "failed",
-    "failed": "failed",
-    "error": "error",
-    "rejected": "failed",
-}
+def _error_envelope(cap_id: str, outcome: str, error_code: str) -> dict:
+    return {"capability_id": cap_id, "success": False, "outcome": outcome,
+            "exit_code": None, "observation_count": 0, "error_code": error_code,
+            "started_at": None, "finished_at": None}
+
+
+# Target context -> module option names (mirrors BaseModule.auto_set_from_context).
+_CRED_OPTION_MAP = {"username": "USERNAME", "password": "PASSWORD",
+                    "domain": "DOMAIN", "dcip": "DCIP", "dns": "DNS", "hash": "HASH"}
+
+
+def _prebound_context(module, target: Optional[dict],
+                      credential: Optional[dict]) -> dict:
+    """What auto_set_from_context WOULD populate from this invocation's context.
+
+    Used to satisfy required-field validation (HIGH-1) and to drive the public
+    'resolved' indicator -- never to publish a value.
+    """
+    options = getattr(module, "options", {})
+    pre: dict[str, Any] = {}
+    if target:
+        value = target.get("ip") or target.get("url")
+        if target.get("ip") and "RHOST" in options:
+            pre["RHOST"] = target["ip"]
+        if target.get("url") and "URL" in options:
+            pre["URL"] = target["url"]
+        if value and "TARGET" in options:
+            pre["TARGET"] = value
+    if credential:
+        for cred_key, option_key in _CRED_OPTION_MAP.items():
+            if credential.get(cred_key) and option_key in options:
+                pre[option_key] = credential[cred_key]
+    return pre
 
 
 class ModuleCapabilityAdapter(CapabilityProvider):
@@ -172,8 +213,19 @@ class ModuleCapabilityAdapter(CapabilityProvider):
         module = self._cls(view)
         module.module_path = self._path
 
-        bound = [from_module_option(name, option)
-                 for name, option in module.options.items()]
+        # HIGH-1: values auto-populated from the invocation context satisfy
+        # required fields and drive the public 'resolved' indicator. Non-secret
+        # context values (RHOST/USERNAME/DOMAIN...) are shown as the public
+        # default; secret ones (PASSWORD/HASH) are NEVER published (schema forces
+        # the default to None) -- only `resolved=True` is exposed.
+        prebound = _prebound_context(module, target, credential)
+        bound = []
+        for name, option in module.options.items():
+            spec = from_module_option(name, option)
+            if name in prebound:
+                public_default = None if spec.secret else prebound[name]
+                spec = replace(spec, default=public_default, resolved=True)
+            bound.append(spec)
         cred_reqs = tuple(
             name for name in ("USERNAME", "PASSWORD", "HASH", "DOMAIN")
             if name in module.options)
@@ -199,52 +251,48 @@ class ModuleCapabilityAdapter(CapabilityProvider):
         )
 
         def execute(provided: dict) -> JobResult:
-            return self._run(view, module, spec, provided, credential)
+            return self._run(view, module, provided)
 
-        return PreparedCapability(spec, bound, execute, cred_requirements=cred_reqs)
+        return PreparedCapability(spec, bound, execute, cred_requirements=cred_reqs,
+                                  prebound=prebound)
 
     # -- submit body ---------------------------------------------------------
-    def _run(self, view, module, spec: CapabilitySpec, provided: dict,
-             credential: Optional[dict]) -> JobResult:
+    def _run(self, view, module, provided: dict) -> JobResult:
         from purplesploit.core.execution import ExecutionRequest
 
         upper = {str(k).upper(): v for k, v in provided.items() if v is not None}
         for key, value in upper.items():
             module.set_option(key, value)
         # Lock operator-supplied options so context auto-population (from the
-        # per-invocation session) cannot overwrite an explicit value.
+        # per-invocation session view) cannot overwrite an explicit value. Context
+        # values not supplied here are populated by the module from the view.
         module.options_locked = set(upper)
         module.execution_request = ExecutionRequest(
             module_path=self._path, options=upper, options_locked=set(upper),
             operation_name=self._operation, stdin="none",
         )
-        secrets = _secret_values(credential, provided)
         try:
             if self._operation:
                 operation = view.find_operation(module, self._operation)
                 if operation is None:
-                    return JobResult(self.id, "module", "failed",
-                                     public={"capability_id": self.id, "success": False,
-                                             "outcome": "rejected",
-                                             "error": f"operation not found: {self._operation}"},
-                                     _private=None)
+                    return make_job_result(
+                        self.id, "module", "failed",
+                        public=_error_envelope(self.id, "rejected", "operation_not_found"))
                 if operation.get("interactive"):
-                    return JobResult(self.id, "module", "failed",
-                                     public={"capability_id": self.id, "success": False,
-                                             "outcome": "rejected",
-                                             "error": "operation requires interactive stdin; "
-                                                      "supply configured params instead"},
-                                     _private=None)
+                    return make_job_result(
+                        self.id, "module", "failed",
+                        public=_error_envelope(self.id, "rejected", "interactive_unsupported"))
                 result = view.run_operation(module, operation, _register_background=False)
             else:
                 result = view.run_module(module, _register_background=False)
-        except Exception as exc:  # defensive: a module crash becomes a clean envelope
-            return JobResult(self.id, "module", "error",
-                             public={"capability_id": self.id, "success": False,
-                                     "outcome": "error",
-                                     "error": _scrub(str(exc), secrets)},
-                             _private={"exception": exc})
-        public = _project_module_result(self.id, result, secrets)
+        except Exception as exc:  # defensive: a module crash becomes a clean envelope.
+            # Exception TEXT is private (BLOCKER-2); the public envelope is an
+            # opaque code only.
+            return make_job_result(
+                self.id, "module", "error",
+                public=_error_envelope(self.id, "error", "module_exception"),
+                private={"exception": repr(exc)})
+        public = _project_module_result(self.id, result)
         status = _MODULE_STATUS.get(str(public.get("outcome")),
                                     "success" if public["success"] else "failed")
-        return JobResult(self.id, "module", status, public=public, _private=result)
+        return make_job_result(self.id, "module", status, public=public, private=result)

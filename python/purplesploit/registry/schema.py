@@ -67,13 +67,19 @@ class CanonicalParamSpec:
 
     ``name``        -- the parameter name a surface renders and ``submit`` keys on.
     ``kind``        -- one of :data:`CANONICAL_KINDS`.
-    ``default``     -- non-secret default (module option default / validation
-                       recommended default); ``None`` when there is none.
-    ``required``    -- the operator must supply a value (unless ``default`` set).
+    ``default``     -- the PUBLIC default a surface may render. For a secret
+                       parameter this is FORCED to ``None`` (BLOCKER-1): a secret
+                       default/pre-bound value must never reach the public schema.
+                       Its real pre-bound value lives in a private binding map on
+                       the ``PreparedCapability``, out of the public schema.
+    ``required``    -- the operator must supply a value (unless a default or a
+                       private pre-bound value satisfies it).
     ``source``      -- which world this parameter came from.
-    ``secret``      -- the input carries secret material; a surface must mask it
-                       and the registry never echoes a submitted secret value
-                       back into a public result.
+    ``secret``      -- the input carries secret material; the public default is
+                       suppressed and a surface must mask any entry.
+    ``resolved``    -- a non-secret boolean INDICATOR that a value for this param
+                       was pre-bound from the invocation's target/credential
+                       context (so a surface can show "resolved" without the value).
     """
     name: str
     kind: str
@@ -84,23 +90,30 @@ class CanonicalParamSpec:
     rationale: str = ""
     source: str = SOURCE_MODULE
     secret: bool = False
+    resolved: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CANONICAL_KINDS:
             raise ValueError(f"unknown canonical param kind: {self.kind!r}")
+        # BLOCKER-1: a secret parameter NEVER carries a public default. Neutralize
+        # it here so every construction path (factories, dataclasses.replace) is
+        # safe, not just the factories below.
+        if self.secret and self.default is not None:
+            object.__setattr__(self, "default", None)
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-friendly description. Never includes a submitted value."""
+        """JSON-friendly PUBLIC description. Never includes a secret default."""
         return {
             "name": self.name,
             "kind": self.kind,
             "description": self.description,
             "required": self.required,
-            "default": self.default,
+            "default": None if self.secret else self.default,
             "choices": list(self.choices) if self.choices is not None else None,
             "rationale": self.rationale,
             "source": self.source,
             "secret": self.secret,
+            "resolved": self.resolved,
         }
 
 

@@ -22,12 +22,13 @@ not as an ordinary leaf capability whose submit returns an inline result.
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
 from ..schema import CanonicalParamSpec, SOURCE_ARANUM
 from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
-                    JobResult, Runtime, RegistryError)
+                    JobResult, Runtime, RegistryError, make_job_result)
 
 
 def _bound_schema() -> list[CanonicalParamSpec]:
@@ -74,38 +75,41 @@ class AranumEnumCapabilityAdapter(CapabilityProvider):
     def prepare(self, runtime: Runtime, target_or_finding: Any = None,
                 credential_ref: Any = None) -> PreparedCapability:
         spec = self.describe()
-        bound = _bound_schema()
-        # Seed defaults from the target/credential context the caller supplied.
         scope = target_or_finding if isinstance(target_or_finding, dict) else {}
         cred = credential_ref if isinstance(credential_ref, dict) else {}
-        seed = {
+        # Pre-bound values from the invocation context. The SECRET ones (password)
+        # go into the private binding map ONLY -- never a public default
+        # (BLOCKER-1). Non-secret seeds become the public default.
+        prebound = {
             "nmap_input": scope.get("nmap_input"),
             "output_dir": scope.get("output_dir"),
             "domain": cred.get("domain") or scope.get("domain"),
             "dc_ip": cred.get("dc_ip") or scope.get("dc_ip"),
             "username": cred.get("username"),
-            "password": cred.get("password"),
+            "password": cred.get("password"),       # SECRET -> private only
         }
-        bound = [
-            CanonicalParamSpec(
-                name=p.name, kind=p.kind, description=p.description,
-                required=p.required,
-                default=seed.get(p.name) if seed.get(p.name) is not None else p.default,
-                choices=p.choices, rationale=p.rationale, source=p.source,
-                secret=p.secret)
-            for p in bound
-        ]
+        prebound = {k: v for k, v in prebound.items() if v is not None}
+        bound = []
+        for p in _bound_schema():
+            pre = prebound.get(p.name)
+            public_default = None if p.secret else (pre if pre is not None else p.default)
+            bound.append(replace(p, default=public_default, resolved=pre is not None))
         runner = runtime.aranum_runner
 
         def execute(provided: dict) -> JobResult:
-            return self._run(spec, bound, provided, runner)
+            # Resolve from prebound (incl. the private password) + public defaults,
+            # with operator inputs winning. The password never came from a public
+            # default; it is read here from the private binding map.
+            values = {p.name: (prebound.get(p.name) if prebound.get(p.name) is not None
+                               else p.default) for p in bound}
+            values.update(provided)
+            return self._run(values, runner)
 
         return PreparedCapability(spec, bound, execute,
-                                  cred_requirements=spec.cred_requirements)
+                                  cred_requirements=spec.cred_requirements,
+                                  prebound=prebound)
 
-    def _run(self, spec, bound, provided: dict, runner) -> JobResult:
-        values = {p.name: p.default for p in bound}
-        values.update(provided)
+    def _run(self, values: dict, runner) -> JobResult:
         aranum_bin = values.get("aranum_bin") or "aranum"
         out_root = Path(values.get("output_dir") or "./aranum-enum")
         findings_path = out_root / "enum" / "findings.json"
@@ -142,5 +146,6 @@ class AranumEnumCapabilityAdapter(CapabilityProvider):
             "findings_path": findings,        # by-reference; content not read here
             "summary": summary,
         }
-        return JobResult(self.id, "aranum", status, public=public,
-                         _private={"argv": run_argv})  # argv (with -p) stays private
+        # argv (with -p <password>) stays PRIVATE, out-of-band.
+        return make_job_result(self.id, "aranum", status, public=public,
+                               private={"argv": run_argv})

@@ -17,11 +17,37 @@ from typing import Any, Optional
 
 from ..schema import from_validation_paramspec
 from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
-                    JobResult, Runtime, RegistryError)
+                    JobResult, Runtime, RegistryError, make_job_result)
 
 
 # Listener-based executors run a background process (ADR-001 chassis).
 _BACKGROUND_TECHNIQUES = frozenset({"COERCION", "NTLM-RELAY", "UNCONSTRAINED-DELEG"})
+
+# HIGH-2: a proof receipt is not intrinsically secret-free -- build_receipt
+# serializes arbitrary artifact error strings and identity fields verbatim
+# (validation/proof.py), so a custom/edge executor returning errors=[<secret>]
+# would otherwise land that secret in the public envelope. The adapter therefore
+# does NOT serialize receipt free-text verbatim: error strings collapse to
+# controlled codes, and only an allowlist of scalar identity fields is exposed.
+_KNOWN_ERROR_TOKENS = frozenset({
+    "gate_denied", "missing_dependency", "executor_exception", "stub_not_implemented",
+    "retention_unsupported", "service_ticket_target_unsupported",
+    "local_credential_unsupported", "rollback_unverified", "teardown_exception",
+    "local_login_failed", "laps_no_password", "laps_pw_unparsed", "param_error",
+    "no_terminal_fact", "incomplete", "timeout",
+})
+_GATE_CLASSIFIERS = frozenset({"not_required", "approved", "denied"})
+# Scalar identity fields safe to surface (operator-supplied, non-recovered).
+_IDENTITY_ALLOW = ("host", "domain", "host_id", "name", "netbios_domain", "dc_ip")
+
+
+def _error_code(value) -> str:
+    token = str(value).split(":", 1)[0].strip().lower()
+    return token if token in _KNOWN_ERROR_TOKENS else "unspecified"
+
+
+def _scalar(value) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
 
 
 def _coerce_finding(target_or_finding: Any, technique: str,
@@ -151,15 +177,57 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
         overrides = provided or None
         try:
             composed = ex.run_composable(ctx, finding, overrides=overrides)
-        except ParamValidationError as exc:
-            return JobResult(self.id, "technique", "error",
-                             public={"schema": "purplesploit.proof.v1",
-                                     "status": "error",
-                                     "reason": f"param_error: {exc}"},
-                             _private=None)
-        # EXTRACT ONLY THE PUBLIC RECEIPT. The ComposableResult (with its
-        # secret capabilities/teardown/reveals) is kept by reference only.
-        receipt = composed.receipt
+        except ParamValidationError:
+            # Operator-override validation failed; keep detail private (BLOCKER-2).
+            return make_job_result(
+                self.id, "technique", "error",
+                public=self._error_receipt("param_error"), private=None)
+        except Exception as exc:  # defensive; exception text stays PRIVATE (HIGH-2)
+            return make_job_result(
+                self.id, "technique", "error",
+                public=self._error_receipt("adapter_exception"),
+                private={"exception": repr(exc)})
+        # Build a SANITIZED public receipt (never serialize receipt free-text
+        # verbatim). The whole ComposableResult -- receipt + secret
+        # capabilities/teardown/reveals -- is kept private, by reference only.
+        public = self._project_receipt(ex, composed)
         status = "complete" if composed.complete else "incomplete"
-        return JobResult(self.id, "technique", status,
-                         public=receipt, _private=composed)
+        return make_job_result(self.id, "technique", status,
+                               public=public, private=composed)
+
+    def _error_receipt(self, error_code: str) -> dict:
+        return {"schema": "proof.v1", "technique": self._technique,
+                "status": "error", "complete": False, "terminal_ok": False,
+                "error_codes": [error_code]}
+
+    def _project_receipt(self, ex, composed) -> dict:
+        """PUBLIC receipt projection: registry-owned structure + validated fields.
+
+        Technique/class/terminal_kind/mutating come from the executor CLASS (not
+        the receipt). Identity is reduced to an allowlist of scalar fields; errors
+        collapse to controlled codes; step names stay private (only ``ok`` bools +
+        a count are public). No receipt free-text is serialized verbatim.
+        """
+        receipt = composed.receipt if isinstance(composed.receipt, dict) else {}
+        tf = receipt.get("terminal_fact") if isinstance(receipt.get("terminal_fact"), dict) else {}
+        gate = receipt.get("gate") if isinstance(receipt.get("gate"), dict) else {}
+        target = receipt.get("target") if isinstance(receipt.get("target"), dict) else {}
+        steps = receipt.get("steps") if isinstance(receipt.get("steps"), list) else []
+        errors = receipt.get("errors") if isinstance(receipt.get("errors"), list) else []
+        classifier = gate.get("classifier")
+        return {
+            "schema": "proof.v1",
+            "technique": self._technique,                      # registry-owned
+            "class": getattr(ex, "technique_class", "") or "",
+            "terminal_kind": getattr(ex, "terminal_kind", "") or "",
+            "mutating": bool(getattr(ex, "mutating", False)),
+            "complete": bool(composed.complete),
+            "status": "complete" if composed.complete else "incomplete",
+            "terminal_ok": bool(tf.get("ok")),
+            "gate_classifier": classifier if classifier in _GATE_CLASSIFIERS else "unknown",
+            "target": {k: target[k] for k in _IDENTITY_ALLOW
+                       if k in target and _scalar(target[k])},
+            "step_count": len(steps),
+            "steps_ok": [bool(s.get("ok")) for s in steps if isinstance(s, dict)],
+            "error_codes": [_error_code(e) for e in errors],
+        }

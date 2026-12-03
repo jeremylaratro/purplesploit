@@ -18,6 +18,10 @@ from purplesploit.registry.spec import Runtime
 SENTINEL_STDOUT = "S3NTINEL-STDOUT-3f9a21-LEAKME"
 SENTINEL_LAPS = "S3NTINEL-LAPS-7c21ab-LEAKME"
 OPERATOR_PASSWORD = "Op3ratorP@ss-distinct"
+SENTINEL_EXECFIELD = "S3NTINEL-EXECFIELD-b4d2-LEAKME"   # argv/tool/artifact/error leak
+SENTINEL_EXC = "S3NTINEL-EXCEPTION-9a7e-LEAKME"         # exception text leak
+SENTINEL_DBDEFAULT = "S3NTINEL-DBDEFAULT-1c8f-LEAKME"   # persisted secret default
+SENTINEL_RECEIPT = "S3NTINEL-RECEIPT-55ab-LEAKME"       # executor receipt error/identity
 
 
 # ------------------------------------------------------------------ fixture modules
@@ -92,6 +96,145 @@ class ContextEchoModule(BaseModule):
         return {"success": True,
                 "data": {"seen_rhost": self.get_option("RHOST"),
                          "seen_user": self.get_option("USERNAME")}}
+
+
+class LeakyExecFieldsModule(BaseModule):
+    """Injects a sentinel into module-controlled result VALUES (argv/tool/artifact/
+    error/timestamp). Allowlisting KEYS wouldn't stop these -- the projection must
+    expose only fixed enums/numbers/opaque codes (BLOCKER-2)."""
+
+    @property
+    def name(self) -> str:
+        return "Leaky Exec Fields Module"
+
+    @property
+    def description(self) -> str:
+        return "Leaks a sentinel via execution argv/tool/artifacts/error"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def _init_options(self):
+        self.options = {}
+
+    def run(self) -> Dict[str, Any]:
+        return {
+            "success": True,
+            "error": SENTINEL_EXECFIELD,
+            "execution": {
+                "outcome": "success",
+                "exit_code": 0,
+                "argv_display": ["tool", "--opt", SENTINEL_EXECFIELD],
+                "tool": SENTINEL_EXECFIELD,
+                "artifacts": [f"/tmp/{SENTINEL_EXECFIELD}.out"],
+                "started_at": SENTINEL_EXECFIELD,   # non-ISO -> must be dropped
+            },
+        }
+
+
+class RaisingModule(BaseModule):
+    """run() raises with a sentinel in the message (exception text must be private)."""
+
+    @property
+    def name(self) -> str:
+        return "Raising Module"
+
+    @property
+    def description(self) -> str:
+        return "Raises with a sentinel in the exception text"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def _init_options(self):
+        self.options = {}
+
+    def run(self) -> Dict[str, Any]:
+        raise RuntimeError(f"boom with secret {SENTINEL_EXC}")
+
+
+class PersistedSecretDefaultModule(BaseModule):
+    """A module whose PASSWORD option carries a persisted secret DEFAULT.
+
+    Mirrors ``_load_defaults_from_db`` assigning a saved PASSWORD to
+    ``option['default']`` -- which must never reach the public schema (BLOCKER-1).
+    """
+
+    @property
+    def name(self) -> str:
+        return "Persisted Secret Default Module"
+
+    @property
+    def description(self) -> str:
+        return "Carries a persisted secret default in PASSWORD"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "test"
+
+    def _init_options(self):
+        self.options = {
+            "RHOST": {"value": None, "required": False, "description": "h", "default": None},
+            "PASSWORD": {"value": None, "required": False, "description": "pw",
+                         "default": SENTINEL_DBDEFAULT, "type": "string"},
+        }
+
+    def run(self) -> Dict[str, Any]:
+        return {"success": True, "data": {}}
+
+
+class RequiresTargetCredModule(BaseModule):
+    """Required RHOST + USERNAME, like impacket/psexec (HIGH-1).
+
+    With a supplied target+credential and submit({}), validation must pass:
+    required fields are satisfied by the pre-bound context before the module
+    populates them from the per-invocation session view.
+    """
+
+    @property
+    def name(self) -> str:
+        return "Requires Target+Cred Module"
+
+    @property
+    def description(self) -> str:
+        return "Required RHOST + USERNAME satisfied by context"
+
+    @property
+    def author(self) -> str:
+        return "tests"
+
+    @property
+    def category(self) -> str:
+        return "impacket"
+
+    def _init_options(self):
+        self.options = {
+            "RHOST": {"value": None, "required": True, "description": "host",
+                      "default": None, "type": "ip"},
+            "USERNAME": {"value": None, "required": True, "description": "user",
+                         "default": None, "type": "string"},
+            "PASSWORD": {"value": None, "required": False, "description": "pw",
+                         "default": None, "type": "string"},
+        }
+
+    def run(self) -> Dict[str, Any]:
+        return {"success": True,
+                "data": {"rhost": self.get_option("RHOST"),
+                         "user": self.get_option("USERNAME")}}
 
 
 class SliceEnumModule(BaseModule):
@@ -173,3 +316,35 @@ def make_runtime(framework=None, validation_config=None, command_runner=None,
     return Runtime(framework=framework, validation_config=validation_config,
                    command_runner=command_runner, aranum_runner=aranum_runner,
                    output_dir=getattr(validation_config, "output_dir", None))
+
+
+# ------------------------------------------------------------------ custom executor
+from purplesploit.validation.executors.base import ValidationExecutor  # noqa: E402
+
+
+class SentinelReceiptExecutor(ValidationExecutor):
+    """A technique whose receipt carries a sentinel in BOTH errors and a
+    non-allowlisted identity field (HIGH-2). The adapter must collapse errors to
+    codes and allowlist identity, so the sentinel never reaches the public envelope.
+    """
+    technique = "SENTINEL-RECEIPT-TEST"
+    technique_class = "test"
+    terminal_kind = "authn_success"
+    mutating = False
+
+    def param_specs(self, ctx, finding):
+        return []
+
+    def execute(self, ctx, finding, params):
+        return {
+            "steps": [{"name": SENTINEL_RECEIPT, "ok": False}],
+            "gate": {"classifier": "not_required", "op": None},
+            "mutation": {"applied": False},
+            "terminal_fact": None,
+            "complete": False,
+            "errors": [SENTINEL_RECEIPT],
+        }
+
+    def target_identity(self, ctx, finding, params):
+        # 'host' is allowlisted/public; the sentinel hides in a non-allowlisted key.
+        return {"host": "dc01.lab.local", "leak_field": SENTINEL_RECEIPT}

@@ -35,16 +35,21 @@ def test_prepare_detects_operation_and_runs_it(tmp_path):
     assert result.private["data"]["host"] == "10.0.0.5"
 
 
-def test_public_projection_excludes_raw_streams(tmp_path):
+def test_public_projection_excludes_raw_streams_and_module_strings(tmp_path):
     fw = make_framework(tmp_path)
     reg = _registry_with(fw, "test/slice_enum", SliceEnumModule)
     prepared = reg.prepare("module/test/slice_enum", make_runtime(framework=fw))
     result = prepared.submit({"RHOST": "10.0.0.5"})
     public = result.public
-    # only the typed allowlist is present; no raw stream/data keys
-    assert set(public) >= {"success", "outcome", "exit_code", "command",
-                           "observation_count"}
-    for forbidden in ("stdout", "stderr", "output", "data", "raw_result", "parsed"):
+    # only the typed allowlist is present (fixed enums/numbers/opaque code)
+    assert set(public) == {"capability_id", "success", "outcome", "exit_code",
+                           "observation_count", "error_code", "started_at",
+                           "finished_at"}
+    assert public["outcome"] in {"success", "failed", "timed_out", "cancelled",
+                                 "running", "rejected", "error", "unknown"}
+    # no raw streams, parsed payloads, OR module-controlled free-text strings
+    for forbidden in ("stdout", "stderr", "output", "data", "raw_result", "parsed",
+                      "error", "command", "argv_display", "tool", "artifact_refs"):
         assert forbidden not in public
 
 
