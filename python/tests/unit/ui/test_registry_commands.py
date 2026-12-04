@@ -71,11 +71,11 @@ def test_list_surface_filter_and_lazy_shared_composition(console):
     services = SimpleNamespace(policy=object())
     handler.services = services
     broker.catalog.return_value = []
-    with patch('purplesploit.ui.registry_commands.build_registry') as build, patch(
+    with patch('purplesploit.ui.registry_commands.build_full_registry') as build, patch(
             'purplesploit.ui.registry_commands.ExecutionBroker', return_value=broker) as create:
         assert handler.execute('registry list aranum')
         assert handler.execute('registry list module')
-    build.assert_called_once_with(framework, include_aranum=True, include_fleet=True)
+    build.assert_called_once_with(framework)
     create.assert_called_once_with(build.return_value, policy=services.policy)
     assert broker.catalog.call_args_list[0].args == ('aranum',)
 

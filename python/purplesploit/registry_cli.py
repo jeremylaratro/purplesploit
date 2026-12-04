@@ -11,7 +11,7 @@ import sys
 from types import SimpleNamespace
 import warnings
 
-from purplesploit.registry import Runtime, build_registry
+from purplesploit.registry import Runtime, build_full_registry
 from purplesploit.services.broker import ExecutionBroker
 from purplesploit.services.credentials import CredentialResolver
 from purplesploit.validation.config import ValidationConfig
@@ -93,8 +93,7 @@ def _build(cap_id=None):
         from purplesploit.core.framework import Framework
 
         framework = Framework()
-    registry = build_registry(framework, include_aranum=True, include_fleet=True,
-                              include_secrets_scan=True)
+    registry = build_full_registry(framework)
     # Match the web composition root's opt-in policy enforcement. An empty
     # enforced policy fails closed; the broker owns all authorization decisions.
     policy = None

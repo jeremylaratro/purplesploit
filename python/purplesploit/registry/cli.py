@@ -13,17 +13,20 @@ import json
 import sys
 from typing import Optional
 
-from .loader import build_registry
+from .loader import build_full_registry
 from .drivers import RegistryDriver, render_cli_list
 from .spec import Runtime
 
 
 def _build(framework_needed: bool):
-    framework = None
-    if framework_needed:
-        from purplesploit.core.framework import Framework
-        framework = Framework()
-    registry = build_registry(framework=framework, include_modules=framework_needed)
+    # Use the single shared factory so this diagnostic surface sees the SAME
+    # capability set as the web/CLI/TUI surfaces (aranum, fleet, SECRETS-SCAN
+    # included) -- no surface may build a partial registry. ``framework_needed``
+    # is retained for signature compatibility; the full registry always needs a
+    # Framework for its modules.
+    from purplesploit.core.framework import Framework
+    framework = Framework()
+    registry = build_full_registry(framework=framework)
     return registry, framework
 
 

@@ -22,7 +22,7 @@ from .spec import (CapabilitySpec, PreparedCapability, JobResult, make_job_resul
                    DuplicateCapability, InputValidationError, ReplayError,
                    ProviderError, provider_guard, record_diagnostic, get_diagnostic)
 from .registry import CapabilityRegistry
-from .loader import (build_registry, register_validation_executors,
+from .loader import (build_registry, build_full_registry, register_validation_executors,
                      register_framework_modules, register_aranum_spike,
                      register_aranum, register_secrets_scan, register_fleet)
 from .adapters import (ExecutorCapabilityAdapter, ModuleCapabilityAdapter,
@@ -46,7 +46,7 @@ __all__ = [
     "InputValidationError", "ReplayError", "ProviderError",
     "provider_guard", "record_diagnostic", "get_diagnostic",
     # loader
-    "build_registry", "register_validation_executors",
+    "build_registry", "build_full_registry", "register_validation_executors",
     "register_framework_modules", "register_aranum_spike", "register_aranum",
     "register_secrets_scan", "register_fleet",
     # adapters

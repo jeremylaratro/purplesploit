@@ -28,7 +28,7 @@ def _mount_web_surfaces(app, framework, services, data_dir: Path, *,
     middleware ``create_app`` already installed. S2a wiring -- the web UI (S3) and
     TUI (S4) repoint onto the broker this exposes. Never imports ``api.server.app``.
     """
-    from purplesploit.registry import build_registry
+    from purplesploit.registry import build_full_registry
     from purplesploit.services.broker import ExecutionBroker
     from purplesploit.services.registry_api import RegistrySurface, create_registry_router
     from purplesploit.services.validation_api import ValidationService, create_validation_router
@@ -45,7 +45,7 @@ def _mount_web_surfaces(app, framework, services, data_dir: Path, *,
     # fail-closed-or-off; complete per-capability destination enforcement is a future
     # hardening sprint). Enforced authorization is opt-in via ``enforce_policy``
     # (PURPLESPLOIT_ENFORCE_POLICY), and only then uses the app's PolicyEngine.
-    registry = build_registry(framework)
+    registry = build_full_registry(framework)
     broker_policy = services.policy if enforce_policy else None
     broker = ExecutionBroker(registry, policy=broker_policy)
     surface = RegistrySurface(broker, framework, websvc_dir)
@@ -153,6 +153,19 @@ def build_application(
         enforce_policy = str(os.getenv("PURPLESPLOIT_ENFORCE_POLICY", "")).strip().lower() \
             in {"1", "true", "yes", "on"}
     app = create_app(services, security)
+    if insecure:
+        # Insecure (lab) mode disables CORS entirely: reflect ANY Origin, allow any
+        # method/header, allow credentials, and answer preflight -- so a browser on any
+        # origin can drive the dashboard and API with no cross-origin blocking. (Secure
+        # mode keeps the strict ApplicationSecurity Origin guard instead.)
+        from fastapi.middleware.cors import CORSMiddleware
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origin_regex=".*",
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     _mount_web_surfaces(app, framework, services, root, enforce_policy=bool(enforce_policy))
     return app
 
