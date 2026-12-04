@@ -13,15 +13,6 @@ PRIMARY = {
     "purplesploit-tui": "purplesploit.tui:main",
     "purplesploit-web": "purplesploit.web_portal:main",
 }
-ALIASES = {
-    "purplesploit": "purplesploit._deprecated:operator_main",
-    "purplesploit-validate": "purplesploit._deprecated:validate_main",
-    "purplesploit-report": "purplesploit._deprecated:report_main",
-    "purplesploit-playbook": "purplesploit._deprecated:playbook_main",
-    "purplesploit-api": "purplesploit._deprecated:api_main",
-    "purplesploit-legacy-api": "purplesploit._deprecated:legacy_api_main",
-    "purplesploit-validate-web": "purplesploit._deprecated:validate_web_main",
-}
 
 
 def _load(target):
@@ -29,8 +20,10 @@ def _load(target):
     return getattr(import_module(module), name)
 
 
-def test_packaged_commands_are_three_primaries_and_seven_deprecated_aliases():
-    # Read just the scripts section so this contract test also runs on Python 3.10.
+def test_packaged_commands_are_exactly_three_primaries():
+    # The whole surface is exactly three entry points -- web, cli, tui -- and no
+    # deprecated aliases. Read just the scripts section so this contract test also
+    # runs on Python 3.10.
     project = Path(__file__).resolve().parents[2] / "pyproject.toml"
     section = project.read_text().split("[project.scripts]\n", 1)[1].split("\n[", 1)[0]
     scripts = {}
@@ -38,7 +31,7 @@ def test_packaged_commands_are_three_primaries_and_seven_deprecated_aliases():
         if line.strip() and not line.lstrip().startswith("#"):
             name, target = line.split("=", 1)
             scripts[name.strip()] = target.strip().strip('"')
-    assert scripts == {**PRIMARY, **ALIASES}
+    assert scripts == PRIMARY
     for target in scripts.values():
         assert callable(_load(target))
 
@@ -96,40 +89,6 @@ def test_process_argv_mains_receive_arguments_and_restore_argv(
     delegate.assert_called_once_with()
 
 
-@pytest.mark.parametrize("old,argv,target,forwarded,replacement", [
-    ("purplesploit", [], "purplesploit.tui", [], "purplesploit-tui"),
-    ("purplesploit", ["--db", "example.db"], "purplesploit.tui",
-     ["--db", "example.db"], "purplesploit-tui"),
-    ("purplesploit", ["validate", "run", "SHARE-LOOT", "--help"], "purplesploit.cli",
-     ["run", "SHARE-LOOT", "--help"], "purplesploit-cli"),
-    ("purplesploit-validate", ["run", "SHARE-LOOT", "--help"], "purplesploit.cli",
-     ["run", "SHARE-LOOT", "--help"], "purplesploit-cli"),
-    ("purplesploit-report", ["--format", "json"], "purplesploit.cli",
-     ["report", "--format", "json"], "purplesploit-cli report"),
-    ("purplesploit-playbook", ["--domain", "lab.example"], "purplesploit.cli",
-     ["playbook", "--domain", "lab.example"], "purplesploit-cli playbook"),
-    *[(old, ["--host", "127.0.0.1", "--port", "9000"], "purplesploit.web_portal",
-       ["--host", "127.0.0.1", "--port", "9000"], "purplesploit-web")
-      for old in ("purplesploit-api", "purplesploit-legacy-api", "purplesploit-validate-web")],
-])
-def test_deprecated_alias_warns_and_forwards(
-    monkeypatch, capsys, old, argv, target, forwarded, replacement
-):
-    def forward(args):
-        # The warning must precede the delegated command, including its errors/help.
-        assert capsys.readouterr().err == (
-            f"warning: '{old}' is deprecated, use '{replacement}' instead\n"
-        )
-        return 9
-
-    delegate = Mock(side_effect=forward)
-    monkeypatch.setattr(import_module(target), "main", delegate)
-    monkeypatch.setattr(sys, "argv", [old, *argv])
-    assert _load(ALIASES[old])() == 9
-    delegate.assert_called_once_with(forwarded)
-    assert capsys.readouterr() == ("", "")
-
-
 def test_cli_help_exposes_dispatch_commands(capsys):
     assert _load(PRIMARY["purplesploit-cli"])(["--help"]) == 0
     help_text = capsys.readouterr().out
@@ -171,6 +130,33 @@ def test_web_builds_supported_application_and_passes_it_to_uvicorn(
     builder.assert_called_once_with(data_dir="portal-data", bind_host="localhost", insecure=not secure)
     runner.assert_called_once_with(app, host="localhost", port=9000, log_level="info")
     assert ("NO AUTHENTICATION" in capsys.readouterr().err) is not secure
+
+
+def test_web_is_insecure_by_default_even_with_token_in_env(monkeypatch):
+    # Regression: the web portal must run INSECURE by default (no token, no Origin/CSRF
+    # guard) so a local dashboard "just works" -- even when PURPLESPLOIT_API_TOKEN is
+    # lingering in the environment. Previously a stray token flipped it to secure and
+    # the dashboard's own requests got 401/403. Only an explicit --secure turns auth on.
+    from purplesploit import web_portal
+    monkeypatch.setenv("PURPLESPLOIT_API_TOKEN", "a-lingering-token-value")
+    monkeypatch.delenv("PURPLESPLOIT_SECURE", raising=False)
+    monkeypatch.delenv("PURPLESPLOIT_INSECURE", raising=False)
+    builder = Mock(return_value=object())
+    monkeypatch.setattr("purplesploit.services.server.build_application", builder)
+    monkeypatch.setattr("uvicorn.run", Mock())
+    web_portal.main(["--host", "0.0.0.0", "--port", "8000"])   # DEFAULT: no flag
+    builder.assert_called_once_with(data_dir=None, bind_host="0.0.0.0", insecure=True)
+
+
+def test_web_secure_flag_overrides_insecure_default(monkeypatch):
+    # --secure is the explicit opt-in and still requires a >=16 char token.
+    from purplesploit import web_portal
+    monkeypatch.setenv("PURPLESPLOIT_API_TOKEN", "sixteen-chars-min-token")
+    builder = Mock(return_value=object())
+    monkeypatch.setattr("purplesploit.services.server.build_application", builder)
+    monkeypatch.setattr("uvicorn.run", Mock())
+    web_portal.main(["--secure"])
+    builder.assert_called_once_with(data_dir=None, bind_host="127.0.0.1", insecure=False)
 
 
 def test_web_environment_bind_settings(monkeypatch):

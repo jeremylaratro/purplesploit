@@ -5,6 +5,19 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.2.0] - 2026-12-03
+
+### Fixed
+- **Web portal no longer 403s/401s by default.** `purplesploit-web` now runs **insecure by default** (no token, no Origin/CSRF guard) regardless of any `PURPLESPLOIT_API_TOKEN` lingering in the environment; previously a stray token silently flipped it to secure mode and the dashboard's own requests were rejected (401 with no token, 403 "Origin is not allowed" with a token from a non-allowlisted host). Authentication is now strictly opt-in via `--secure` (which still requires a ≥16-char `PURPLESPLOIT_API_TOKEN`).
+- **Insecure mode disables CORS entirely.** When running insecure, the web app now reflects any `Origin`, allows any method/header and credentials, and answers preflight (`OPTIONS`) — so a browser on any origin can drive the dashboard/API with no cross-origin blocking. Secure mode keeps the strict `ApplicationSecurity` Origin guard (no wildcard CORS).
+
+### Changed (breaking)
+- **Exactly three entry points.** The seven deprecated console-script aliases (`purplesploit`, `purplesploit-validate`, `purplesploit-report`, `purplesploit-playbook`, `purplesploit-api`, `purplesploit-legacy-api`, `purplesploit-validate-web`) and the `_deprecated` shim module are removed. The surface is now only `purplesploit-web`, `purplesploit-cli`, and `purplesploit-tui`. All former alias functionality remains reachable through the three primaries (`purplesploit-cli validate|report|playbook|registry`; the web portal serves the full services API).
+- **One shared registry across all surfaces.** Web, CLI, and TUI now build their capability registry through a single `build_full_registry()` factory over one `ExecutionBroker`, instead of each hand-picking `include_*` flags. This closes a real parity gap: `validation/SECRETS-SCAN` was previously reachable only from the CLI (the web and TUI omitted `include_secrets_scan`). Every capability (incl. aranum enum, fleet-privesc, SECRETS-SCAN) is now exposed identically by all three.
+
+### Added
+- `test_surface_parity.py` — contract test asserting web and CLI expose the full shared capability set and that all three surfaces build through `build_full_registry` (no hand-picked flags).
+
 ## [8.1.4] - 2026-12-03
 
 ### Verified

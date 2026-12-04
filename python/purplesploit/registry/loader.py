@@ -109,3 +109,24 @@ def build_registry(framework=None, *, include_validation: bool = True,
     if include_fleet:
         register_fleet(registry)
     return registry
+
+
+def build_full_registry(framework=None, *, discover: bool = True) -> CapabilityRegistry:
+    """The canonical registry every operator surface shares.
+
+    This is the single source of truth for "what purplesploit can do": validation
+    engine + framework modules + aranum enum + SECRETS-SCAN + fleet-privesc, all
+    on. Every entry point (web portal, CLI, TUI) MUST build its registry through
+    this factory so a capability is reachable identically from all three -- no
+    surface may hand-pick ``include_*`` flags and silently drop a capability the
+    others expose. Keep the flags here in lockstep with the registry's full set.
+    """
+    return build_registry(
+        framework,
+        include_validation=True,
+        include_modules=True,
+        include_aranum=True,
+        include_secrets_scan=True,
+        include_fleet=True,
+        discover=discover,
+    )

@@ -20,10 +20,15 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     import uvicorn
-    from .services.security import resolve_insecure, warn_insecure
+    from .services.security import warn_insecure
     from .services.server import build_application
 
-    insecure = resolve_insecure(secure=args.secure, insecure=args.insecure)
+    # The web portal is INSECURE by default -- no token, no Origin/CSRF guard -- so a
+    # local dashboard "just works" regardless of any PURPLESPLOIT_API_TOKEN that may be
+    # lingering in the environment. Authentication is strictly opt-in via --secure
+    # (which then requires a >=16 char PURPLESPLOIT_API_TOKEN). This is a deliberate
+    # lab-tool default; the loud banner below makes the mode unmistakable.
+    insecure = not args.secure
     if not insecure and len(os.getenv("PURPLESPLOIT_API_TOKEN", "")) < 16:
         parser.exit(2, "error: --secure requires PURPLESPLOIT_API_TOKEN (>=16 chars)\n")
     try:

@@ -4,7 +4,7 @@ from getpass import GetPassWarning, getpass
 from pathlib import Path
 import warnings
 
-from purplesploit.registry import Runtime, build_registry
+from purplesploit.registry import Runtime, build_full_registry
 from purplesploit.services.broker import ExecutionBroker
 from purplesploit.services.credentials import CredentialResolver
 from purplesploit.validation.config import ValidationConfig
@@ -55,7 +55,7 @@ class RegistryConsole:
     def _get_broker(self):
         if self.broker is None:
             self.broker = ExecutionBroker(
-                build_registry(self.framework, include_aranum=True, include_fleet=True),
+                build_full_registry(self.framework),
                 policy=getattr(self.services, 'policy', None))
         return self.broker
 
