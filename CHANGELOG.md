@@ -5,6 +5,38 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.0] - 2026-12-09
+
+Web-console unification + live GOAD surface verification (builds on v8.2.0).
+
+### Added
+- **One supported web composition root, one API, one console.** The canonical web
+  surface is `purplesploit.services.server.build_application()` serving a single-page
+  operator console at `/`, the versioned API under `/api/v1/*` (OpenAPI at `/api/docs`),
+  execution via `/api/v1/registry/*`, and validation via `/api/v1/validation/*`. New
+  modules: `operator_api`, `execution_alias`, `portal_compat`, `registry_runtime`,
+  `privesc_presentation`; new single-page `web/static/js/console.js` + `console.css`.
+- **Canonical operator API** — inventory CRUD, import, analysis, and console sessions
+  added under `/api/v1`, all sharing one `Framework` database/session and the one
+  execution registry/broker. Unversioned `/api/*` endpoints are retained as
+  compatibility aliases over the same runtime (not the interface for new clients).
+- Extensive new test coverage (operator console, supported portal, execution aliases,
+  privesc presentation, canonical source/sinks, module-catalog integrity, default-store
+  parity, legacy-run broker alias).
+
+### Fixed
+- The supported dashboard previously called unversioned routes the supported app did
+  not mount (a visually present but partly non-functional console); all surfaces now
+  build the supported application directly and share one state store and the broker.
+
+### Verified
+- **Live GOAD surface verification** (`docs/GOAD-LIVE-SURFACE-VERIFICATION-05DEC2026.md`):
+  web/cli/tui + legacy exercised against the GOAD lab — shared inventory (5 hosts / 49
+  services), registry catalog parity (489 identical capabilities), schema preparation,
+  nmap import/parse, and broker execution all pass. Audit:
+  `docs/WEB-CONSOLE-UNIFICATION-AUDIT-05DEC2026.md`.
+- Full `tests/unit` suite green at **8268 passed, 1 skipped**.
+
 ## [8.2.0] - 2026-12-03
 
 ### Fixed
