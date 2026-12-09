@@ -68,19 +68,20 @@ function initTerminal() {
 async function loadBanner() {
     try {
         const response = await fetch(`${API_BASE}/api/banner`, { headers: apiHeaders() });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
 
         // Display banner with welcome message
         const bannerElement = document.getElementById('terminal-banner');
         if (bannerElement) {
-            bannerElement.textContent = data.banner + '\n\n              Command & Control Terminal v7.0.0\n\nType \'help\' for available commands.\n';
+            bannerElement.textContent = data.banner + `\n\n              Command & Control Terminal v${data.version}\n\nType 'help' for available commands.\n`;
         }
     } catch (error) {
         console.error('Failed to load banner:', error);
         // Fallback to simple text banner
         const bannerElement = document.getElementById('terminal-banner');
         if (bannerElement) {
-            bannerElement.textContent = '\n═══════════════════════════════════════════════\n        PURPLESPLOIT C2 TERMINAL\n        Command & Control Terminal v7.0.0\n═══════════════════════════════════════════════\n\nType \'help\' for available commands.\n';
+            bannerElement.textContent = '\n═══════════════════════════════════════════════\n        PURPLESPLOIT C2 TERMINAL\n        Command & Control Terminal\n═══════════════════════════════════════════════\n\nType \'help\' for available commands.\n';
         }
     }
 }
@@ -105,8 +106,17 @@ function connectWebSocket() {
 
     try {
         const token = localStorage.getItem('purplesploit_api_token');
-        const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : '';
-        websocket = new WebSocket(`${WS_BASE}/ws/c2/${encodeURIComponent(sessionId)}${tokenQuery}`);
+        // Browsers cannot attach an Authorization header to a WebSocket. Never
+        // leak a secure-mode bearer token through the URL; use the authenticated
+        // HTTP command endpoint instead. In insecure mode the WebSocket needs no
+        // credential and remains the live transport.
+        if (token) {
+            websocket = null;
+            updateConnectionStatus('connected', 'Authenticated HTTP');
+            appendOutput('System', 'Using authenticated HTTP command mode', 'success');
+            return;
+        }
+        websocket = new WebSocket(`${WS_BASE}/ws/c2/${encodeURIComponent(sessionId)}`);
 
         websocket.onopen = () => {
             updateConnectionStatus('connected', 'Connected');
@@ -308,7 +318,9 @@ function scrollToBottom() {
 async function loadModules() {
     try {
         const response = await fetch(`${API_BASE}/api/c2/modules`, { headers: apiHeaders() });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         modules = await response.json();
+        if (!Array.isArray(modules)) throw new Error('invalid module catalog response');
         displayModules(modules);
     } catch (error) {
         console.error('Failed to load modules:', error);
@@ -621,29 +633,19 @@ async function addTarget(event) {
     const name = document.getElementById('target-name').value.trim() || ip;
 
     try {
-        // Execute via HTTP API to ensure we can wait for completion
-        const response = await fetch(`${API_BASE}/api/c2/command`, {
+        // Persist through the shared dashboard backend so the optional display
+        // name is not silently discarded, then select it in this C2 session.
+        const response = await fetch(`${API_BASE}/api/targets`, {
             method: 'POST',
             headers: apiHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({
-                command: `target ${ip}`,
-                session_id: sessionId
-            })
+            body: JSON.stringify({ ip, name })
         });
-
         const data = await response.json();
-
-        if (data.success) {
-            appendOutput('System', data.output, 'success');
-
-            // Clear form
-            document.getElementById('add-target-form').reset();
-
-            // Reload list after successful addition
-            await loadTargetsList();
-        } else {
-            appendOutput('Error', data.error || 'Failed to add target', 'error');
-        }
+        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+        await executeCommand(`target ${ip}`);
+        appendOutput('System', `Target added: ${data.name} (${data.ip})`, 'success');
+        document.getElementById('add-target-form').reset();
+        await loadTargetsList();
     } catch (error) {
         appendOutput('Error', `Failed to add target: ${error.message}`, 'error');
     }
@@ -727,7 +729,7 @@ async function addCredential(event) {
     const hash = document.getElementById('cred-hash').value.trim();
 
     try {
-        await fetch(`${API_BASE}/api/credentials`, {
+        const response = await fetch(`${API_BASE}/api/credentials`, {
             method: 'POST',
             headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
@@ -738,6 +740,10 @@ async function addCredential(event) {
                 hash: hash || null
             })
         });
+        if (!response.ok) {
+            const data = await response.json();
+            throw new Error(data.detail || `HTTP ${response.status}`);
+        }
         appendOutput('System', `Credential ${username} added`, 'success');
     } catch (error) {
         appendOutput('Error', `Failed to add credential: ${error.message}`, 'error');

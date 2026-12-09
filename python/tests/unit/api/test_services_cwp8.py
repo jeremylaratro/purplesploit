@@ -8,8 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from purplesploit.core.framework import Framework
+from purplesploit.registry import build_full_registry
 from purplesploit.services import PurpleSploitServices
 from purplesploit.services.api import create_app
+from purplesploit.services.broker import ExecutionBroker
+from purplesploit.services.registry_api import RegistrySurface
 
 
 @pytest.fixture
@@ -26,9 +29,15 @@ def services(tmp_path):
 
 
 @pytest.fixture
-def client(services):
-    with TestClient(create_app(services)) as client:
+def client(services, tmp_path):
+    app = create_app(services)
+    broker = ExecutionBroker(build_full_registry(services.framework), policy=services.policy)
+    app.state.registry_surface = RegistrySurface(
+        broker, services.framework, tmp_path / "websvc",
+    )
+    with TestClient(app) as client:
         yield client
+    broker.release_all()
 
 
 def test_manifest_runtime_operations_and_parity(services, client):
@@ -61,7 +70,8 @@ def test_execution_uses_real_framework_and_records_assessment(services, client, 
     monkeypatch.setattr(subprocess, "run", external)
     engagement = client.post("/api/v1/assessments", json={"name": "API parity", "targets": ["192.0.2.7"]}).json()
     result = client.post("/api/v1/executions", json={"module_path": "network/nxc_rdp", "operation_name": "test-auth",
-                                                   "options": {"RHOST": "192.0.2.7"}, "engagement_id": engagement["id"]}).json()
+                                                   "options": {"RHOST": "192.0.2.7"}, "engagement_id": engagement["id"],
+                                                   "confirm_destructive": True}).json()
     assert result["success"] and result["outcome"] == "success" and calls
     assessment = client.get(f"/api/v1/assessments/{engagement['id']}").json()
     assert assessment["executions"][0]["request_id"] == result["request_id"]

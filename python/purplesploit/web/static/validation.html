@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PurpleSploit - Validation</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=8.2.0">
     <style>
       /* form + validation-specific bits, built on the portal's CSS variables */
       .vgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:var(--spacing-sm)}
@@ -47,10 +47,10 @@
         <div class="nav-brand"><h1>🔮 PurpleSploit</h1><span class="version">validation</span></div>
         <ul class="nav-menu">
             <li><a href="/">Dashboard</a></li>
-            <li><a href="/static/targets.html">Targets</a></li>
-            <li><a href="/static/c2.html">C2 Terminal</a></li>
-            <li><a href="/static/exploits.html">Exploits</a></li>
-            <li><a href="/static/validation.html" class="active">Validation</a></li>
+            <li><a href="/static/targets.html?v=8.2.0">Targets</a></li>
+            <li><a href="/static/c2.html?v=8.2.0">C2 Terminal</a></li>
+            <li><a href="/static/exploits.html?v=8.2.0">Exploits</a></li>
+            <li><a href="/static/validation.html?v=8.2.0" class="active">Validation</a></li>
             <li><a href="/api/docs" target="_blank">API Docs</a></li>
         </ul>
     </nav>
@@ -168,6 +168,6 @@
         <button class="btn btn-secondary" onclick="doJobs();loadRegistryJobs()">Refresh</button></div><div id="jobs-out"></div><div id="registry-jobs-out"></div></div></div>
     </div>
 
-<script src="/static/js/validation.js"></script>
+<script src="/static/js/validation.js?v=8.2.0"></script>
 </body>
 </html>

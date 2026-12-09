@@ -10,7 +10,7 @@ import pytest
 
 from purplesploit.validation.executors import base
 from purplesploit.validation.executors.base import (
-    SubprocessRunner, RunResult, ToolAttempt, first_successful,
+    CommandRunner, SubprocessRunner, RunResult, ToolAttempt, first_successful,
     missing_dependency_from_result,
 )
 
@@ -103,6 +103,83 @@ def test_timeout_is_not_a_missing_tool(monkeypatch):
     res = SubprocessRunner().run(["nxc", "smb"])
     assert res.missing_tool is None
     assert missing_dependency_from_result(res) is None
+
+
+def test_timeout_normalizes_partial_byte_output(monkeypatch):
+    def fake_run(argv, **kw):
+        raise subprocess.TimeoutExpired(
+            cmd=argv,
+            timeout=1,
+            output=b"\x1b[31mpartial stdout\x1b[0m",
+            stderr=b"partial stderr\xff",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    res = SubprocessRunner().run(["nxc", "ldap"])
+
+    assert res.timed_out is True
+    assert res.stdout == "partial stdout"
+    assert res.stderr == "partial stderr�"
+
+
+def test_background_start_uses_same_argv_environment_and_cwd_seam(monkeypatch):
+    sentinel = object()
+    captured = {}
+
+    def fake_popen(argv, **kwargs):
+        captured["argv"] = argv
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    handle = SubprocessRunner(base_env={"PATH": "/tools", "DROP": "value"}).start(
+        ["nxc", "smb", "192.0.2.10"],
+        env={"KRB5CCNAME": "/run/private.ccache", "DROP": None},
+        cwd="/run/output", stdin="stdin-sink", stdout="stdout-sink",
+        stderr="stderr-sink",
+    )
+
+    assert handle is sentinel
+    assert captured == {
+        "argv": ["nxc", "smb", "192.0.2.10"],
+        "shell": False,
+        "stdin": "stdin-sink",
+        "stdout": "stdout-sink",
+        "stderr": "stderr-sink",
+        "start_new_session": True,
+        "cwd": "/run/output",
+        "env": {"PATH": "/tools", "KRB5CCNAME": "/run/private.ccache"},
+    }
+
+
+def test_foreground_run_forwards_stdin_to_subprocess(monkeypatch):
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = SubprocessRunner(base_env={"PATH": "/tools"}).run(
+        ["nxc", "smb", "192.0.2.10"], cwd="/run/output",
+        stdin=subprocess.DEVNULL,
+    )
+
+    assert result.returncode == 0
+    assert captured["argv"] == ["nxc", "smb", "192.0.2.10"]
+    assert captured["stdin"] is subprocess.DEVNULL
+    assert captured["cwd"] == "/run/output"
+    assert captured["env"] == {"PATH": "/tools"}
+
+
+def test_foreground_only_runner_fails_closed_for_background_start():
+    class ForegroundOnly(CommandRunner):
+        def run(self, argv, **kwargs):
+            return RunResult(0)
+
+    with pytest.raises(NotImplementedError, match="background"):
+        ForegroundOnly().start(["tool"])
 
 
 def test_missing_dependency_from_result_variants():

@@ -45,6 +45,9 @@ class ImpacketTicketerModule(ImpacketAdapter):
 
     def _init_options(self):
         super()._init_options()
+        # Ticket forging is entirely offline.  Unlike the other Impacket
+        # adapters, ticketer never builds a remote identity or opens a socket.
+        self.options.pop("RHOST", None)
         self.options.update({
             "USERNAME": {
                 "value": None, "required": True,

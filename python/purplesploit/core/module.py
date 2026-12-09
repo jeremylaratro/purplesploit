@@ -293,16 +293,20 @@ class BaseModule(ABC):
             return False
         return str(value).strip().lower() in {"1", "true", "yes", "on", "enabled"}
 
-    def validate_options(self) -> tuple[bool, str]:
+    def validate_options(self, option_names=None) -> tuple[bool, str]:
         """
         Validate that all required options are set.
 
         Returns:
             Tuple of (is_valid, error_message)
         """
+        selected = set(option_names) if option_names is not None else None
+
         # Validate new parameter system if available
         if self.parameters:
             for name, param in self.parameters.items():
+                if selected is not None and name not in selected:
+                    continue
                 is_valid, error = param.validate()
                 if not is_valid:
                     return False, error
@@ -310,6 +314,8 @@ class BaseModule(ABC):
         # Fall back to legacy validation
         else:
             for key, option in self.options.items():
+                if selected is not None and key not in selected:
+                    continue
                 if option.get("required", False):
                     value = option.get("value")
                     if value is None or value == "":
@@ -544,7 +550,9 @@ class ExternalToolModule(BaseModule):
         if self.tool_path:
             return True
 
-        self.tool_path = shutil.which(self.tool_name)
+        candidates = (self.tool_name, *getattr(self, "tool_alternatives", ()))
+        self.tool_path = next((path for name in candidates if name
+                               for path in (shutil.which(name),) if path), None)
         return self.tool_path is not None
 
     def build_command(self) -> str:
@@ -576,7 +584,6 @@ class ExternalToolModule(BaseModule):
         """
         import shlex
         import subprocess
-        import os
         from pathlib import Path
         from .execution import ExecutionRequest, ExecutionResult, ExecutionOutcome, utc_now
 
@@ -590,7 +597,11 @@ class ExternalToolModule(BaseModule):
         record = ExecutionResult(
             request_id=request.request_id, module_path=request.module_path,
             operation_name=request.operation_name, correlation_id=request.correlation_id,
-            engagement_id=request.engagement_id, job_id=request.job_id, tool=self.tool_name,
+            engagement_id=request.engagement_id, approval_id=request.approval_id,
+            job_id=request.job_id, targets=list(request.targets),
+            resolved_targets=list(request.resolved_targets),
+            action_risk=request.action_risk,
+            side_effects=list(request.side_effects), tool=self.tool_name,
             auth_context=request.auth_context,
         )
 
@@ -632,6 +643,11 @@ class ExternalToolModule(BaseModule):
             return finish({"success": False, "error": f"Unable to parse command: {e}"})
         if not argv:
             return finish({"success": False, "error": "Command cannot be empty"})
+        # A distribution may expose the same tool under a compatibility name
+        # (for example psexec.py instead of impacket-psexec). Detection records
+        # the concrete executable once; execution must use that exact path.
+        if self.tool_path and argv[0] == self.tool_name:
+            argv[0] = self.tool_path
         request.argv = list(argv)
 
         sensitive_flags = {
@@ -644,15 +660,22 @@ class ExternalToolModule(BaseModule):
                 display_argv[index + 1] = "[redacted]"
         display_command = shlex.join(display_argv)
         record.argv_display = display_argv
-        process_options = {}
-        if request.cwd or request.run_dir:
-            process_options['cwd'] = request.cwd or request.run_dir
+        runner_cwd = request.cwd or request.run_dir
+        runner_env = dict(request.env) or None
+        runner_stdin = None
         if request.run_dir:
             Path(request.run_dir).mkdir(parents=True, exist_ok=True)
-        if request.env:
-            process_options['env'] = {**os.environ, **request.env}
         if self.execution_request is not None and request.stdin == 'none':
-            process_options['stdin'] = subprocess.DEVNULL
+            runner_stdin = subprocess.DEVNULL
+
+        # All external commands share one runner seam.  Registry execution
+        # installs an invocation-scoped runner on its isolated Framework view;
+        # direct/legacy execution uses the production subprocess adapter.
+        # ``vars`` avoids proxy/mock __getattr__ fabricating a runner.
+        runner = vars(self.framework).get('command_runner')
+        if runner is None:
+            from purplesploit.validation.executors.base import SubprocessRunner
+            runner = SubprocessRunner()
 
         try:
             self.log(f"Executing: {display_command}", "info")
@@ -666,13 +689,11 @@ class ExternalToolModule(BaseModule):
                             streams.append(artifact.open('w', encoding='utf-8'))
                             setattr(record, f'{stream}_ref', str(artifact))
                             record.artifacts.append(str(artifact))
-                    process = subprocess.Popen(
-                        argv,
-                        shell=False,
+                    process = runner.start(
+                        argv, env=runner_env, cwd=runner_cwd,
+                        stdin=runner_stdin,
                         stdout=streams[0] if streams else subprocess.DEVNULL,
                         stderr=streams[1] if streams else subprocess.DEVNULL,
-                        start_new_session=True,
-                        **process_options,
                     )
                 finally:
                     for stream in streams:
@@ -690,22 +711,27 @@ class ExternalToolModule(BaseModule):
                     "command": display_command
                 })
             else:
-                # Run synchronously (original behavior)
-                result = subprocess.run(
+                run_result = runner.run(
                     argv,
-                    shell=False,
-                    capture_output=True,
-                    text=True,
+                    env=runner_env,
                     timeout=timeout,
-                    **process_options,
+                    cwd=runner_cwd,
+                    input_data=None,
+                    stdin=runner_stdin,
                 )
-
                 return finish({
-                    "success": result.returncode == 0,
-                    "returncode": result.returncode,
-                    "stdout": result.stdout,
-                    "stderr": result.stderr,
-                    "command": display_command
+                    "success": getattr(run_result, 'returncode', None) == 0
+                               and not bool(getattr(run_result, 'timed_out', False)),
+                    "returncode": getattr(run_result, 'returncode', None),
+                    "stdout": getattr(run_result, 'stdout', '') or '',
+                    "stderr": getattr(run_result, 'stderr', '') or '',
+                    "timed_out": bool(getattr(run_result, 'timed_out', False)),
+                    "error": (
+                        f"Command timed out after {timeout} seconds"
+                        if getattr(run_result, 'timed_out', False)
+                        else getattr(run_result, 'error', None)
+                    ),
+                    "command": display_command,
                 })
         except subprocess.TimeoutExpired as exc:
             return finish({

@@ -119,6 +119,23 @@ def test_report_options_apply_to_canonical_records(golden):
     assert projection["retest"] == golden["retest"]
 
 
+def test_pdf_mode_omits_quadratic_raw_records_but_keeps_actionable_finding(golden, tmp_path):
+    report = ReportData(
+        ReportConfig(include_evidence=True, include_raw_output=True),
+        [Finding.from_dict(golden)],
+    )
+    output = tmp_path / "pdf-source.html"
+    HTMLReportGenerator().generate(report, output, pdf_mode=True)
+    rendered = output.read_text()
+
+    assert golden["title"] in rendered
+    assert golden["description"] in rendered
+    assert golden["remediation"] in rendered
+    assert golden["evidence"][0]["description"] in rendered
+    assert golden["evidence"][0]["content"] not in rendered
+    assert 'class="finding-record"' not in rendered
+
+
 def test_manager_report_preserves_identity_and_all_fields(golden, tmp_path):
     manager = FindingsManager(storage_path=str(tmp_path))
     finding = Finding.from_dict(golden)

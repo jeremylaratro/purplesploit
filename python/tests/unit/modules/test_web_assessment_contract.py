@@ -37,6 +37,9 @@ def process_tools(tmp_path, monkeypatch):
     script.write_text("""#!/usr/bin/env python3
 import json, os, pathlib, sys
 tool = pathlib.Path(sys.argv[0]).name
+if tool == 'httpx' and '-version' in sys.argv:
+    sys.stdout.write('httpx version 1.7.0\\n')
+    sys.exit(0)
 output = json.loads(pathlib.Path(os.environ['WEB_GOLDEN']).read_text())[tool]
 pathlib.Path(os.environ['WEB_ARGV']).write_text(json.dumps(sys.argv))
 if '-o' in sys.argv:

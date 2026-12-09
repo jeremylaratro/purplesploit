@@ -219,7 +219,7 @@ def test_process_failure_is_truthful(framework, monkeypatch, failure, outcome):
     assert len(framework.database.get_module_history()) == 1
 
 
-@pytest.mark.parametrize('options, operation, expected', [({}, 'test-auth', 'RHOST'), ({'BOGUS': 1}, 'test-auth', 'Unknown option'), ({'RHOST': '192.0.2.1'}, 'missing', 'Operation not found')])
+@pytest.mark.parametrize('options, operation, expected', [({}, 'test-auth', 'RHOST'), ({'BOGUS': 1}, 'test-auth', 'not accepted by operation'), ({'RHOST': '192.0.2.1'}, 'missing', 'Operation not found')])
 def test_validation_failure_records_without_process(framework, monkeypatch, options, operation, expected):
     def forbidden(*args, **kwargs):
         pytest.fail('validation failure reached process')
@@ -290,8 +290,8 @@ def test_background_start_is_pending(framework, monkeypatch):
     assert 'handle' not in result.to_dict()
 
 
-def test_interactive_legacy_handler_is_manifested_and_rejected(framework, monkeypatch):
+def test_structured_legacy_handler_is_manifested_and_validated(framework, monkeypatch):
     module = framework.instantiate_module('network/nxc_rdp')
-    assert framework.find_operation(module, 'Pass-the-Hash')['interactive'] is True
+    assert framework.find_operation(module, 'Pass-the-Hash')['interactive'] is False
     result = framework.execute_request(ExecutionRequest('network/nxc_rdp', 'Pass-the-Hash', options={'RHOST': '192.0.2.1'}))
-    assert not result.success and 'interactive' in result.error
+    assert not result.success and 'Required option not set: USERNAME' in result.error

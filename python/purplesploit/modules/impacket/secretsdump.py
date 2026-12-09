@@ -69,18 +69,6 @@ class ImpacketSecretsDumpModule(ImpacketAdapter):
                 "description": "NTLM hash (LM:NT format)",
                 "default": None
             },
-            "SAM": {
-                "value": "true",
-                "required": False,
-                "description": "Dump SAM hashes",
-                "default": "true"
-            },
-            "LSA": {
-                "value": "true",
-                "required": False,
-                "description": "Dump LSA secrets",
-                "default": "true"
-            },
             "NTDS": {
                 "value": "false",
                 "required": False,
@@ -116,8 +104,8 @@ class ImpacketSecretsDumpModule(ImpacketAdapter):
         cmd = self.authentication_argv()
 
         # Options
-        # By default, dumps SAM and LSA
-        # For NTDS, need -just-dc flag
+        # Remote secretsdump always collects its normal local SAM/LSA set.  The
+        # only meaningful remote scope switch exposed here is the DC-only mode.
         if self.option_enabled("NTDS"):
             cmd.append("-just-dc")
 

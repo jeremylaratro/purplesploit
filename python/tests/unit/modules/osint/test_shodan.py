@@ -83,9 +83,9 @@ class TestShodanModuleInit:
         assert "QUERY" in shodan_module.options
         assert "LIMIT" in shodan_module.options
 
-    def test_api_key_option_required(self, shodan_module):
-        """Test API_KEY option is marked as required."""
-        assert shodan_module.options["API_KEY"]["required"] is True
+    def test_api_key_option_allows_environment_and_file_fallbacks(self, shodan_module):
+        """API_KEY is resolved by the handler from option, env, or config."""
+        assert shodan_module.options["API_KEY"]["required"] is False
 
     def test_default_limit(self, shodan_module):
         """Test default limit is set."""

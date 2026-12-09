@@ -5,13 +5,10 @@ follow current NetExec source. They are representative samples, not tool-version
 certification. No target is contacted and Framework.run_operation is not mocked.
 """
 
-import ast
-import inspect
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import textwrap
 from unittest.mock import patch
 
 import pytest
@@ -206,7 +203,7 @@ def test_smb_configured_hash_rejects_missing_values(mock_framework_minimal):
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
-def test_manifests_describe_prompts_and_requirements(adapter, mock_framework_minimal):
+def test_manifests_define_structured_noninteractive_contracts(adapter, mock_framework_minimal):
     module = adapter(mock_framework_minimal)
     operations = module.get_operations()
     assert len({operation["id"] for operation in operations}) == len(operations)
@@ -216,9 +213,10 @@ def test_manifests_describe_prompts_and_requirements(adapter, mock_framework_min
         assert operation["background"] is False
         assert "RHOST" in operation["requires"]
         assert not set(operation["requires"]) & set(operation["optional"])
-        tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(module, operation["handler"]))))
-        prompts = any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "input" for node in ast.walk(tree))
-        assert operation["interactive"] is prompts
+        # Legacy direct calls may still prompt when no execution request exists,
+        # but every registered surface supplies structured options and must never
+        # require an interactive stdin channel.
+        assert operation["interactive"] is False
 
 
 def test_unknown_failure_and_ansi_are_not_invented_as_objects():

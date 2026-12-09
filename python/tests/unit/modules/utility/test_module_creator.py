@@ -57,9 +57,10 @@ class TestModuleCreatorInit:
         assert module_creator.author == "PurpleSploit Team"
         assert module_creator.category == "utility"
 
-    def test_init_options_empty(self, module_creator):
-        """Test options are empty for this utility module."""
-        assert module_creator.options == {}
+    def test_init_options_are_structured_for_all_surfaces(self, module_creator):
+        """The generator is form-driven outside its legacy direct prompt path."""
+        assert {"MODULE_NAME", "CATEGORY", "COMMAND_TEMPLATE", "TOOL_COMMAND",
+                "OPERATIONS_JSON", "OVERWRITE"} <= set(module_creator.options)
 
 
 # =============================================================================

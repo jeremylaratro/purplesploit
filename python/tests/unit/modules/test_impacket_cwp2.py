@@ -48,7 +48,7 @@ def test_process_fixture_observations_and_argv(name):
     argv = process.call_args.args[0]
     assert isinstance(argv, list)
     assert process.call_args.kwargs["shell"] is False
-    assert "Password:with spaces;$(id)" in argv[1]
+    assert any("Password:with spaces;$(id)" in item for item in argv)
     assert result["stdout"] == fixture["stdout"]
     observations = normalize_observations(result, ExecutionRequest(module_path=module.__class__.__module__))
     assert set(fixture["kinds"]) <= {item.kind for item in observations}
@@ -69,6 +69,39 @@ def test_dc_ip_binding(adapter):
     module.set_option("DC_IP", "192.0.2.11")
     argv = module.build_argv()
     assert argv[argv.index("-dc-ip") + 1] == "192.0.2.11"
+
+
+def test_psexec_does_not_expose_or_emit_unsupported_share_flag():
+    module = configured(ImpacketPSExecModule)
+    assert "SHARE" not in module.options
+    module.set_option("COMMAND", "whoami")
+
+    argv = module.build_argv()
+
+    assert "-share" not in argv
+    assert argv[-1] == "whoami"
+
+
+def test_wmiexec_prefers_self_contained_script_over_distribution_wrapper():
+    module = configured(ImpacketWMIExecModule)
+    paths = {
+        "wmiexec.py": "/opt/impacket/wmiexec.py",
+        "impacket-wmiexec": "/usr/bin/impacket-wmiexec",
+    }
+    with patch("shutil.which", side_effect=paths.get):
+        assert module.check_tool_installed() is True
+    assert module.tool_path == "/opt/impacket/wmiexec.py"
+
+
+def test_wmiexec_places_options_before_target_and_command():
+    module = configured(ImpacketWMIExecModule)
+    module.set_option("COMMAND", "whoami")
+
+    argv = module.build_argv()
+
+    target_index = next(i for i, item in enumerate(argv) if "@192.0.2.10" in item)
+    assert argv.index("-codec") < target_index
+    assert argv[-1] == "whoami" and target_index == len(argv) - 2
 
 
 def test_secret_records_preserve_material_in_attributes():

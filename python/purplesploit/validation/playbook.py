@@ -1,7 +1,7 @@
 """Operator playbook generator.
 
 Take the engagement parameters ONCE (interactively or via flags) and emit a filled
-"command book": ready-to-run ``purplesploit validate`` commands for discovery, the
+"command book": ready-to-run ``purplesploit-cli validate`` commands for discovery, the
 SMB/NFS share searches, and every IOC25 technique, grouped by phase, pre-filled with
 the engagement context and annotated with each technique's primary ``--target`` (whose
 meaning is looked up from the authoritative ``inputs.TARGET_PARAM`` map so it is correct
@@ -9,9 +9,9 @@ by construction), the extra params an operator sometimes overrides by hand, and 
 field-tested gotchas (FQDN resolution, mutating->rollback flags, the offline crack
 toolchain).
 
-Run:  ``purplesploit-playbook --domain d --dc-ip ip --user u [--password p | --hash h]``
-      ``purplesploit-playbook -i``             (interactive: prompt for every field)
-      ``purplesploit-playbook ... -o book.md``  (write the book to a file)
+Run:  ``purplesploit-cli playbook --domain d --dc-ip ip --user u [--password p | --hash h]``
+      ``purplesploit-cli playbook -i``             (interactive: prompt for every field)
+      ``purplesploit-cli playbook ... -o book.md``  (write the book to a file)
 
 It prints commands only; it never contacts a target and never stores a secret. The
 password/hash is substituted into the generated commands exactly as entered, so treat
@@ -29,7 +29,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
-TOOL = "purplesploit validate"            # the execution entrypoint (== purplesploit-validate)
+TOOL = "purplesploit-cli validate"
 
 # Authoritative: technique -> the param that ``--target`` fills. Imported from the
 # product so the book never drifts from the real contract; a frozen copy of just the
@@ -172,7 +172,7 @@ def render(args) -> str:
     L.append(f"- Output root: `{out}`  ·  DNS: `{args.dns_server or '(system resolver)'}`")
     L.append("")
     L.append("**Global notes**")
-    L.append("- Execution entrypoint is `purplesploit validate`; `discover` identifies, `run` executes.")
+    L.append("- Execution entrypoint is `purplesploit-cli validate`; `discover` identifies, `run` executes.")
     L.append("- Toolchain on PATH (Kali, or scripts/install-ad-toolchain.sh on a non-Kali host): "
              "impacket-*, certipy-ad, nxc, bloodyAD, hashcat/john.")
     L.append("- Mutating techniques carry `--allow-destructive --yes`; the tool runs its rollback. "
@@ -286,7 +286,7 @@ def _prompt(label: str, default: str = "") -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="purplesploit-playbook",
+        prog="purplesploit-cli playbook",
         description="Generate a filled operator command book for the IOC25 techniques.")
     p.add_argument("-i", "--interactive", action="store_true", help="prompt for every field")
     p.add_argument("--domain")

@@ -99,6 +99,16 @@ class TestDatabaseInitialization:
         mode = cursor.fetchone()[0]
         assert mode.lower() == 'wal'
 
+    def test_current_schema_migration_check_is_read_only(self, database):
+        statements = []
+        database.conn.set_trace_callback(statements.append)
+        database._migrate_database()
+        database.conn.set_trace_callback(None)
+
+        writes = ("BEGIN", "UPDATE", "ALTER", "DELETE", "INSERT", "CREATE")
+        assert not any(statement.lstrip().upper().startswith(writes)
+                       for statement in statements)
+
     def test_credential_migration_adds_account_identity_columns(self, tmp_path):
         from purplesploit.core.database import Database
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from types import SimpleNamespace
 
 from purplesploit.registry import (CapabilityRegistry, ExecutorCapabilityAdapter,
                                     ModuleCapabilityAdapter)
@@ -20,6 +21,7 @@ from ._helpers import (make_framework, make_runtime, make_validation_config,
                        SENTINEL_EXECFIELD, SENTINEL_EXC, SENTINEL_DBDEFAULT,
                        SENTINEL_RECEIPT)
 from purplesploit.validation.executors import REGISTRY as EXECUTORS
+from purplesploit.registry.adapters.executor_adapter import _advisory_code, _error_code
 
 
 def _public_blob(result) -> str:
@@ -158,6 +160,49 @@ def test_executor_receipt_sentinel_absent_from_public(tmp_path):
     # present privately in the raw receipt (errors + non-allowlisted identity field)
     private_receipt = json.dumps(result.private.receipt, default=str)
     assert SENTINEL_RECEIPT in private_receipt
+
+
+def test_engine_owned_partial_coverage_codes_remain_actionable_but_unknowns_are_opaque():
+    assert _error_code("partial:bounds_reached") == "partial:bounds_reached"
+    assert _error_code("partial:subtree_denied") == "partial:subtree_denied"
+    assert _error_code("reauth_failed") == "reauth_failed"
+    assert _error_code("cert_request_failed:private tool detail") == "cert_request_failed"
+    assert _error_code("partial:private-untrusted-detail") == "unspecified"
+    assert _error_code(SENTINEL_RECEIPT) == "unspecified"
+    assert _error_code("ca_template_already_enabled") == "ca_template_already_enabled"
+    assert _error_code("terminal_fact_absent") == "terminal_fact_absent"
+    assert _error_code("computer_credential_required") == "computer_credential_required"
+
+
+def test_advisories_are_separate_from_errors_and_detail_stays_private():
+    adapter = ExecutorCapabilityAdapter("SENTINEL-RECEIPT-TEST", SentinelReceiptExecutor)
+    composed = SimpleNamespace(
+        complete=True,
+        receipt={
+            "errors": [
+                "advisory:rotate_credentials:private-principal",
+                "advisory:unknown-private-detail",
+            ],
+            "steps": [{"ok": True}], "terminal_fact": {"ok": True},
+            "gate": {"classifier": "not_required"},
+        },
+    )
+    public = adapter._project_receipt(SentinelReceiptExecutor(), composed, {})
+    assert public["error_codes"] == []
+    assert public["advisory_codes"] == ["rotate_credentials", "advisory"]
+    assert "private" not in json.dumps(public)
+    assert _advisory_code("not-an-advisory") is None
+
+
+def test_incomplete_receipt_without_provider_errors_gets_a_public_reason():
+    adapter = ExecutorCapabilityAdapter("SENTINEL-RECEIPT-TEST", SentinelReceiptExecutor)
+    composed = SimpleNamespace(
+        complete=False,
+        receipt={"errors": [], "steps": [{"ok": False}], "terminal_fact": {"ok": False},
+                 "gate": {"classifier": "not_required"}},
+    )
+    public = adapter._project_receipt(SentinelReceiptExecutor(), composed, {})
+    assert public["error_codes"] == ["incomplete"]
 
 
 # -- HIGH-4: generic serialization can't reach a private sentinel ----------------

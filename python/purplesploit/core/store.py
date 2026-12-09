@@ -751,32 +751,83 @@ class CanonicalFindingsManager:
             record.record_id: Finding.from_dict(record.payload)
             for record in store.list_records("finding")
         }
+        self._pending_deletes: set[str] = set()
+
+    def _refresh_findings(self):
+        """Refresh the read model so web/CLI/TUI processes share live state."""
+        from .findings import Finding
+
+        self.findings = {
+            record.record_id: Finding.from_dict(record.payload)
+            for record in self.store.list_records("finding")
+        }
 
     def _save_findings(self):
-        existing = {record.record_id for record in self.store.list_records("finding")}
-        current = set(self.findings)
         for finding in self.findings.values():
             payload = finding.to_dict()
             engagement_id = payload.get("metadata", {}).get(
                 "engagement_id", self.default_engagement_id
             )
             self.store.put_record("finding", finding.id, engagement_id, payload, actor="findings")
-        for record_id in existing - current:
+        # Never infer deletions from a process-local cache: another surface may
+        # have added a finding after this manager started. Only an explicit
+        # lifecycle delete is allowed to remove a canonical record.
+        for record_id in self._pending_deletes:
             self.store.delete_record("finding", record_id, actor="findings")
+        self._pending_deletes.clear()
 
     # Reuse the canonical lifecycle implementation without its JSON persistence.
     from .findings import FindingsManager as _Lifecycle
 
-    create = _Lifecycle.create
-    get = _Lifecycle.get
-    update = _Lifecycle.update
-    delete = _Lifecycle.delete
-    list_findings = _Lifecycle.list_findings
-    get_statistics = _Lifecycle.get_statistics
-    add_evidence = _Lifecycle.add_evidence
-    transition_status = _Lifecycle.transition_status
-    _find_duplicate = _Lifecycle._find_duplicate
+    def create(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.create(self, *args, **kwargs)
+
+    def get(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.get(self, *args, **kwargs)
+
+    def update(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.update(self, *args, **kwargs)
+
+    def delete(self, finding_id):
+        self._refresh_findings()
+        if finding_id in self.findings:
+            self._pending_deletes.add(finding_id)
+        try:
+            return self._Lifecycle.delete(self, finding_id)
+        except BaseException:
+            self._pending_deletes.discard(finding_id)
+            raise
+
+    def list_findings(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.list_findings(self, *args, **kwargs)
+
+    def get_statistics(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.get_statistics(self, *args, **kwargs)
+
+    def add_evidence(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.add_evidence(self, *args, **kwargs)
+
+    def transition_status(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.transition_status(self, *args, **kwargs)
+
+    def _find_duplicate(self, *args, **kwargs):
+        return self._Lifecycle._find_duplicate(self, *args, **kwargs)
     _similar_titles = _Lifecycle._similar_titles
-    export_json = _Lifecycle.export_json
-    import_json = _Lifecycle.import_json
-    to_report_generator = _Lifecycle.to_report_generator
+    def export_json(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.export_json(self, *args, **kwargs)
+
+    def import_json(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.import_json(self, *args, **kwargs)
+
+    def to_report_generator(self, *args, **kwargs):
+        self._refresh_findings()
+        return self._Lifecycle.to_report_generator(self, *args, **kwargs)

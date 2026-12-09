@@ -346,6 +346,22 @@ class CommandHandler:
                 self.framework, self.display, services=self.services)
         return self._registry_console.execute(args)
 
+    def _run_loaded_through_registry(self, module, operation=None):
+        """Compatibility adapter for the historical ``use; run`` workflow."""
+        from .registry_commands import RegistryConsole
+
+        if self._registry_console is None:
+            self._registry_console = RegistryConsole(
+                self.framework, self.display, services=self.services)
+        result = self._registry_console.run_loaded_module(module, operation)
+        if result is not None:
+            return result
+        # Direct execution is retained only for the explicit synthetic/test
+        # classification inside RegistryConsole.run_loaded_module.
+        if operation is not None:
+            return self.framework.run_operation(module, operation)
+        return self.framework.run_module(module)
+
     def _use_module(self, path):
         """Remember only successfully loaded modules, using their canonical paths."""
         module = self.framework.use_module(path)
@@ -879,7 +895,7 @@ class CommandHandler:
         else:
             # Traditional single-operation module
             self.display.print_info(f"Running module: {module.name}")
-            results = self.framework.run_module(module)
+            results = self._run_loaded_through_registry(module)
             self.display.print_results(results)
 
         return True
@@ -2028,8 +2044,15 @@ class CommandHandler:
                     sys.stderr = open(os.devnull, 'w')
 
                     # Run with error-only logging to suppress HTTP request logs
+                    from purplesploit.services.server import build_application
+                    local_bind = host in {"127.0.0.1", "localhost", "::1"}
+                    application = build_application(
+                        api_token=os.getenv("PURPLESPLOIT_API_TOKEN"),
+                        bind_host=host,
+                        insecure=local_bind,
+                    )
                     uvicorn.run(
-                        "purplesploit.api.server:app",
+                        application,
                         host=host,
                         port=port,
                         reload=False,
@@ -2934,7 +2957,7 @@ class CommandHandler:
         Returns:
             Results dictionary
         """
-        return self.framework.run_operation(module, operation)
+        return self._run_loaded_through_registry(module, operation)
 
     def cmd_go(self, args: List[str]) -> bool:
         """

@@ -431,8 +431,15 @@ class UtilityCommandsMixin:
                     sys.stdout = open(os.devnull, 'w')
                     sys.stderr = open(os.devnull, 'w')
 
+                    from purplesploit.services.server import build_application
+                    local_bind = host in {"127.0.0.1", "localhost", "::1"}
+                    application = build_application(
+                        api_token=os.getenv("PURPLESPLOIT_API_TOKEN"),
+                        bind_host=host,
+                        insecure=local_bind,
+                    )
                     uvicorn.run(
-                        "purplesploit.api.server:app",
+                        application,
                         host=host,
                         port=port,
                         reload=False,

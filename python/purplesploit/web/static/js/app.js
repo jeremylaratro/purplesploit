@@ -352,6 +352,15 @@ window.AutoRefresh = AutoRefresh;
 document.addEventListener('DOMContentLoaded', () => {
     console.log('🔮 PurpleSploit Web Portal loaded');
 
+    // Keep the static shell aligned with the installed package version. The
+    // literal is only a no-JavaScript fallback for the release artifact.
+    fetch(`${API_BASE_URL}/api/banner`, { headers: apiHeaders() })
+        .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
+        .then(data => document.querySelectorAll('.version').forEach(
+            node => { node.textContent = `v${data.version}`; }
+        ))
+        .catch(error => console.warn('Unable to load runtime version:', error));
+
     // Add any global event listeners here
     setupGlobalHandlers();
 });

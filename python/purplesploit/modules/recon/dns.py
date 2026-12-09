@@ -39,6 +39,8 @@ class DNSModule(ExternalToolModule):
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        for name in ("RHOST", "RPORT", "URL"):
+            self.options.pop(name, None)
 
         self.options.update({
             "DOMAIN": {
@@ -63,7 +65,7 @@ class DNSModule(ExternalToolModule):
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """Get available DNS operations."""
-        return [
+        operations = [
             {
                 "name": "Zone Transfer (AXFR)",
                 "description": "Attempt DNS zone transfer to dump all records",
@@ -100,6 +102,12 @@ class DNSModule(ExternalToolModule):
                 "handler": self.op_reverse_lookup
             },
         ]
+        for operation in operations:
+            operation.update(
+                requires=["DOMAIN"],
+                optional=["NAMESERVER", "SWITCHES"],
+            )
+        return operations
 
     def build_command(self) -> str:
         """Build the dig command."""

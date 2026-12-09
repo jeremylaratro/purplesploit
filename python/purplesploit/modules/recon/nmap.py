@@ -92,6 +92,8 @@ class NmapModule(ExternalToolModule):
 
     def _init_options(self):
         super()._init_options()
+        self.options.pop("RPORT", None)
+        self.options.pop("URL", None)
         definitions = {
             "RHOST": (None, "Target host, network, or whitespace-separated targets"),
             "TARGETS": (None, "Additional target list (list or whitespace-separated string)"),
@@ -141,7 +143,8 @@ class NmapModule(ExternalToolModule):
             return True
         return super().set_option(key, value)
 
-    def validate_options(self):
+    def validate_options(self, option_names=None):
+        del option_names  # Every scan profile uses the same target/build invariants.
         # Preserve RHOST's legacy metadata while accepting list/file input.
         if not any(self.get_option(key) for key in ("RHOST", "TARGETS", "TARGET_FILE")):
             return False, "RHOST, TARGETS or TARGET_FILE is required"
@@ -161,6 +164,8 @@ class NmapModule(ExternalToolModule):
                  # interactive invocation preference, not an inherent
                  # operation requirement advertised by the catalog.
                  "background": False, "emits": ["host", "service"], "tool": "nmap",
+                 "requires": ["RHOST"],
+                 "optional": [key for key in self.options if key != "RHOST"],
                  "supported_tool_versions": [], "standards": []}
                 for name, profile in NMAP_PROFILES.items()]
 

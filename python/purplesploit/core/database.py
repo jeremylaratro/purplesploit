@@ -12,6 +12,7 @@ Thread-safe implementation using connection pooling and locking.
 
 import sqlite3
 import json
+import os
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -19,6 +20,25 @@ from typing import Dict, List, Any, Optional
 from pathlib import Path
 
 from .execution import generate_account_ref
+
+
+def canonical_data_dir(data_dir: str | Path | None = None) -> Path:
+    """Return the one persistent data root used by every operator surface.
+
+    An explicit path wins, followed by ``PURPLESPLOIT_DATA_DIR``.  The default is
+    user-scoped and independent of the caller's current working directory so the
+    web service, CLI, and TUI cannot silently create separate inventories.
+    """
+    selected = data_dir if data_dir is not None else os.getenv("PURPLESPLOIT_DATA_DIR")
+    if selected:
+        return Path(selected).expanduser()
+    legacy_root = os.getenv("PURPLESPLOIT_HOME")
+    return Path(legacy_root).expanduser() if legacy_root else Path.home() / ".purplesploit"
+
+
+def canonical_database_path(data_dir: str | Path | None = None) -> Path:
+    """Return the canonical framework inventory database path."""
+    return canonical_data_dir(data_dir) / "framework.db"
 
 
 class Database:
@@ -37,12 +57,7 @@ class Database:
             db_path: Path to SQLite database file
         """
         if db_path is None:
-            # Default to ~/.purplesploit/purplesploit.db
-            home = Path.home()
-            ps_dir = home / ".purplesploit"
-            ps_dir.mkdir(mode=0o700, exist_ok=True)
-            ps_dir.chmod(0o700)
-            db_path = str(ps_dir / "purplesploit.db")
+            db_path = str(canonical_database_path())
 
         # Ensure parent directory exists for custom paths
         db_path_obj = Path(db_path)
@@ -174,6 +189,19 @@ class Database:
         cursor.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_account_ref
             ON credentials(account_ref)
+        """)
+
+        # Small, server-owned UI/runtime state.  Capability drafts contain only
+        # public selectors and non-secret parameters; execution results are the
+        # broker's already-sanitized public projection.  Keeping this beside the
+        # target/credential inventory makes browser refreshes use the same
+        # canonical store instead of introducing a client-only state silo.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS operator_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
         """)
 
         # Services detected on targets
@@ -311,6 +339,34 @@ class Database:
         # Check if credentials table exists
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='credentials'")
         if cursor.fetchone():
+            # A normal process startup must remain read-only here.  The old
+            # migration unconditionally opened a write transaction and issued
+            # no-op UPDATEs, so parallel CLI/TUI startups could exhaust the
+            # SQLite busy timeout even when the schema was already current.
+            current_columns = {
+                row["name"] for row in cursor.execute("PRAGMA table_info(credentials)")
+            }
+            migration_columns = {
+                "dcip", "dns", "account_ref", "scope", "local_host", "metadata"
+            }
+            if migration_columns.issubset(current_columns):
+                current_rows = cursor.execute(
+                    "SELECT account_ref, username, scope, domain, local_host "
+                    "FROM credentials ORDER BY id"
+                ).fetchall()
+                identities = set()
+                migration_needed = False
+                for row in current_rows:
+                    identity = (
+                        row["username"], row["scope"], row["domain"], row["local_host"]
+                    )
+                    if not row["account_ref"] or identity in identities:
+                        migration_needed = True
+                        break
+                    identities.add(identity)
+                if not migration_needed:
+                    return
+
             with self.conn:
                 cursor.execute("BEGIN")
                 original_columns = {
@@ -384,11 +440,11 @@ class Database:
                             [(extra["id"],) for extra in extras],
                         )
 
-                    cursor.execute(
-                        "UPDATE credentials SET account_ref = ? WHERE id = ? "
-                        "AND (account_ref IS NULL OR account_ref = '')",
-                        (generate_account_ref(*identity), kept["id"]),
-                    )
+                    if not kept["account_ref"]:
+                        cursor.execute(
+                            "UPDATE credentials SET account_ref = ? WHERE id = ?",
+                            (generate_account_ref(*identity), kept["id"]),
+                        )
 
     def _invalidate_cache(self, pattern: str = None):
         """
@@ -600,6 +656,31 @@ class Database:
             self._invalidate_cache('targets_')
         return removed
 
+    def update_target(self, identifier: str, *, target_type: str,
+                      new_identifier: str, name: str = None,
+                      metadata: Dict = None) -> bool:
+        """Update one target without changing its database identity."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE targets
+                   SET type = ?, identifier = ?, name = ?, metadata = ?,
+                       status = CASE
+                           WHEN ? = 'network' AND instr(?, '/') > 0 THEN 'subnet'
+                           WHEN identifier <> ? THEN 'unverified'
+                           WHEN status = 'subnet' THEN 'unverified'
+                           ELSE status
+                       END
+                   WHERE identifier = ?""",
+                (
+                    target_type, new_identifier, name, json.dumps(metadata or {}),
+                    target_type, new_identifier, new_identifier, identifier,
+                ),
+            )
+            updated = cursor.rowcount > 0
+        if updated:
+            self._invalidate_cache('targets_')
+        return updated
+
     def mark_target_verified(self, identifier: str) -> bool:
         """
         Mark a target as verified (responsive to scans).
@@ -705,7 +786,7 @@ class Database:
         """
         with self._lock:
             cursor = self.conn.cursor()
-            cursor.execute("SELECT * FROM credentials")
+            cursor.execute("SELECT * FROM credentials ORDER BY id")
 
             creds = []
             for row in cursor.fetchall():
@@ -758,6 +839,32 @@ class Database:
             )
             return cursor.rowcount > 0
 
+    def update_credential_record(self, account_ref: str, values: Dict) -> bool:
+        """Update allowlisted fields while retaining a stable account reference.
+
+        Missing secret fields preserve their current values; callers pass an
+        explicit ``None`` to clear one. This prevents metadata-only browser edits
+        from erasing material that is intentionally never returned by GET.
+        """
+        allowed = {
+            "name", "username", "password", "scope", "domain", "local_host",
+            "dcip", "dns", "hash", "hash_type", "metadata",
+        }
+        updates = {key: value for key, value in values.items() if key in allowed}
+        if not updates:
+            return False
+        if "scope" in updates and updates["scope"] not in {None, "local", "domain", "machine"}:
+            raise ValueError("credential scope must be 'local', 'domain', 'machine', or None")
+        if "metadata" in updates:
+            updates["metadata"] = json.dumps(updates["metadata"] or {})
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE credentials SET {assignments} WHERE account_ref = ?",
+                (*updates.values(), account_ref),
+            )
+            return cursor.rowcount > 0
+
     def clear_all_credentials(self) -> int:
         """Remove every stored credential and return the number removed."""
         with self._get_cursor() as cursor:
@@ -765,6 +872,37 @@ class Database:
             count = cursor.fetchone()[0]
             cursor.execute("DELETE FROM credentials")
         return count
+
+    # Operator state methods
+    def get_operator_state(self, key: str, default=None):
+        """Return one JSON operator-state value from the canonical database."""
+        with self._lock:
+            cursor = self.conn.cursor()
+            cursor.execute("SELECT value FROM operator_state WHERE key = ?", (key,))
+            row = cursor.fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value"])
+        except (TypeError, ValueError):
+            return default
+
+    def set_operator_state(self, key: str, value) -> None:
+        """Persist a bounded caller-validated JSON value under ``key``."""
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True)
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO operator_state(key, value, updated_at)
+                   VALUES (?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(key) DO UPDATE SET
+                     value = excluded.value, updated_at = CURRENT_TIMESTAMP""",
+                (key, encoded),
+            )
+
+    def delete_operator_state(self, key: str) -> bool:
+        with self._get_cursor() as cursor:
+            cursor.execute("DELETE FROM operator_state WHERE key = ?", (key,))
+            return cursor.rowcount > 0
 
     # Service Methods
     def add_service(self, target: str, service: str, port: int,

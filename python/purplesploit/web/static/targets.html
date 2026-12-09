@@ -4,20 +4,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Targets - PurpleSploit</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=8.2.0">
 </head>
 <body>
     <nav class="navbar">
         <div class="nav-brand">
             <h1>🔮 PurpleSploit</h1>
-            <span class="version">v7.0.0</span>
+            <span class="version">v8.2.0</span>
         </div>
         <ul class="nav-menu">
             <li><a href="/">Dashboard</a></li>
-            <li><a href="/static/targets.html" class="active">Targets</a></li>
-            <li><a href="/static/c2.html">C2 Terminal</a></li>
-            <li><a href="/static/exploits.html">Exploits</a></li>
-            <li><a href="/static/validation.html">Validation</a></li>
+            <li><a href="/static/targets.html?v=8.2.0" class="active">Targets</a></li>
+            <li><a href="/static/c2.html?v=8.2.0">C2 Terminal</a></li>
+            <li><a href="/static/exploits.html?v=8.2.0">Exploits</a></li>
+            <li><a href="/static/validation.html?v=8.2.0">Validation</a></li>
             <li><a href="/api/docs" target="_blank">API Docs</a></li>
         </ul>
     </nav>
@@ -45,10 +45,10 @@
     </div>
 
     <footer class="footer">
-        <p>&copy; 2025 PurpleSploit - Pentesting Framework</p>
+        <p>&copy; 2026 PurpleSploit - Pentesting Framework</p>
     </footer>
 
-    <script src="/static/js/app.js"></script>
+    <script src="/static/js/app.js?v=8.2.0"></script>
     <script>
         let allTargets = [];
         let allServices = {};
@@ -178,7 +178,7 @@
                         ` : ''}
 
                         <div class="target-actions">
-                            <a href="/static/target.html?ip=${encodeURIComponent(target.ip)}" class="btn btn-primary">View Full Analysis</a>
+                            <a href="/static/target.html?ip=${encodeURIComponent(target.ip)}&v=8.2.0" class="btn btn-primary">View Full Analysis</a>
                         </div>
                     </div>
                 `;

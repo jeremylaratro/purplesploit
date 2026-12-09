@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from importlib import import_module
 import inspect
+import json
 from pathlib import Path
 from threading import Lock, RLock
 from uuid import uuid4
@@ -11,14 +13,21 @@ from uuid import uuid4
 from purplesploit.core.assessment import (
     AssessmentProfile,
     AssessmentService,
+    FindingLink,
     MethodologyCatalog,
     TestPlan,
 )
 from purplesploit.core.attack_graph import AttackGraph
 from purplesploit.core.auto_enum import AutoEnumPipeline, EnumPhase, EnumScope
 from purplesploit.core.credential_spray import CredentialSpray, SprayPattern
-from purplesploit.core.execution import ExecutionRequest, Observation
-from purplesploit.core.findings import Finding, Severity, FindingStatus
+from purplesploit.core.execution import (
+    ExecutionOutcome,
+    ExecutionRequest,
+    ExecutionResult,
+    Observation,
+    utc_now,
+)
+from purplesploit.core.findings import Evidence, Finding, Severity, FindingStatus
 from purplesploit.core.jobs import JobManager, serializable
 from purplesploit.core.evidence import EvidenceStore
 from purplesploit.core.secrets import EncryptedFileSecretProvider, SecretRedactor
@@ -38,6 +47,7 @@ from purplesploit.core.support import create_support_bundle
 from purplesploit.distributed.coordinator import Coordinator
 from purplesploit.integrations import IntegrationService
 from purplesploit.ai import AdvisoryService
+from purplesploit.services.privesc_presentation import present_coded_finding
 
 
 class _JobFramework:
@@ -158,6 +168,11 @@ class PurpleSploitServices:
         self.graph = graph or getattr(framework, "attack_graph", None) or AttackGraph()
         self.jobs = jobs or JobManager()
         self._graph_lock = RLock()
+        # The graph is a derived view, while execution observations are durable.
+        # Rebuild it on startup so a service restart cannot make persisted audit
+        # results disappear from the dashboard/report graph sink.
+        for record in self.store.list_records("execution"):
+            self._ingest_execution(record.payload)
         self._workflow_jobs = {}
         self._workflow_lock = Lock()
         self._imports = []
@@ -205,16 +220,7 @@ class PurpleSploitServices:
             return self.policy.explain(request)
         with self.policy.permit(request):
             result = self.framework.execute_request(request)
-        self._ingest_execution(result)
-        if request.engagement_id:
-            self.assessments.record_execution(request.engagement_id, result)
-            self.store.put_record(
-                "execution",
-                result.request_id,
-                request.engagement_id,
-                result.to_dict(),
-                actor="execution",
-            )
+        self._persist_execution(result, request.engagement_id)
         return result.to_dict()
 
     def _ingest_execution(self, result):
@@ -230,6 +236,325 @@ class PurpleSploitServices:
                     for item in observations
                 ]
             )
+
+    def _ensure_execution_engagement(self, engagement_id=None):
+        engagement_id = engagement_id or "local-default"
+        try:
+            return self.assessments.get_engagement(engagement_id)
+        except FileNotFoundError:
+            return self.assessments.create_engagement(
+                "Local execution history" if engagement_id == "local-default"
+                else f"Execution history: {engagement_id}",
+                engagement_id=engagement_id,
+                metadata={"auto_created_for_execution": True},
+            )
+
+    def _safe_execution(self, result, engagement_id=None) -> ExecutionResult:
+        """Build the durable, browser-safe execution projection.
+
+        Raw command output and argv remain in their private runtime stores. Typed
+        observations and non-secret target/account provenance are the canonical
+        source for history, graph, findings, and exports.
+        """
+        data = result.to_dict() if hasattr(result, "to_dict") else deepcopy(result)
+        data = self.redactor.redact(data)
+        data["engagement_id"] = engagement_id or data.get("engagement_id") or "local-default"
+        data["raw_result"] = {}
+        data["argv_display"] = []
+        if data.get("error"):
+            data["error"] = "execution_error"
+        for observation in data.get("observations", []):
+            observation["engagement_id"] = data["engagement_id"]
+        return ExecutionResult.from_dict(data)
+
+    def _persist_execution(self, result, engagement_id=None) -> ExecutionResult:
+        safe = self._safe_execution(result, engagement_id)
+        engagement = self._ensure_execution_engagement(safe.engagement_id)
+        existing = next(
+            (index for index, item in enumerate(engagement.executions)
+             if item.get("request_id") == safe.request_id),
+            None,
+        )
+        if existing is None:
+            safe = self.assessments.record_execution(safe.engagement_id, safe)
+        else:
+            engagement.executions[existing] = safe.to_dict()
+            self.assessments.repository.update(engagement)
+        self.store.put_record(
+            "execution", safe.request_id, safe.engagement_id, safe.to_dict(),
+            actor="execution",
+        )
+        self._ingest_execution(safe)
+        self._materialize_execution_findings(safe)
+        return safe
+
+    def _materialize_execution_findings(self, result: ExecutionResult) -> None:
+        """Upsert typed finding observations into the canonical finding lifecycle."""
+        changed = []
+        severity_map = {
+            "critical": Severity.CRITICAL,
+            "high": Severity.HIGH,
+            "warn": Severity.MEDIUM,
+            "medium": Severity.MEDIUM,
+            "low": Severity.LOW,
+            "info": Severity.INFO,
+        }
+        for observation in result.observations:
+            if observation.kind != "finding":
+                continue
+            attributes = self.redactor.redact(observation.attributes)
+            presentation = present_coded_finding(
+                attributes, observation.target, result.module_path,
+            )
+            script = str(attributes.get("script") or "local-audit")
+            section = str(attributes.get("section") or attributes.get("class_id") or "signal")
+            title = str(
+                (presentation or {}).get("check_title")
+                or attributes.get("title")
+                or f"Privilege escalation signal: {script} / {section}"
+            )
+            severity_name = str(attributes.get("severity") or "info").lower()
+            verification = (presentation or {}).get("verification", {})
+            finding = Finding(
+                id=observation.observation_id,
+                title=title,
+                severity=severity_map.get(severity_name, Severity.INFO),
+                description=str(
+                    (presentation or {}).get("observed_evidence", {}).get("summary")
+                    or attributes.get("description")
+                    or "A coded local privilege-escalation audit signal was observed."
+                ),
+                target=observation.target,
+                module_name=result.module_path,
+                remediation=str((presentation or {}).get("remediation") or ""),
+                references=list((presentation or {}).get("references") or []),
+                tags=["local-audit", "privesc", str(attributes.get("transport") or "unknown")],
+                attribution={
+                    "source_execution_id": result.request_id,
+                    "source_observation_id": observation.observation_id,
+                },
+                evidence=[Evidence(
+                    id=f"{observation.observation_id}-coded",
+                    finding_id=observation.observation_id,
+                    title="Coded local-audit evidence",
+                    description="Secret-free procedure and result fields from the audited check.",
+                    content=json.dumps(attributes, sort_keys=True, default=str),
+                    evidence_type="text",
+                    metadata={
+                        "transport": attributes.get("transport"),
+                        "technique": attributes.get("technique"),
+                        "check": attributes.get("check"),
+                        "procedure": verification.get("procedure") or attributes.get("procedure"),
+                        "command": verification.get("command") or attributes.get("command"),
+                        "expected_signal": verification.get("expected_signal"),
+                    },
+                )],
+                metadata={
+                    "engagement_id": result.engagement_id,
+                    "approval_id": result.approval_id,
+                    "capability_id": result.module_path,
+                    "transport": attributes.get("transport"),
+                    "account_ref": (
+                        result.auth_context.account_ref if result.auth_context else None
+                    ),
+                    "coded_attributes": attributes,
+                    "presentation": presentation,
+                },
+            )
+            self.findings.findings[finding.id] = finding
+            changed.append(finding)
+        if not changed:
+            return
+        self.findings._save_findings()
+        # Persist finding snapshots as one engagement mutation. Calling
+        # ``link_finding`` once per observation rewrote the ever-growing
+        # engagement document N times (quadratic time and WAL growth); a real
+        # exhaustive host audit with 1,266 coded signals appeared hung for
+        # minutes after its transport had already completed.
+        engagement = self.assessments.get_engagement(result.engagement_id)
+        linked = {item.id: index for index, item in enumerate(engagement.findings)}
+        for finding in changed:
+            snapshot = deepcopy(finding.to_dict())
+            if finding.id in linked:
+                engagement.findings[linked[finding.id]].snapshot = snapshot
+            else:
+                engagement.findings.append(FindingLink(finding.id, snapshot))
+                linked[finding.id] = len(engagement.findings) - 1
+        self.assessments.repository.update(engagement)
+
+    @staticmethod
+    def _audit_transport(document: dict, item: dict | None = None) -> str:
+        item = item or {}
+        explicit = item.get("transport") or document.get("transport")
+        if explicit in {"ssh", "winrm", "smbexec"}:
+            return explicit
+        return "winrm" if (item.get("os") or document.get("os")) == "windows" else "ssh"
+
+    def _registry_audit_observations(self, document: dict, provenance: dict) -> list[Observation]:
+        from purplesploit.registry.adapters import aranum as aranum_adapter
+
+        schema = document.get("schema")
+        request_id = provenance["request_id"]
+        common = {
+            "source_execution_id": request_id,
+            "module_path": provenance["module_path"],
+            "operation_name": provenance.get("operation_name"),
+            "engagement_id": provenance.get("engagement_id"),
+            "approval_id": provenance.get("approval_id"),
+            "authorized_targets": list(provenance.get("resolved_targets") or []),
+            "auth_context": provenance.get("auth_context"),
+            "source_schema": schema,
+        }
+        observations = []
+        allowed_scripts = {
+            script for scripts in aranum_adapter._PRIVESC_SUBSET.values()
+            for script in scripts
+        }
+        allowed_sections = {
+            *aranum_adapter._SECTION_CODE.values(),
+            aranum_adapter.SECTION_UNKNOWN,
+            aranum_adapter.SECTION_PREAMBLE,
+        }
+
+        def coded_row(value, identifier):
+            if not isinstance(value, dict):
+                return None
+            script = value.get("script")
+            section = value.get("section")
+            severity = value.get("severity")
+            opaque_id = value.get(identifier)
+            if (script not in allowed_scripts or section not in allowed_sections
+                    or severity not in {"info", "warn", "critical"}
+                    or not isinstance(opaque_id, str) or len(opaque_id) != 12
+                    or any(char not in "0123456789abcdef" for char in opaque_id)):
+                return None
+            return value
+
+        if schema == "aranum.privesc.v1":
+            target = str(document.get("target_host") or "")
+            checks = {item.get("script"): item for item in document.get("checks", [])
+                      if isinstance(item, dict) and item.get("script")}
+            for vector in document.get("vectors", []):
+                vector = coded_row(vector, "vector_id")
+                if vector is None:
+                    continue
+                coded = {key: vector.get(key) for key in
+                         ("vector_id", "script", "section", "severity")}
+                coded.update({
+                    "os": document.get("os"),
+                    "transport": self._audit_transport(document, vector),
+                    "technique": vector.get("script"),
+                    "check": vector.get("section"),
+                    "procedure": vector.get("section"),
+                    "command": vector.get("script"),
+                    "evidence_type": "coded-audit-signal",
+                    "partial": bool(document.get("partial")),
+                    "truncated": bool(document.get("truncated")),
+                })
+                check = checks.get(vector.get("script"), {})
+                coded.update({key: check.get(key) for key in (
+                    "check_id", "technique_id", "technique", "command_sha256",
+                    "evidence_sha256",
+                ) if check.get(key) is not None})
+                observations.append(Observation(
+                    "finding", target, attributes=coded,
+                    source_id=str(vector.get("vector_id") or ""), **common,
+                ))
+        elif schema == "aranum.fleet-privesc.v1":
+            host_audits = {
+                str(item.get("host")): item for item in document.get("host_audits", [])
+                if isinstance(item, dict) and item.get("host")
+            }
+            for vector_class in document.get("classes", []):
+                vector_class = coded_row(vector_class, "class_id")
+                if vector_class is None:
+                    continue
+                coded = {key: vector_class.get(key) for key in (
+                    "class_id", "os", "script", "section", "severity",
+                    "exploitability", "affected_host_count", "occurrences", "score",
+                )}
+                coded["technique"] = vector_class.get("script")
+                coded["check"] = vector_class.get("section")
+                coded["procedure"] = vector_class.get("section")
+                coded["command"] = vector_class.get("script")
+                coded["evidence_type"] = "coded-audit-signal"
+                for host in vector_class.get("affected_hosts", []):
+                    audit = host_audits.get(str(host), {})
+                    host_coded = dict(coded)
+                    host_coded["transport"] = self._audit_transport(
+                        document, audit or vector_class,
+                    )
+                    host_coded["evidence_ref"] = audit.get("evidence_ref")
+                    check = next((item for item in audit.get("checks", [])
+                                  if isinstance(item, dict)
+                                  and item.get("script") == vector_class.get("script")), {})
+                    host_coded.update({key: check.get(key) for key in (
+                        "check_id", "technique_id", "technique", "command_sha256",
+                        "evidence_sha256",
+                    ) if check.get(key) is not None})
+                    observations.append(Observation(
+                        "finding", str(host), attributes=host_coded,
+                        source_id=str(vector_class.get("class_id") or ""), **common,
+                    ))
+            for row in document.get("inconclusive_hosts", []):
+                if isinstance(row, dict):
+                    observations.append(Observation(
+                        "note", str(row.get("host") or ""),
+                        attributes={
+                            "audit_status": "inconclusive",
+                            "error_code": row.get("error_code"),
+                        },
+                        **common,
+                    ))
+        return observations
+
+    def ingest_registry_execution(self, public, private, provenance=None):
+        """Persist a registry result before its broker-private product is released."""
+        execution = private.get("execution") if isinstance(private, dict) else None
+        if isinstance(execution, dict):
+            return self._persist_execution(ExecutionResult.from_dict(execution))
+        if not provenance:
+            return None
+        detail = public.get("result") if isinstance(public.get("result"), dict) else {}
+        document = private.get("findings_doc") if isinstance(private, dict) else None
+        observations = self._registry_audit_observations(
+            document, provenance,
+        ) if isinstance(document, dict) else []
+        observations.append(Observation(
+            "note",
+            str(detail.get("target_host") or
+                next(iter(provenance.get("resolved_targets") or []), "scope")),
+            attributes={"registry_summary": self.redactor.redact(detail)},
+            source_execution_id=provenance["request_id"],
+            module_path=provenance["module_path"],
+            operation_name=provenance.get("operation_name"),
+            engagement_id=provenance.get("engagement_id"),
+            approval_id=provenance.get("approval_id"),
+            authorized_targets=list(provenance.get("resolved_targets") or []),
+            auth_context=provenance.get("auth_context"),
+        ))
+        status = str(public.get("status") or "failed")
+        succeeded = status in {"complete", "success", "completed"}
+        outcome = ExecutionOutcome.SUCCESS if succeeded else (
+            ExecutionOutcome.RUNNING if status == "running" else ExecutionOutcome.FAILED
+        )
+        result = ExecutionResult(
+            request_id=provenance["request_id"], outcome=outcome,
+            success=succeeded, module_path=provenance["module_path"],
+            operation_name=provenance.get("operation_name"),
+            correlation_id=provenance.get("correlation_id"),
+            engagement_id=provenance.get("engagement_id"),
+            approval_id=provenance.get("approval_id"), job_id=public.get("job_id"),
+            targets=list(provenance.get("targets") or []),
+            resolved_targets=list(provenance.get("resolved_targets") or []),
+            action_risk=provenance.get("action_risk"),
+            side_effects=list(provenance.get("side_effects") or []),
+            auth_context=provenance.get("auth_context"), observations=observations,
+            artifacts=[detail["findings_ref"]] if isinstance(detail.get("findings_ref"), str) else [],
+            finished_at=utc_now(), tool=public.get("capability_id"),
+            error=None if succeeded else "execution_incomplete",
+        )
+        return self._persist_execution(result)
 
     def capability_manifest(self):
         catalog = []
@@ -264,6 +589,8 @@ class PurpleSploitServices:
                 ("modules", "modules", "GET", "/modules"),
                 ("operations", "operations", "GET", "/operations"),
                 ("execution", "execute", "POST", "/executions"),
+                ("execution_history", "execution_list", "GET", "/executions"),
+                ("execution_detail", "execution_get", "GET", "/executions/{request_id}"),
                 ("workflows", "workflow_list", "GET", "/workflows"),
                 ("workflow_create", "workflow_create", "POST", "/workflows"),
                 ("workflow_templates", "workflow_templates", "GET", "/workflow-templates"),
@@ -274,6 +601,8 @@ class PurpleSploitServices:
                 ("assessments", "engagement_list", "GET", "/assessments"),
                 ("assessment_create", "engagement_create", "POST", "/assessments"),
                 ("assessment_detail", "engagement_get", "GET", "/assessments/{engagement_id}"),
+                ("assessment_export", "assessment_export", "GET",
+                 "/assessments/{engagement_id}/export"),
                 (
                     "assessment_actions",
                     "assessment_action",
@@ -622,7 +951,42 @@ class PurpleSploitServices:
         return serializable(getattr(self.assessments, action)(engagement_id, **values))
 
     def finding_list(self):
-        return [finding.to_dict() for finding in self.findings.list_findings()]
+        projected = []
+        for finding in self.findings.list_findings():
+            item = finding.to_dict()
+            metadata = item.get("metadata") or {}
+            presentation = metadata.get("presentation")
+            if not presentation:
+                presentation = present_coded_finding(
+                    metadata.get("coded_attributes") or {},
+                    item.get("target") or "",
+                    metadata.get("capability_id") or item.get("module_name") or "",
+                )
+            if presentation:
+                item["metadata"] = {**metadata, "presentation": presentation}
+                item["title"] = presentation.get("check_title") or item.get("title")
+                item["description"] = (
+                    presentation.get("observed_evidence", {}).get("summary")
+                    or item.get("description")
+                )
+                item["remediation"] = presentation.get("remediation") or item.get("remediation")
+                item["references"] = presentation.get("references") or item.get("references")
+            projected.append(item)
+        return projected
+
+    def execution_list(self, engagement_id=None):
+        return [
+            self.redactor.redact(record.payload)
+            for record in self.store.list_records("execution", engagement_id)
+        ]
+
+    def execution_get(self, request_id):
+        return self.redactor.redact(
+            self.store.get_record("execution", request_id).payload,
+        )
+
+    def assessment_export(self, engagement_id):
+        return json.loads(self.assessments.export_engagement(engagement_id))
 
     def finding_create(self, **values):
         engagement_id = values.pop("engagement_id", None) or "local-default"
@@ -650,7 +1014,11 @@ class PurpleSploitServices:
         return self.findings.get(finding_id).to_dict()
 
     def report_data(self):
-        return {"findings": self.finding_list(), "statistics": self.findings.get_statistics()}
+        return {
+            "findings": self.finding_list(),
+            "statistics": self.findings.get_statistics(),
+            "executions": self.execution_list(),
+        }
 
     def report_generate(self, format="json"):
         from purplesploit.reporting.generator import ReportGenerator
@@ -803,9 +1171,7 @@ class PurpleSploitServices:
 
     def ingest_remote_execution(self, result):
         """Project an accepted remote result into the shared local views."""
-        self._ingest_execution(result)
-        if result.engagement_id:
-            self.assessments.record_execution(result.engagement_id, result)
+        return self._persist_execution(result)
 
     def ingest_remote_findings(self, values):
         """Upsert coordinator-validated findings without changing their IDs."""

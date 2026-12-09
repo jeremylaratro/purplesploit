@@ -98,9 +98,9 @@ class TestDNSDumpsterModuleInit:
         """Test module options are initialized."""
         assert "DOMAIN" in dnsdumpster_module.options
 
-    def test_domain_option_required(self, dnsdumpster_module):
-        """Test DOMAIN option is marked as required."""
-        assert dnsdumpster_module.options["DOMAIN"]["required"] is True
+    def test_domain_option_allows_selected_target_fallback(self, dnsdumpster_module):
+        """The selected web target may supply DOMAIN at execution time."""
+        assert dnsdumpster_module.options["DOMAIN"]["required"] is False
 
     def test_base_url(self, dnsdumpster_module):
         """Test base URL is set."""
@@ -520,8 +520,13 @@ class TestExportTargets:
             with patch.object(Path, 'home', return_value=tmp_path):
                 dnsdumpster_module.op_export_targets()
 
-        # Verify database methods were called
-        mock_framework.database.add_web_target.assert_called()
+        # Verify the canonical Framework boundary receives both target types.
+        mock_framework.add_target.assert_any_call(
+            "network", "1.2.3.4", name="www.example.com"
+        )
+        mock_framework.add_target.assert_any_call(
+            "web", "https://www.example.com", name="www.example.com"
+        )
 
     def test_op_export_targets_no_subdomains(self, dnsdumpster_module, tmp_path):
         """Test export with no subdomains found."""

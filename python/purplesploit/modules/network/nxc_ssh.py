@@ -38,6 +38,7 @@ class NXCSSHModule(NXCModuleMixin, ExternalToolModule):
             "RHOST": {"value": None, "required": True, "description": "Target host IP", "default": None},
             "USERNAME": {"value": None, "required": False, "description": "Username", "default": None},
             "PASSWORD": {"value": None, "required": False, "description": "Password", "default": None},
+            "COMMAND": {"value": None, "required": False, "description": "Remote command", "default": None},
         })
 
     def get_operations(self) -> List[Dict[str, Any]]:
@@ -48,7 +49,7 @@ class NXCSSHModule(NXCModuleMixin, ExternalToolModule):
             {"name": "List Users", "description": "List system users", "handler": "op_users"},
             {"name": "Check Sudo", "description": "Check sudo privileges", "handler": "op_sudo"},
             {"name": "Network Info", "description": "Get network configuration", "handler": "op_netinfo"},
-        ], interactive={"op_exec_cmd"}, emits={"op_users": ["user"]})
+        ], emits={"op_users": ["user"]})
 
     def _build_auth(self) -> str:
         username = self.get_option("USERNAME")
@@ -69,7 +70,9 @@ class NXCSSHModule(NXCModuleMixin, ExternalToolModule):
         return self._execute_nxc()
 
     def op_exec_cmd(self) -> Dict[str, Any]:
-        cmd = input("Command: ")
+        cmd = self.get_option("COMMAND")
+        if not cmd:
+            return {"success": False, "error": "Command required"}
         return self._execute_nxc(["-x", cmd])
 
     def op_sysinfo(self) -> Dict[str, Any]:

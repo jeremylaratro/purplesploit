@@ -14,13 +14,16 @@ class HTMLFormsModule(BaseModule):
 
     def _init_options(self):
         super()._init_options()
+        self.options.pop("RHOST", None)
+        self.options.pop("RPORT", None)
         for name in ("URL", "HTML_FILE"):
             self.options[name] = {"value": None, "default": None, "required": True,
                                   "description": "Source URL" if name == "URL" else "Recorded HTML file"}
 
     def get_operations(self):
         return [{"name": "Import Forms", "handler": "op_import_forms", "interactive": False,
-                 "requires": ["URL", "HTML_FILE"], "emits": ["form", "parameter"],
+                 "requires": ["URL", "HTML_FILE"], "optional": [],
+                 "emits": ["form", "parameter"],
                  "description": self.description, "supported_tool_versions": ["Python 3 html.parser"]}]
 
     def op_import_forms(self):

@@ -21,7 +21,7 @@ def test_canonical_superset_covers_both_vocabularies():
     for kind in ("str", "int", "bool", "path", "url", "ip", "port", "list"):
         assert kind in CANONICAL_KINDS
     for kind in ("principal_name", "computer_name", "escalation_target",
-                 "target_host", "spn", "share", "free"):
+                 "target_host", "spn", "share", "credential_selector", "free"):
         assert kind in CANONICAL_KINDS
 
 
@@ -47,6 +47,20 @@ def test_from_validation_paramspec_passthrough_kind_and_default():
 def test_canonical_spec_rejects_unknown_kind():
     with pytest.raises(ValueError):
         CanonicalParamSpec(name="x", kind="not-a-kind")
+    with pytest.raises(ValueError, match="credential_types require"):
+        CanonicalParamSpec(name="x", kind="free", credential_types=("pfx",))
+    with pytest.raises(ValueError, match="unknown credential material"):
+        CanonicalParamSpec(name="x", kind="credential_selector",
+                           credential_types=("unknown",))
+
+
+def test_validation_credential_material_types_reach_the_public_schema():
+    ps = ParamSpec(name="ca_credential", kind="credential_selector", description="d",
+                   recommended="", rationale="r", required=False,
+                   credential_types=("pfx",))
+    spec = from_validation_paramspec(ps)
+    assert spec.credential_types == ("pfx",)
+    assert spec.to_dict()["credential_types"] == ["pfx"]
 
 
 def test_registry_register_and_duplicate_guard():

@@ -41,6 +41,8 @@ class NXCMSSQLModule(NXCModuleMixin, ExternalToolModule):
             "DOMAIN": {"value": None, "required": False, "description": "Domain", "default": None},
             "HASH": {"value": None, "required": False, "description": "NTLM hash", "default": None},
             "AUTH_TYPE": {"value": "domain", "required": False, "description": "Authentication type: domain, local, kerberos, windows", "default": "domain"},
+            "DATABASE": {"value": None, "required": False, "description": "Database name", "default": None},
+            "COMMAND": {"value": None, "required": False, "description": "OS command for xp_cmdshell", "default": None},
         })
 
     def get_operations(self) -> List[Dict[str, Any]]:
@@ -52,7 +54,7 @@ class NXCMSSQLModule(NXCModuleMixin, ExternalToolModule):
             {"name": "Check Privileges", "description": "Check user privileges", "handler": "op_privs"},
             {"name": "Execute Command (xp_cmdshell)", "description": "Execute OS command via xp_cmdshell", "handler": "op_exec_cmd"},
             {"name": "Enable xp_cmdshell", "description": "Enable xp_cmdshell", "handler": "op_enable_xpcmdshell"},
-        ], interactive={"op_list_tables", "op_exec_cmd"})
+        ])
 
     def _build_auth(self) -> str:
         username = self.get_option("USERNAME")
@@ -82,7 +84,9 @@ class NXCMSSQLModule(NXCModuleMixin, ExternalToolModule):
         return self._execute_nxc("-q 'SELECT name FROM sys.databases'")
 
     def op_list_tables(self) -> Dict[str, Any]:
-        db = input("Database name: ")
+        db = self.get_option("DATABASE")
+        if not db:
+            return {"success": False, "error": "Database name required"}
         db = db.replace("]", "]]")
         return self._execute_nxc(["-q", f"SELECT * FROM [{db}].INFORMATION_SCHEMA.TABLES"])
 
@@ -90,7 +94,9 @@ class NXCMSSQLModule(NXCModuleMixin, ExternalToolModule):
         return self._execute_nxc("-M mssql_priv")
 
     def op_exec_cmd(self) -> Dict[str, Any]:
-        cmd = input("Command: ")
+        cmd = self.get_option("COMMAND")
+        if not cmd:
+            return {"success": False, "error": "Command required"}
         return self._execute_nxc(["-x", cmd])
 
     def op_enable_xpcmdshell(self) -> Dict[str, Any]:

@@ -45,8 +45,8 @@ class DNSDumpsterModule(BaseModule):
         self.options = {
             "DOMAIN": {
                 "value": None,
-                "required": True,
-                "description": "Target domain (e.g., example.com)",
+                "required": False,
+                "description": "Target domain (uses the selected web target when omitted)",
                 "default": None
             },
         }
@@ -283,7 +283,7 @@ class DNSDumpsterModule(BaseModule):
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """Get list of DNSDumpster operations."""
-        return [
+        operations = [
             {
                 "name": "Full DNS Recon",
                 "description": "Complete DNS reconnaissance",
@@ -309,6 +309,9 @@ class DNSDumpsterModule(BaseModule):
                 "subcategory": "utility"
             },
         ]
+        for operation in operations:
+            operation.update(requires=[], optional=["DOMAIN"])
+        return operations
 
     # ========================================================================
     # Operation Handlers
@@ -442,20 +445,16 @@ class DNSDumpsterModule(BaseModule):
 
             if hostname:
                 try:
-                    # Add as target
-                    if ip:
-                        self.framework.database.add_target(
-                            name=hostname,
-                            ip=ip,
-                            description="Discovered via DNSDumpster"
-                        )
-                    # Add as web target
-                    self.framework.database.add_web_target(
-                        name=hostname,
-                        url=f"https://{hostname}",
-                        description="Discovered via DNSDumpster"
-                    )
-                    added += 1
+                    # Persist through the Framework so every target store and
+                    # the active session receive the same records.
+                    if ip and self.framework.add_target(
+                        "network", ip, name=hostname,
+                    ):
+                        added += 1
+                    if self.framework.add_target(
+                        "web", f"https://{hostname}", name=hostname,
+                    ):
+                        added += 1
                 except Exception:
                     continue
 

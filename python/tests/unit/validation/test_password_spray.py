@@ -12,6 +12,7 @@ from purplesploit.validation.executors.base import (
 )
 from purplesploit.validation.findings import NormalizedFinding
 from purplesploit.validation.probes import PasswordSprayProbe
+from purplesploit.validation.credential_store import CredentialStore
 
 
 HOST = "dc.lab.example"
@@ -87,6 +88,31 @@ def test_fresh_auth_produces_private_chainable_password(tmp_path):
     assert PASSWORD not in public and str(ctx.config.spray_password_file) not in public
     assert str(ctx.config.spray_users_file) not in public
     assert result.receipt["mutation"]["applied"] is False
+
+
+def test_canonical_selector_supplies_private_password_without_files(tmp_path):
+    runner = Runner()
+    ctx = context(tmp_path, runner)
+    store = CredentialStore(tmp_path / "canonical.json")
+    store._save([{
+        "principal": "alice", "domain": "lab.example", "is_machine": False,
+        "secret_type": "password", "source_technique": "OPERATOR",
+        "auth_usable": True, "auth_scope": "domain", "auth_host": "",
+        "auth_service": "", "value": PASSWORD, "first_seen": "fixture",
+    }])
+    ctx.config._credential_store = store
+    ctx.config.spray_users_file = None
+    ctx.config.spray_password_file = None
+
+    edge = get_executor("PASSWORD-SPRAY")
+    specs = {item.name: item for item in edge.param_specs(ctx, finding())}
+    assert specs["spray_credential"].kind == "credential_selector"
+    result = edge.run_composable(
+        ctx, finding(), overrides={"spray_credential": "alice@lab.example#password"})
+
+    assert result.complete and len(runner.calls) == 2
+    assert all(call[2] == PASSWORD + "\n" for call in runner.calls)
+    assert PASSWORD not in json.dumps(result.receipt)
 
 
 def test_ledger_prevents_second_attempt_after_rescan(tmp_path):

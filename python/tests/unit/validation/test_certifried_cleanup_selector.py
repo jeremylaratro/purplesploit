@@ -18,6 +18,7 @@ def test_cleanup_selector_resolves_privately_without_changing_attack_identity(tm
     args = build_parser().parse_args([
         "run", "CERTIFRIED", "--domain", "essos.local", "--dc-ip", "192.0.2.10",
         "--user", "ordinary", "--output", str(tmp_path),
+        "--cred-store-file", str(store.path),
         "--cleanup-as-cred", "admin@essos.local",
     ])
     cfg = build_config(args)

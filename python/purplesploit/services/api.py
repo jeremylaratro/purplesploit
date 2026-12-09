@@ -3,7 +3,7 @@
 from functools import wraps
 import json
 
-from fastapi import APIRouter, Body, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from purplesploit.core.jobs import TERMINAL
@@ -53,8 +53,33 @@ def create_router(services):
 
     @router.post("/executions")
     @_errors
-    def execute(values: dict = Body(...)):
-        return services.execute(values)
+    def execute(request: Request, values: dict = Body(...)):
+        surface = getattr(request.app.state, "registry_surface", None)
+        if surface is None:
+            raise HTTPException(503, "capability_broker_unavailable")
+        from purplesploit.services.execution_alias import (
+            execution_response, module_invocation, record_public_execution,
+        )
+        invocation, compatibility = module_invocation(surface, values)
+        public = surface.run(invocation)
+        detail = public.get("result") if isinstance(public.get("result"), dict) else {}
+        if detail.get("reason") == "policy_denied":
+            raise HTTPException(403, detail={
+                "code": detail.get("code") or "policy_denied",
+                "message": "Execution is not authorized",
+            })
+        if getattr(surface, "services", None) is None:
+            record_public_execution(services, public, compatibility)
+        return execution_response(public, compatibility)
+
+    @router.get("/executions")
+    def execution_history(engagement_id: str | None = None):
+        return services.execution_list(engagement_id)
+
+    @router.get("/executions/{request_id}")
+    @_errors
+    def execution_detail(request_id: str):
+        return services.execution_get(request_id)
 
     @router.post("/executions/plan")
     @_errors
@@ -107,6 +132,11 @@ def create_router(services):
     @_errors
     def assessment_get(engagement_id: str):
         return services.engagement_get(engagement_id)
+
+    @router.get("/assessments/{engagement_id}/export")
+    @_errors
+    def assessment_export(engagement_id: str):
+        return services.assessment_export(engagement_id)
 
     @router.get("/assessments/{engagement_id}/coverage")
     @_errors
@@ -297,7 +327,10 @@ def create_router(services):
 
 def create_app(services, security=None):
     """An injectable app factory for embedding and actual service/API tests."""
-    app = FastAPI(title="PurpleSploit application services", version="1")
+    app = FastAPI(
+        title="PurpleSploit application services", version="1",
+        docs_url="/api/docs", redoc_url="/api/redoc",
+    )
     app.state.services = services
     app.state.coordinator = services.coordinator
     app.state.security = security

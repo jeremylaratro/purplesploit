@@ -45,8 +45,8 @@ class CrtshModule(BaseModule):
         self.options = {
             "DOMAIN": {
                 "value": None,
-                "required": True,
-                "description": "Domain to search for (e.g., example.com)",
+                "required": False,
+                "description": "Domain to search for (uses the selected web target when omitted)",
                 "default": None
             },
             "WILDCARD": {
@@ -61,11 +61,11 @@ class CrtshModule(BaseModule):
                 "description": "Include expired certificates",
                 "default": False
             },
-            "OUTPUT_FORMAT": {
-                "value": "json",
+            "ORGANIZATION": {
+                "value": None,
                 "required": False,
-                "description": "Output format (json, text)",
-                "default": "json"
+                "description": "Organization name for certificate searches",
+                "default": None
             },
         }
 
@@ -108,7 +108,8 @@ class CrtshModule(BaseModule):
 
         # Build query
         query = f"%.{domain}" if wildcard else domain
-        url = f"{self.base_url}/?q={urllib.parse.quote(query)}&output=json"
+        exclude = "" if self.option_enabled("EXPIRED") else "&exclude=expired"
+        url = f"{self.base_url}/?q={urllib.parse.quote(query)}&output=json{exclude}"
 
         self.log(f"Querying crt.sh for: {query}", "info")
 
@@ -181,7 +182,7 @@ class CrtshModule(BaseModule):
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """Get list of crt.sh operations."""
-        return [
+        operations = [
             {
                 "name": "Subdomain Enumeration",
                 "description": "Find all subdomains via CT logs",
@@ -213,6 +214,17 @@ class CrtshModule(BaseModule):
                 "subcategory": "utility"
             },
         ]
+        contracts = {
+            "op_subdomains": ([], ["DOMAIN", "WILDCARD", "EXPIRED"]),
+            "op_cert_details": ([], ["DOMAIN", "EXPIRED"]),
+            "op_org_search": (["ORGANIZATION"], ["DOMAIN", "EXPIRED"]),
+            "op_recent_certs": ([], ["DOMAIN", "EXPIRED"]),
+            "op_export_targets": ([], ["DOMAIN", "WILDCARD", "EXPIRED"]),
+        }
+        for operation in operations:
+            requires, optional = contracts[operation["handler"]]
+            operation.update(requires=requires, optional=optional)
+        return operations
 
     # ========================================================================
     # Operation Handlers
@@ -295,11 +307,14 @@ class CrtshModule(BaseModule):
         import urllib.request
         import urllib.parse
 
-        org = input("Organization name: ")
+        org = self.get_option("ORGANIZATION")
+        if not org and self.execution_request is None:
+            org = input("Organization name: ")
         if not org:
             return {"success": False, "error": "Organization name required"}
 
-        url = f"{self.base_url}/?O={urllib.parse.quote(org)}&output=json"
+        exclude = "" if self.option_enabled("EXPIRED") else "&exclude=expired"
+        url = f"{self.base_url}/?O={urllib.parse.quote(org)}&output=json{exclude}"
 
         self.log(f"Searching certs for organization: {org}", "info")
 
@@ -391,17 +406,16 @@ class CrtshModule(BaseModule):
         if not subdomains:
             return {"success": False, "error": "No subdomains to export"}
 
-        # Add as web targets
+        # Use the Framework boundary rather than writing one of its backing
+        # databases directly.  That keeps the session, canonical SQLite store,
+        # and dashboard-compatible store in lockstep.
         added = 0
         for subdomain in subdomains:
             try:
-                from purplesploit.models.database import WebTarget
-                self.framework.database.add_web_target(
-                    name=subdomain,
-                    url=f"https://{subdomain}",
-                    description=f"Discovered via crt.sh"
-                )
-                added += 1
+                if self.framework.add_target(
+                    "web", f"https://{subdomain}", name=subdomain,
+                ):
+                    added += 1
             except Exception:
                 continue
 

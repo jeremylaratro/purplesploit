@@ -4,7 +4,11 @@ from pathlib import Path
 
 from purplesploit.validation.config import ValidationConfig
 from purplesploit.validation.executors import get_executor
-from purplesploit.validation.executors.base import ExecutorContext, RunResult, AuthorizedLabProvider
+from purplesploit.validation.executors.base import (
+    CAP_PFX, AuthorizedLabProvider, Credential, ExecutorContext, RunResult,
+)
+from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation import states
 from purplesploit.validation.findings import NormalizedFinding
 
 
@@ -113,3 +117,34 @@ def test_explicit_sid_skips_lookup(tmp_path):
     receipt, _ = run(tmp_path, fake)
     assert receipt["complete"]
     assert not any(call[0][:2] == ["nxc", "ldap"] for call in fake.calls)
+
+
+def test_canonical_ca_pfx_selector_materializes_privately(tmp_path):
+    source = tmp_path / "source-ca.pfx"
+    source.write_bytes(b"canonical ca key sentinel")
+    store = CredentialStore(tmp_path / "creds.json")
+    store.upsert([Credential(
+        state=states.S_CA_SIGNING_KEY, channel=CAP_PFX, value=str(source),
+        principal="ESSOS-CA", domain="essos.local", secret_type="pfx",
+        source_technique="CA-KEY-BACKUP",
+    )])
+    fake = Fake()
+    cfg = ValidationConfig(domain="essos.local", dc_ip="192.168.56.12",
+                           output_dir=tmp_path)
+    cfg._credential_store = store
+    ctx = ExecutorContext(cfg, runner=fake, authorizer=AuthorizedLabProvider(True),
+                          output_dir=tmp_path)
+    finding = NormalizedFinding(source={}, finding_id="manual", host="192.168.56.12")
+    ca_selector = next(spec for spec in get_executor("GOLDEN-CERT").param_specs(ctx, finding)
+                       if spec.name == "ca_credential")
+    assert ca_selector.credential_types == ("pfx",)
+    receipt = get_executor("GOLDEN-CERT").run(ctx, finding, {
+        "forged_user": "Administrator", "user_sid": SID,
+        "ca_credential": "0", "reauth_target": "192.168.56.12",
+    })
+    assert receipt["complete"]
+    forge = next(call for call in fake.calls if call[0][:2] == ["certipy-ad", "forge"])
+    selected = Path(forge[0][forge[0].index("-ca-pfx") + 1])
+    assert selected != source and not selected.exists()
+    assert source.is_file()
+    assert "canonical ca key sentinel" not in json.dumps(receipt)

@@ -11,7 +11,7 @@ log, receipt, or operator preview.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
 
@@ -156,6 +156,10 @@ class ValidationConfig:
     cred_store_dir: Optional[str] = None   # default <output_dir>/cred-store
     cred_store_file: Optional[str] = None  # explicit file path overrides directory
     collect_creds: bool = True
+    # Runtime-only store implementation. The shared registry injects the
+    # framework-backed adapter; direct validation CLI runs leave it unset and
+    # retain the documented JSON-file store. It is never rendered or serialized.
+    _credential_store: Any = field(default=None, repr=False, compare=False)
 
     # --- detection layer (aranum) ---------------------------------------
     aranum_bin: str = "aranum"
@@ -323,7 +327,11 @@ class ValidationConfig:
 
     def redacted(self) -> dict[str, Any]:
         """Config as a dict with secret fields masked -- safe to log/preview."""
-        data = asdict(self)
+        data = {
+            item.name: getattr(self, item.name)
+            for item in fields(self)
+            if not item.name.startswith("_")
+        }
         # Credential collection is operator-side state, not report content.
         for key in ("cred_store_dir", "cred_store_file", "collect_creds",
                     "spray_users_file", "spray_password_file",

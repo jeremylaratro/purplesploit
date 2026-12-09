@@ -20,7 +20,7 @@ from purplesploit.validation import autopwn, cli, discovery, states
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import IMPLEMENTED, get_executor
 from purplesploit.validation.executors.base import (
-    CAP_PASSWORD, AuthorizedLabProvider, Credential, ExecutorContext, RunResult,
+    CAP_PASSWORD, CAP_PFX, AuthorizedLabProvider, Credential, ExecutorContext, RunResult,
     SecretReveal, ValidationExecutor,
 )
 from purplesploit.validation.findings import NormalizedFinding
@@ -65,14 +65,24 @@ def test_every_declared_recoverer_emits_the_same_typed_credential_contract(
         technique_class=edge.technique_class, entity={})
     principal = "LAB\\pivot"
     secret = "neutral-typed-handoff-secret"
-    artifact = {"complete": False, "_verified_admin": "pivot",
-                "_verified": {principal.casefold()}, "_host": HOST,
-                "_reveal": [SecretReveal(technique, "password", principal, secret)]}
-    params = {"victim": SimpleNamespace(value=principal)}
+    if technique == "CA-KEY-BACKUP":
+        artifact = {"complete": True, "_ca_pfx_bytes": secret.encode()}
+        params = {"ca_config": SimpleNamespace(value="CAHOST\\LAB-CA")}
+    else:
+        artifact = {"complete": False, "_verified_admin": "pivot",
+                    "_verified": {principal.casefold()}, "_host": HOST,
+                    "_reveal": [SecretReveal(technique, "password", principal, secret)]}
+        params = {"victim": SimpleNamespace(value=principal)}
     credentials = [cap for cap in edge.produced(ctx, finding, params, artifact)
                    if isinstance(cap, Credential)]
     assert len(credentials) == 1
     cap = credentials[0]
+    if technique == "CA-KEY-BACKUP":
+        assert (cap.state, cap.channel, cap.principal, cap.secret_type,
+                cap.source_technique, cap.auth_usable) == (
+            states.S_CA_SIGNING_KEY, CAP_PFX, "LAB-CA", "pfx", technique, True)
+        assert Path(cap.value).read_bytes() == secret.encode()
+        return
     assert (cap.state, cap.channel, cap.principal, cap.value,
             cap.source_technique, cap.auth_usable) == (
         states.cred_for(principal), CAP_PASSWORD, principal, secret, technique, True)

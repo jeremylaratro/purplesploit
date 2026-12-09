@@ -17,6 +17,27 @@ class ImpacketWMIExecModule(ImpacketAdapter):
     def __init__(self, framework):
         super().__init__(framework)
         self.tool_name = "impacket-wmiexec"
+        # Debian's system wrapper can exist even when its matching Python
+        # package is absent.  Prefer a working upstream-style entry point when
+        # available, just as the PSExec adapter does.
+        self.tool_alternatives = ("wmiexec.py",)
+
+    def check_tool_installed(self) -> bool:
+        """Prefer the self-contained upstream script over distro shims.
+
+        Some hosts leave ``/usr/bin/impacket-wmiexec`` behind without the
+        system ``impacket`` package, while a working user/venv ``wmiexec.py``
+        is present.  The generic resolver prefers the canonical name, which in
+        that layout selects the broken shim.
+        """
+        import shutil
+
+        if self.tool_path:
+            return True
+        candidates = (*self.tool_alternatives, self.tool_name)
+        self.tool_path = next((path for name in candidates
+                               for path in (shutil.which(name),) if path), None)
+        return self.tool_path is not None
 
     @property
     def name(self) -> str:
@@ -96,12 +117,18 @@ class ImpacketWMIExecModule(ImpacketAdapter):
         command = self.get_option("COMMAND")
         codec = self.get_option("CODEC")
 
-        # Build target string
-        cmd = self.authentication_argv()
+        # wmiexec's command positional consumes the remainder of argv, so all
+        # optional flags must precede the authentication target.  Putting
+        # ``-codec`` (or ``-hashes``) after the target makes current Impacket
+        # reject the real command as an unrecognized argument.
+        auth = self.authentication_argv()
+        cmd = [auth[0], *auth[2:]]
 
         # Codec
         if codec:
             cmd += ["-codec", str(codec)]
+
+        cmd.append(auth[1])
 
         # Command execution
         if command:

@@ -119,6 +119,11 @@ class _ProgressRunner:
         self._emit("step", f"running {tool}")
         return self._inner.run(argv, **kw)
 
+    def start(self, argv, **kw):
+        tool = os.path.basename(str(argv[0])) if argv else "?"
+        self._emit("step", f"starting {tool}")
+        return self._inner.start(argv, **kw)
+
 
 class _WebDestructiveConfirmer(DestructiveConfirmationProvider):
     """Pauses the job at a destructive op until the operator approves/denies."""

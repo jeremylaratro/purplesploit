@@ -54,6 +54,7 @@ def engine(tmp_path, monkeypatch):
     for path, cls in classes.items():
         framework.modules[path] = ModuleMetadata(path, cls.__name__, "test", "Test", "Tests", cls)
     monkeypatch.setattr(ExternalToolModule, "check_tool_installed", lambda self: True)
+    monkeypatch.setattr(HTTPxModule, "check_tool_installed", lambda self: True)
     yield WorkflowEngine(framework, storage_path=tmp_path / "workflows")
     framework.database.close()
 

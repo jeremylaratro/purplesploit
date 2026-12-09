@@ -225,10 +225,11 @@ class SecretsScanProvider(CapabilityProvider):
             cred_requirements=("username", "credential"),
             coarse_params=(),
             metadata={
-                "read_only": True,
+                # This capability can perform WinRM/SSH execution. Its scan
+                # intent is read-only, but its operational posture is therefore
+                # destructive and must have exactly one broker posture.
+                "read_only": False,
                 "mutating": False,
-                # winrm/ssh perform bounded remote code execution (read-only intent,
-                # same destructive-gate posture as onhost_search/aranum privesc-enum).
                 "destructive": True,
                 "transports": list(_TRANSPORTS),
                 "rule_classes": loot_rules.all_categories(),

@@ -94,6 +94,11 @@ class ImpacketGetSTModule(ImpacketAdapter):
         spn = self.get_option("SPN")
         if spn:
             cmd += ["-spn", str(spn)]
+        else:
+            # Current Impacket requires an explicit mode when no target SPN is
+            # supplied.  The public option contract has always documented that
+            # omission means an S4U2self-only request, so spell that mode out.
+            cmd.append("-self")
         impersonate = self.get_option("IMPERSONATE")
         if impersonate:
             cmd += ["-impersonate", str(impersonate)]

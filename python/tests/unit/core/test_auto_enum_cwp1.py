@@ -334,6 +334,13 @@ def test_parallel_execution_preserves_current_module(framework, monkeypatch):
 
 def test_partial_summary_records_missing_module_failure(framework, monkeypatch):
     monkeypatch.setattr(ExternalToolModule, "check_tool_installed", lambda self: True)
+    # HTTPx deliberately overrides the generic probe to reject the unrelated
+    # Python ``httpx`` CLI, so the fixture must stub the concrete boundary too.
+    monkeypatch.setattr(
+        framework.get_module("web/httpx").instance,
+        "check_tool_installed",
+        lambda self: True,
+    )
     monkeypatch.setattr(
         ExternalToolModule,
         "execute_command",

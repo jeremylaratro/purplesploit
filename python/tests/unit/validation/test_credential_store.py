@@ -11,7 +11,7 @@ import pytest
 
 from purplesploit.validation import cli, credential_store, discovery, engine, states
 from purplesploit.validation.config import ValidationConfig
-from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.credential_store import CredentialStore, FrameworkCredentialStore
 from purplesploit.validation.executors import get_executor
 from purplesploit.validation.executors.base import (
     AuthorizedLabProvider, Capability, Credential, ExecutorContext, SecretReveal,
@@ -36,6 +36,11 @@ def _store(output):
     return CredentialStore.from_config(ValidationConfig("example.test", "192.0.2.1", output_dir=output))
 
 
+def _legacy_store_args(output) -> list[str]:
+    """Select the per-test JSON backend explicitly; production defaults canonical."""
+    return ["--cred-store-file", str(_store(output).path)]
+
+
 def test_store_load_upsert_dedup_and_clear(tmp_path):
     store = _store(tmp_path)
     assert store.load() == store.list() == []
@@ -58,6 +63,79 @@ def test_store_load_upsert_dedup_and_clear(tmp_path):
     assert any(e["is_machine"] for e in store.load())
     store.clear()
     assert CredentialStore(store.path).load() == []
+
+
+def test_framework_store_is_one_physical_inventory_for_all_materials(tmp_path):
+    from purplesploit.core.framework import Framework
+    from purplesploit.validation.identity import resolve_credential
+
+    framework = Framework(
+        db_path=str(tmp_path / "framework.db"),
+        plugins_dir=tmp_path / "plugins",
+        plugin_config_dir=tmp_path / "plugin-state",
+    )
+    framework.add_credential(
+        "operator", password="initial", domain="lab.test", dcip="192.0.2.10",
+        dns="192.0.2.11", name="lab operator", scope="domain",
+    )
+    row = framework.database.get_credentials()[0]
+    store = FrameworkCredentialStore(framework.database)
+    store.upsert([
+        _credential(principal="operator", domain="lab.test", value="rotated"),
+        _credential(principal="operator", domain="lab.test", channel=CAP_NT_HASH,
+                    secret_type="nthash", value="a" * 32),
+        _credential(principal="operator", domain="lab.test", channel=CAP_AES_KEY,
+                    secret_type="aeskey", value="b" * 32),
+    ])
+
+    refreshed = framework.database.get_credentials()
+    assert len(refreshed) == 1
+    assert refreshed[0]["password"] == "rotated"
+    assert refreshed[0]["hash"] == "a" * 32
+    assert refreshed[0]["metadata"]["validation_materials"][0]["value"] == "b" * 32
+    assert {entry["secret_type"] for entry in store.load()} == {
+        "password", "nthash", "aeskey",
+    }
+    selected = resolve_credential(store, f'{row["account_ref"]}#password')
+    assert selected["value"] == "rotated"
+    assert selected["dc_ip"] == "192.0.2.10"
+    assert selected["dns_server"] == "192.0.2.11"
+    assert all("value" not in entry for entry in store.list())
+
+
+def test_framework_store_normalizes_and_folds_qualified_principals(tmp_path):
+    from purplesploit.core.framework import Framework
+
+    framework = Framework(
+        db_path=str(tmp_path / "framework.db"),
+        plugins_dir=tmp_path / "plugins",
+        plugin_config_dir=tmp_path / "plugin-state",
+    )
+    framework.add_credential(
+        "sql_svc", hash_value="a" * 32, domain="essos.local",
+        name="sql_svc", scope="domain",
+    )
+    canonical_ref = framework.database.get_credentials()[0]["account_ref"]
+    framework.add_credential(
+        "ESSOS\\sql_svc", password="service-password", domain="ESSOS",
+        name="ESSOS\\sql_svc", scope="domain",
+    )
+
+    store = FrameworkCredentialStore(framework.database)
+    row, = framework.database.get_credentials()
+    assert row["account_ref"] == canonical_ref
+    assert row["username"] == row["name"] == "sql_svc"
+    assert row["domain"] == "essos.local"
+    assert row["password"] == "service-password"
+    assert row["hash"] == "a" * 32
+
+    store.upsert([_credential(
+        principal="ESSOS\\sql_svc", domain="essos.local", value="rotated",
+    )])
+    row, = framework.database.get_credentials()
+    assert row["username"] == "sql_svc"
+    assert row["password"] == "rotated"
+    assert {entry["principal"] for entry in store.load()} == {"sql_svc"}
 
 
 def test_store_only_collects_secret_credentials(tmp_path):
@@ -230,7 +308,7 @@ def test_real_dispatch_collects_without_changing_public_outputs(tmp_path, monkey
     delivered, contexts = dispatch(runner)
     store = _store(tmp_path)
     store.upsert([_credential()])  # Seeded values must never be read into any run/report.
-    args = _args(mode, tmp_path, show=False)
+    args = _args(mode, tmp_path, show=False) + _legacy_store_args(tmp_path)
     if not collect:
         args += ["--no-collect-creds"]
     if mode == "run":
@@ -273,7 +351,8 @@ def test_real_dispatch_collects_without_changing_public_outputs(tmp_path, monkey
 
 def test_real_run_repeat_deduplicates_then_cli_clear(tmp_path, dispatch, capsys):
     dispatch(_Runner("LAPS"))
-    args = _args("run", tmp_path, show=False) + ["LAPS", "--target", TARGETS["LAPS"]]
+    args = (_args("run", tmp_path, show=False) + _legacy_store_args(tmp_path)
+            + ["LAPS", "--target", TARGETS["LAPS"]])
     assert cli.main(args) == 0
     first_output = capsys.readouterr().out
     store = _store(tmp_path)
@@ -288,7 +367,8 @@ def test_real_run_repeat_deduplicates_then_cli_clear(tmp_path, dispatch, capsys)
 
 def test_collection_opt_out_preserves_receipt_bytes(tmp_path, dispatch, capsys):
     dispatch(_Runner("LAPS"))
-    args = _args("run", tmp_path, show=False) + ["LAPS", "--target", TARGETS["LAPS"]]
+    args = (_args("run", tmp_path, show=False) + _legacy_store_args(tmp_path)
+            + ["LAPS", "--target", TARGETS["LAPS"]])
     assert cli.main(args + ["--no-collect-creds"]) == 0
     disabled = capsys.readouterr().out
     receipt = (tmp_path / "receipts" / "LAPS.json").read_bytes()
@@ -320,7 +400,8 @@ def test_collection_error_leaves_receipt_intact(tmp_path, monkeypatch, dispatch,
         raise OSError(SENTINEL)
 
     monkeypatch.setattr(CredentialStore, "upsert", failed)
-    assert cli.main(_args("run", tmp_path, show=False) + ["LAPS", "--target", TARGETS["LAPS"]]) == 0
+    assert cli.main(_args("run", tmp_path, show=False) + _legacy_store_args(tmp_path)
+                    + ["LAPS", "--target", TARGETS["LAPS"]]) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out)["complete"] is True
     assert SENTINEL not in captured.out + captured.err

@@ -12,12 +12,20 @@ fail-closed.
 """
 from __future__ import annotations
 
+import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
+import subprocess
+from threading import Event, Lock
+import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from purplesploit.core.module import BaseModule
+from purplesploit.core.execution import AuthContext, ExecutionOutcome, ExecutionRequest
+from purplesploit.core.module import BaseModule, ExternalToolModule
 from purplesploit.core.policy import PolicyEngine
 from purplesploit.registry import CapabilityRegistry
 from purplesploit.registry.adapters import (ExecutorCapabilityAdapter,
@@ -29,13 +37,14 @@ from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors import REGISTRY as EXECUTORS
 from purplesploit.validation.executors.base import (
     AuthorizedLabProvider, Credential, ValidationExecutor,
-    CAP_PASSWORD, CAP_NT_HASH)
+    CAP_CCACHE, CAP_PASSWORD, CAP_NT_HASH, RunResult)
 from purplesploit.validation.recommend import ParamSpec
 
 from purplesploit.services.broker import ExecutionBroker, PublicJobResult
 from purplesploit.services.credentials import (CredentialResolver,
                                                CredentialResolutionError,
-                                               ResolvedCredential)
+                                               ResolvedCredential,
+                                               activate_credential)
 from purplesploit.services.registry_api import RegistrySurface
 
 from tests.unit.registry._helpers import (
@@ -154,6 +163,103 @@ class _ScopeModule(BaseModule):
         return {"success": True, "data": {"rhost": self.get_option("RHOST")}}
 
 
+class _RunnerProvenanceModule(ExternalToolModule):
+    """External-tool fixture proving the broker's runner/provenance handoff."""
+
+    @property
+    def name(self):
+        return "Runner Provenance Module"
+
+    @property
+    def description(self):
+        return "Executes only through the injected runner"
+
+    @property
+    def author(self):
+        return "tests"
+
+    @property
+    def category(self):
+        return "test"
+
+    def __init__(self, framework):
+        super().__init__(framework)
+        self.tool_name = "never-real-tool"
+
+    def _init_options(self):
+        self.options = {
+            "RHOST": {"value": None, "required": True,
+                      "description": "host", "default": None, "type": "ip"},
+        }
+
+    def get_operations(self):
+        return [{"id": "probe", "name": "Probe", "handler": "run",
+                 "requires": ["RHOST"]}]
+
+    def build_command(self):
+        return ["never-real-tool", self.get_option("RHOST")]
+
+    def run(self):
+        result = self.execute_command(self.build_command())
+        result["observations"] = [{
+            "kind": "host", "target": self.get_option("RHOST"),
+        }]
+        return result
+
+
+class _BackgroundRunnerModule(_RunnerProvenanceModule):
+    def get_operations(self):
+        return [{"id": "launch", "name": "Launch", "handler": "run",
+                 "requires": ["RHOST"], "background": True}]
+
+
+class _FakeBackgroundHandle:
+    def __init__(self, pid):
+        self.pid = pid
+        self.returncode = None
+        self.terminated = False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -15
+
+
+class _BackgroundRunner:
+    default_timeout = 17
+
+    def __init__(self):
+        self.calls = []
+        self.handles = []
+        self._lock = Lock()
+
+    def run(self, argv, **kwargs):
+        raise AssertionError("background module used foreground runner path")
+
+    def start(self, argv, **kwargs):
+        with self._lock:
+            handle = _FakeBackgroundHandle(4100 + len(self.handles))
+            self.handles.append(handle)
+            self.calls.append({
+                "argv": list(argv),
+                "env": kwargs.get("env"),
+                "cwd": kwargs.get("cwd"),
+                "stdin": kwargs.get("stdin"),
+                "stdout_name": getattr(kwargs.get("stdout"), "name", None),
+                "stderr_name": getattr(kwargs.get("stderr"), "name", None),
+                "stdout_closed": lambda stream=kwargs.get("stdout"): stream.closed,
+                "stderr_closed": lambda stream=kwargs.get("stderr"): stream.closed,
+            })
+        return handle
+
+
 class _FreeformHostsModule(BaseModule):
     """A free-form ``HOSTS`` target option the broker cannot classify into TARGET_KEYS
     (the SHARE-LOOT hazard). Under enforced policy it must fail closed."""
@@ -219,6 +325,221 @@ def test_broker_runs_module_capability_returns_public_only(tmp_path):
     assert public["result"]["capability_id"] == "module/test/slice_enum#scan"
     assert public["surface_kind"] == "module"
     assert broker.private(result.job_id)["data"]["host"] == "10.9.9.9"
+
+
+def test_broker_module_uses_injected_runner_and_persists_authorized_provenance(
+        tmp_path, monkeypatch):
+    class Runner:
+        default_timeout = 17
+
+        def __init__(self):
+            self.calls = []
+
+        def run(self, argv, **kwargs):
+            self.calls.append((list(argv), dict(kwargs)))
+            return RunResult(returncode=0, stdout="fixture-ok", stderr="")
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("registry module bypassed injected command runner")
+
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    fw = make_framework(tmp_path)
+    fw.register_module("test/runner_provenance", _RunnerProvenanceModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter(
+        "test/runner_provenance", _RunnerProvenanceModule, operation="probe",
+    ))
+    policy = _engagement(
+        PolicyEngine(), ["192.0.2.10", "lab.test"], max_concurrency=2,
+    )
+    broker = ExecutionBroker(reg, policy=policy)
+    runner = Runner()
+    runtime = Runtime(
+        framework=fw, command_runner=runner, output_dir=tmp_path / "runs",
+    )
+    credential_ref = {
+        "account_ref": "account-fixture-1", "username": "alice",
+        "domain": "lab.test", "auth_scope": "domain",
+        "password": "private-password",
+    }
+
+    result = broker.run(
+        "module/test/runner_provenance#probe", runtime,
+        target_or_finding={"type": "network", "ip": "192.0.2.10"},
+        credential_ref=credential_ref,
+        inputs={"RHOST": "192.0.2.10"},
+        engagement_id="e1", approval_id="approval-fixture-1",
+    )
+
+    assert result.status == "success"
+    assert runner.calls == [
+        (["never-real-tool", "192.0.2.10"], {
+            "env": None, "timeout": 17, "cwd": str(tmp_path / "runs"),
+            "input_data": None, "stdin": subprocess.DEVNULL,
+        }),
+    ]
+    assert runtime.execution_request is None
+    assert getattr(fw, "command_runner", None) is None
+
+    private = broker.private(result.job_id)
+    execution = private["execution"]
+    assert execution["operation_name"] == "probe"
+    assert execution["engagement_id"] == "e1"
+    assert execution["approval_id"] == "approval-fixture-1"
+    assert execution["targets"] == ["192.0.2.10", "lab.test"]
+    assert execution["resolved_targets"] == execution["targets"]
+    assert execution["auth_context"] == {
+        "account_ref": "account-fixture-1", "scope": "domain",
+        "domain": "lab.test", "local_host": None, "auth_method": "password",
+    }
+    observation = execution["observations"][0]
+    assert observation["target"] == "192.0.2.10"
+    assert observation["operation_name"] == "probe"
+    assert observation["engagement_id"] == "e1"
+    assert observation["approval_id"] == "approval-fixture-1"
+    assert observation["authorized_targets"] == execution["targets"]
+    assert observation["auth_context"] == execution["auth_context"]
+
+    db_execution = json.loads(fw.database.get_module_history()[0]["results"])["execution"]
+    global_execution = fw.session.module_history[-1]["execution"]
+    assert db_execution == global_execution == execution
+    assert "private-password" not in json.dumps(db_execution)
+
+
+def test_background_external_module_uses_runner_handle_and_supports_cancel(
+        tmp_path, monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("background module bypassed injected command runner")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    fw = make_framework(tmp_path)
+    fw.command_runner = _BackgroundRunner()
+    fw.register_module("test/background_runner", _BackgroundRunnerModule)
+    request = ExecutionRequest(
+        module_path="test/background_runner", operation_name="launch",
+        options={"RHOST": "192.0.2.20"}, background=True,
+        run_dir=str(tmp_path / "background-run"), env={"MODE": "fixture"},
+        engagement_id="engagement-background", approval_id="approval-background",
+        targets=["192.0.2.20"], resolved_targets=["192.0.2.20"],
+        auth_context=AuthContext(
+            account_ref="account-background", scope="domain",
+            domain="lab.test", auth_method="password",
+        ),
+    )
+
+    result = fw.execute_request(request)
+
+    assert result.outcome is ExecutionOutcome.RUNNING
+    assert result.success is False and result.finished_at is None
+    assert result.pid == 4100 and result.handle is not None
+    assert result.engagement_id == "engagement-background"
+    assert result.approval_id == "approval-background"
+    assert result.targets == result.resolved_targets == ["192.0.2.20"]
+    assert result.auth_context.account_ref == "account-background"
+    call = fw.command_runner.calls[0]
+    assert call["argv"] == ["never-real-tool", "192.0.2.20"]
+    assert call["env"] == {"MODE": "fixture"}
+    assert call["cwd"] == str(tmp_path / "background-run")
+    assert call["stdin"] is subprocess.DEVNULL
+    assert call["stdout_name"].endswith(".stdout")
+    assert call["stderr_name"].endswith(".stderr")
+    assert call["stdout_closed"]() and call["stderr_closed"]()
+
+    cancelled = result.handle.cancel()
+    assert cancelled is result
+    assert cancelled.outcome is ExecutionOutcome.CANCELLED
+    assert cancelled.cancelled is True and cancelled.exit_code == -15
+    assert cancelled.finished_at is not None
+    assert fw.command_runner.handles[0].terminated is True
+
+
+def test_background_external_module_handle_wait_completes_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        subprocess, "Popen",
+        lambda *_args, **_kwargs: pytest.fail("injected runner was bypassed"),
+    )
+    fw = make_framework(tmp_path)
+    fw.command_runner = _BackgroundRunner()
+    fw.register_module("test/background_runner", _BackgroundRunnerModule)
+
+    result = fw.execute_request(ExecutionRequest(
+        module_path="test/background_runner", operation_name="launch",
+        options={"RHOST": "192.0.2.21"}, background=True,
+        run_dir=str(tmp_path / "background-complete"),
+    ))
+    completed = result.handle.wait(timeout=1)
+
+    assert completed is result
+    assert completed.outcome is ExecutionOutcome.SUCCESS
+    assert completed.success is True and completed.exit_code == 0
+    assert completed.finished_at is not None
+    assert fw.command_runner.handles[0].returncode == 0
+
+
+def test_concurrent_background_broker_runs_keep_runner_handles_and_provenance_isolated(
+        tmp_path, monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("background broker run bypassed injected command runner")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    fw = make_framework(tmp_path)
+    fw.register_module("test/background_runner", _BackgroundRunnerModule)
+    reg = CapabilityRegistry()
+    reg.register(ModuleCapabilityAdapter(
+        "test/background_runner", _BackgroundRunnerModule, operation="launch",
+    ))
+    broker = ExecutionBroker(reg)
+    runner = _BackgroundRunner()
+    runtime = Runtime(
+        framework=fw, command_runner=runner, output_dir=tmp_path / "broker-runs",
+    )
+    invocations = [
+        ("192.0.2.31", "account-31"),
+        ("192.0.2.32", "account-32"),
+    ]
+
+    def execute(invocation):
+        target, account_ref = invocation
+        return broker.run(
+            "module/test/background_runner#launch", runtime,
+            target_or_finding={"type": "network", "ip": target},
+            credential_ref={
+                "account_ref": account_ref, "username": "alice",
+                "domain": "lab.test", "auth_scope": "domain",
+                "password": "private-password",
+            },
+            inputs={"RHOST": target}, engagement_id="engagement-concurrent",
+            approval_id=f"approval-{target}",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(execute, invocations))
+
+    assert all(result.status == "running" for result in results)
+    assert {tuple(call["argv"]) for call in runner.calls} == {
+        ("never-real-tool", "192.0.2.31"),
+        ("never-real-tool", "192.0.2.32"),
+    }
+    assert all(call["cwd"] == str(tmp_path / "broker-runs") for call in runner.calls)
+    assert all(call["env"] is None for call in runner.calls)
+    assert all(call["stdout_closed"]() and call["stderr_closed"]()
+               for call in runner.calls)
+    executions = [broker.private(result.job_id)["execution"] for result in results]
+    assert len({item["request_id"] for item in executions}) == 2
+    assert {tuple(item["targets"]) for item in executions} == {
+        ("192.0.2.31", "lab.test"),
+        ("192.0.2.32", "lab.test"),
+    }
+    assert {item["auth_context"]["account_ref"] for item in executions} == {
+        "account-31", "account-32",
+    }
+    assert {item["approval_id"] for item in executions} == {
+        "approval-192.0.2.31", "approval-192.0.2.32",
+    }
+    for handle in runner.handles:
+        handle.terminate()
+    broker.release_all()
 
 
 def test_broker_runs_validation_technique_end_to_end(tmp_path):
@@ -327,6 +648,30 @@ def test_blocker2_partial_overlap_target_conflict_is_rejected(tmp_path):
                         inputs={"RHOST": "10.0.0.5,203.0.113.99"})
     assert result.status == "incomplete"
     assert result.to_dict()["result"]["reason"] == "target_conflict"
+
+
+def test_validation_secondary_target_does_not_conflict_with_primary_context():
+    """A validation capability may contact a CA and a different DC/reauth host.
+
+    The declared TARGET_PARAM is the only alias of the bound target context;
+    secondary target_host parameters remain policy targets, not conflicts.
+    """
+    broker = ExecutionBroker(CapabilityRegistry())
+    spec = SimpleNamespace(
+        surface_kind="technique", metadata={"technique": "ADCS-ESC6"},
+    )
+    prepared = SimpleNamespace(schema=lambda: [
+        SimpleNamespace(name="ca_host", kind="target_host", default="192.0.2.10"),
+        SimpleNamespace(name="target_host", kind="target_host", default="192.0.2.20"),
+    ])
+    assert not broker._target_conflict(
+        spec, prepared, {"host": "192.0.2.10"},
+        {"ca_host": "192.0.2.10", "target_host": "192.0.2.20"},
+    )
+    assert broker._target_conflict(
+        spec, prepared, {"host": "192.0.2.10"},
+        {"ca_host": "192.0.2.99", "target_host": "192.0.2.20"},
+    )
 
 
 def test_blocker2_unclassified_target_fails_closed_under_policy(tmp_path):
@@ -653,6 +998,11 @@ def test_resolver_supplied_produces_both_world_keys():
     assert nh.credential_ref["nt_hash"] == "a" * 32       # validation spelling
     assert nh.handle.channel == CAP_NT_HASH and nh.handle.is_machine is True
 
+    aes = r.resolve({"user": "svc", "domain": "lab.local", "aes_key": "b" * 32})
+    assert aes.credential_ref["aes_key"] == "b" * 32      # shared module/validation spelling
+    assert aes.secret_type == "aeskey" and aes.handle.value == "b" * 32
+    assert "b" * 32 not in json.dumps(aes.to_public())
+
     assert r.resolve(None) is None
     assert isinstance(r.resolve(ResolvedCredential()), ResolvedCredential)
     with pytest.raises(CredentialResolutionError):
@@ -673,6 +1023,77 @@ def test_resolver_store_reference(tmp_path):
     assert res.credential_ref["password"] == "StorePw!1"
     with pytest.raises(CredentialResolutionError):
         CredentialResolver().resolve({"index": 0})
+
+
+def test_ccache_activation_is_per_runtime_and_removes_material(tmp_path):
+    class PendingHandle:
+        pid = 4200
+
+        def __init__(self):
+            self.returncode = None
+            self.done = Event()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.done.wait(timeout)
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+            self.done.set()
+
+    class Runner:
+        default_timeout = 10
+
+        def __init__(self):
+            self.seen = []
+            self.started = []
+
+        def run(self, argv, *, env=None, **kwargs):
+            cache = Path(env["KRB5CCNAME"])
+            self.seen.append((cache, cache.read_bytes(), dict(env)))
+            return "ok"
+
+        def start(self, argv, *, env=None, **kwargs):
+            cache = Path(env["KRB5CCNAME"])
+            self.started.append((cache, cache.read_bytes(), dict(env)))
+            return PendingHandle()
+
+    runner = Runner()
+    runtime = Runtime(output_dir=tmp_path / "run", command_runner=runner)
+    handle = Credential(
+        state=states.S0_USER_CREDS, channel=CAP_CCACHE,
+        value=base64.b64encode(b"private-cache").decode(), principal="alice",
+        domain="lab.local", secret_type="ccache", source_technique="OPERATOR",
+    )
+    resolved = ResolvedCredential(
+        credential_ref={"username": "alice", "domain": "lab.local",
+                        "use_kerberos_cache": True},
+        handle=handle, principal="alice", domain="lab.local",
+        secret_type="ccache", source="store",
+    )
+
+    with activate_credential(runtime, resolved) as reference:
+        assert reference["use_kerberos_cache"] is True
+        runtime.command_runner.run(["tool"])
+        background = runtime.command_runner.start(["tool"])
+        cache = runner.seen[0][0]
+        assert cache.exists()
+        assert runner.seen[0][1] == b"private-cache"
+        assert runner.started[0][0] == cache
+        assert runner.started[0][1] == b"private-cache"
+        assert background.pid == 4200
+    assert runtime.command_runner is runner
+    # The bearer file stays available for the asynchronous child, then the
+    # lifecycle watcher removes it after cancellation/completion.
+    assert cache.exists()
+    background.terminate()
+    deadline = time.monotonic() + 2
+    while cache.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not cache.exists()
 
 
 def test_resolved_ref_is_consumed_by_the_module_world(tmp_path):

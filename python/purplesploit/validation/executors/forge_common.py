@@ -19,6 +19,8 @@ from typing import Callable, Optional
 
 from .base import RunResult, redact_argv, StepRecord
 from .. import netresolve
+from ..credential_store import CredentialStore
+from ..identity import CredentialScopeError, resolve_credential
 
 
 # PRECISE cache-backed login success (B2): "[+] REALM\\user from ccache (Pwn3d!)".
@@ -35,7 +37,7 @@ def netbios(cfg) -> str:
     return netresolve.netbios(cfg)
 
 
-def signing_key(ctx) -> tuple[Optional[str], Optional[str]]:
+def signing_key(ctx, selector: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
     """The forge signing key + kind (``'aes'``|``'nt'``), PRESENCE-ONLY.
 
     In a chain it comes from the threaded capability (``ctx.input_caps`` carries
@@ -44,6 +46,13 @@ def signing_key(ctx) -> tuple[Optional[str], Optional[str]]:
     / env). Returns ``(None, None)`` when absent -- the caller fails closed and an
     operator key is never substituted for an absent/invalid threaded key.
     """
+    if selector:
+        try:
+            entry = resolve_credential(CredentialStore.from_config(ctx.config), selector)
+        except CredentialScopeError:
+            return None, None
+        kind = {"aeskey": "aes", "nthash": "nt"}.get(entry.get("secret_type"))
+        return (entry.get("value"), kind) if kind else (None, None)
     caps = getattr(ctx, "input_caps", None) or {}
     if caps.get("aes_key"):
         return caps["aes_key"], "aes"

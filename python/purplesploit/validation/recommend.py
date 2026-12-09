@@ -90,6 +90,7 @@ PARAM_KINDS = frozenset({
     "target_host",        # the host/computer a chain acts against
     "spn",                # a service principal name
     "share",              # an SMB share name
+    "credential_selector", # public selector; secret resolves in the private store
     "free",               # anything else
 })
 
@@ -109,12 +110,19 @@ class ParamSpec:
     rationale: str
     required: bool = True
     choices: Optional[list[Any]] = None
+    credential_types: Optional[tuple[str, ...]] = None
     validator: Optional[Callable[[Any], Optional[str]]] = None
     advisory: Optional[Callable[[Any], Optional[str]]] = None
 
     def __post_init__(self) -> None:
         if self.kind not in PARAM_KINDS:
             raise ValueError(f"unknown param kind: {self.kind!r}")
+        if self.credential_types is not None:
+            allowed = {"password", "nthash", "aeskey", "ccache", "pfx"}
+            if self.kind != "credential_selector" or not self.credential_types:
+                raise ValueError("credential_types require a credential_selector")
+            if any(kind not in allowed for kind in self.credential_types):
+                raise ValueError("unknown credential material type")
 
     def validate(self, value: Any) -> Optional[str]:
         if self.required and (value is None or value == ""):

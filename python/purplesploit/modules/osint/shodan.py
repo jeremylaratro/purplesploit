@@ -45,8 +45,8 @@ class ShodanModule(BaseModule):
         self.options = {
             "API_KEY": {
                 "value": None,
-                "required": True,
-                "description": "Shodan API key (get from account.shodan.io)",
+                "required": False,
+                "description": "Shodan API key (option, SHODAN_API_KEY, or ~/.purplesploit/shodan_key)",
                 "default": None
             },
             "TARGET": {
@@ -59,6 +59,24 @@ class ShodanModule(BaseModule):
                 "value": None,
                 "required": False,
                 "description": "Shodan search query",
+                "default": None
+            },
+            "ORGANIZATION": {
+                "value": None,
+                "required": False,
+                "description": "Organization name for organization searches",
+                "default": None
+            },
+            "PORT": {
+                "value": None,
+                "required": False,
+                "description": "Port for port searches",
+                "default": None
+            },
+            "PRODUCT": {
+                "value": None,
+                "required": False,
+                "description": "Product name for product searches",
                 "default": None
             },
             "LIMIT": {
@@ -143,7 +161,7 @@ class ShodanModule(BaseModule):
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """Get list of Shodan operations."""
-        return [
+        operations = [
             {
                 "name": "Host Lookup",
                 "description": "Get information about a specific IP",
@@ -205,6 +223,22 @@ class ShodanModule(BaseModule):
                 "subcategory": "utility"
             },
         ]
+        contracts = {
+            "op_host_lookup": (["TARGET"], ["API_KEY"]),
+            "op_dns_lookup": (["TARGET"], ["API_KEY"]),
+            "op_reverse_dns": (["TARGET"], ["API_KEY"]),
+            "op_search": (["QUERY"], ["API_KEY", "LIMIT"]),
+            "op_search_org": (["ORGANIZATION"], ["API_KEY", "LIMIT"]),
+            "op_search_port": (["PORT"], ["API_KEY", "LIMIT"]),
+            "op_search_product": (["PRODUCT"], ["API_KEY", "LIMIT"]),
+            "op_vulns": (["TARGET"], ["API_KEY"]),
+            "op_honeypot": (["TARGET"], ["API_KEY"]),
+            "op_api_info": ([], ["API_KEY"]),
+        }
+        for operation in operations:
+            requires, optional = contracts[operation["handler"]]
+            operation.update(requires=requires, optional=optional)
+        return operations
 
     def _save_results(self, results: Dict[str, Any], operation: str):
         """Save results to file and database."""
@@ -328,9 +362,7 @@ class ShodanModule(BaseModule):
 
         target = self._get_target()
         if not target:
-            target = input("Domain to resolve: ")
-            if not target:
-                return {"success": False, "error": "Domain required"}
+            return {"success": False, "error": "TARGET domain required"}
 
         try:
             self.log(f"Resolving domain: {target}", "info")
@@ -386,9 +418,7 @@ class ShodanModule(BaseModule):
 
         query = self.get_option("QUERY")
         if not query:
-            query = input("Shodan query: ")
-            if not query:
-                return {"success": False, "error": "QUERY required"}
+            return {"success": False, "error": "QUERY required"}
 
         limit = self.get_option("LIMIT") or 100
 
@@ -422,7 +452,7 @@ class ShodanModule(BaseModule):
 
     def op_search_org(self) -> Dict[str, Any]:
         """Search for hosts by organization."""
-        org = input("Organization name: ")
+        org = self.get_option("ORGANIZATION")
         if not org:
             return {"success": False, "error": "Organization name required"}
 
@@ -431,7 +461,7 @@ class ShodanModule(BaseModule):
 
     def op_search_port(self) -> Dict[str, Any]:
         """Search for hosts with specific port."""
-        port = input("Port number: ")
+        port = self.get_option("PORT")
         if not port:
             return {"success": False, "error": "Port required"}
 
@@ -440,7 +470,7 @@ class ShodanModule(BaseModule):
 
     def op_search_product(self) -> Dict[str, Any]:
         """Search for hosts running specific product."""
-        product = input("Product name (e.g., Apache, nginx, ssh): ")
+        product = self.get_option("PRODUCT")
         if not product:
             return {"success": False, "error": "Product name required"}
 

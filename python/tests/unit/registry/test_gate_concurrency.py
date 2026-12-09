@@ -4,6 +4,7 @@ session (the pre-fix behaviour) deterministically DOES contaminate -- so the
 view-based isolation is necessary and the gate is non-vacuous."""
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
@@ -51,6 +52,18 @@ def test_concurrent_runs_do_not_cross_contaminate(tmp_path):
     # And the global framework session was never mutated by any run.
     assert fw.session.get_current_target() is None
     assert fw.session.get_current_credential() is None
+    # The isolated views still feed one serialized global/DB result sink.
+    assert len(fw.session.module_history) == len(invocations)
+    db_history = fw.database.get_module_history(limit=len(invocations))
+    assert len(db_history) == len(invocations)
+    global_ids = {
+        item["execution"]["request_id"] for item in fw.session.module_history
+    }
+    db_ids = {
+        json.loads(item["results"])["execution"]["request_id"]
+        for item in db_history
+    }
+    assert db_ids == global_ids
 
 
 def test_shared_global_session_would_cross_contaminate():

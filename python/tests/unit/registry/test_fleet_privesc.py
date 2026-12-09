@@ -18,17 +18,25 @@ and a fake nxc runner, so nothing touches a real host):
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
+from pathlib import Path
+import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from purplesploit.registry import (CapabilityRegistry, build_registry,
                                     FleetPrivescProvider, Runtime)
+from purplesploit.registry.adapters import aranum as aranum_adapter
 from purplesploit.registry.spec import InputValidationError, ReplayError
 from purplesploit.registry import fleet
+from purplesploit.core.session import ServiceManager, TargetManager
+from purplesploit.services.broker import ExecutionBroker
+from purplesploit.validation.executors.base import RunResult
 from purplesploit.registry.fleet import (HostOutcome, run_fleet, parse_host_scope,
                                          build_signal, cluster_vectors,
                                          default_rank_score)
@@ -433,6 +441,114 @@ def test_fleet_over_real_privesc_capability_is_secret_safe(tmp_path):
     # ...present only privately (via retained per-host private products)
     priv = json.dumps(result.private, default=str)
     assert SENTINEL_PRIVESC in priv and NXC_AUTH_PW in priv
+
+
+def test_broker_managed_fleet_auto_selects_and_falls_back_per_host(tmp_path):
+    targets = TargetManager()
+    for host in ("linux01", "win01", "smb01", "unknown01"):
+        targets.add({"type": "network", "ip": host, "name": host})
+    services = ServiceManager()
+    services.add_service("linux01", "ssh", 22)
+    services.add_service("win01", "winrm", 5985)
+    services.add_service("win01", "smb", 445)
+    services.add_service("smb01", "smb", 445)
+    framework = SimpleNamespace(
+        session=SimpleNamespace(targets=targets, services=services), database=None,
+    )
+
+    class TransportRunner:
+        def __init__(self):
+            self.calls = []
+
+        @staticmethod
+        def _wrapper(command):
+            match = re.search(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", command)
+            return base64.b64decode(match.group(1)).decode() if match else command
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None,
+                stdin=None):
+            self.calls.append((list(argv), input_data))
+            tool = Path(argv[0]).name
+            if tool == "nxc":
+                transport, host = argv[1], argv[2]
+                # Prove auto fallback: advertised WinRM produces no framed audit,
+                # so the same host proceeds to its advertised SMB service.
+                if transport == "winrm" and host == "win01":
+                    return RunResult(1, stderr="winrm unavailable")
+                command = argv[-1]
+            else:
+                transport = "smbexec"
+                host = argv[-1].rsplit("@", 1)[-1]
+                command = input_data or ""
+            if host == "unknown01":
+                return RunResult(1, stderr="transport unavailable")
+            wrapper = self._wrapper(command)
+            nonce = (re.search(r"\$N='([0-9a-f]{24})'", wrapper)
+                     or re.search(r"N=([0-9a-f]{24})", wrapper)).group(1)
+            os_name = "linux" if "sudo-enum.sh" in wrapper else "windows"
+            names = aranum_adapter._PRIVESC_SUBSET[os_name]
+            lines = []
+            emitted = 0
+            for name in names:
+                if name not in wrapper:
+                    continue
+                evidence = base64.b64encode(f"[+] {host} {name}".encode()).decode()
+                lines.append(f"{nonce}|{name}|0|false|{evidence}")
+                emitted += 1
+            lines.append(f"{nonce}|__DONE__|{emitted}|false")
+            return RunResult(0, stdout="\n".join(lines))
+
+    runner = TransportRunner()
+    reg = CapabilityRegistry()
+    reg.register(FleetPrivescProvider())
+
+    class CapturingPolicy:
+        enforce = True
+
+        def __init__(self):
+            self.targets = None
+
+        def authorize(self, request, *, targets, reserve):
+            self.targets = list(targets)
+            assert request.targets == list(targets)
+            return {"allowed": True, "reservation": "fleet-reservation"}
+
+        def release(self, engagement_id, reservation):
+            assert engagement_id == "eng-managed"
+            assert reservation == "fleet-reservation"
+
+    policy = CapturingPolicy()
+    broker = ExecutionBroker(reg, policy=policy)
+    result = broker.run(
+        "aranum/fleet-privesc",
+        Runtime(framework=framework, command_runner=runner, output_dir=tmp_path),
+        credential_ref={"username": "stored-user", "password": "stored-password"},
+        inputs={"concurrency": 1}, engagement_id="eng-managed",
+        confirm_destructive=True,
+    )
+
+    assert result.status == "incomplete"  # unknown01 exhausts every live probe
+    assert result.result.get("scope_size") == 4, result.to_dict()
+    assert result.result["hosts_audited"] == 4
+    assert policy.targets == ["linux01", "win01", "smb01", "unknown01"]
+    doc = json.loads(Path(result.result["findings_ref"]).read_text())
+    audits = {item["host"]: item for item in doc["host_audits"]}
+    assert set(audits) == {"linux01", "win01", "smb01", "unknown01"}
+    assert audits["linux01"]["transport"] == "ssh"
+    assert audits["win01"]["transport"] == "smbexec"
+    assert [item["transport"] for item in audits["win01"]["transport_attempts"]] == [
+        "winrm", "smbexec"]
+    assert audits["smb01"]["transport"] == "smbexec"
+    assert audits["unknown01"]["error_code"] != "transport_unresolved"
+    assert [item["transport"] for item in audits["unknown01"]["transport_attempts"]] == [
+        "winrm", "smbexec", "ssh",
+    ]
+    assert all(audits[host]["checks"] for host in ("linux01", "win01", "smb01"))
+    assert all(audits[host]["evidence_ref"] for host in ("linux01", "win01", "smb01"))
+    # Stored credentials reached all real transport invocations, including the
+    # actual Impacket SMBExec target grammar.
+    assert any("stored-user" in call[0] and "stored-password" in call[0]
+               for call in runner.calls)
 
 
 # ====================================================================== provider contract

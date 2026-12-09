@@ -40,6 +40,8 @@ class NXCWinRMModule(NXCModuleMixin, ExternalToolModule):
             "PASSWORD": {"value": None, "required": False, "description": "Password", "default": None},
             "DOMAIN": {"value": None, "required": False, "description": "Domain", "default": "WORKGROUP"},
             "HASH": {"value": None, "required": False, "description": "NTLM hash", "default": None},
+            "COMMAND": {"value": None, "required": False, "description": "Command executed through cmd.exe", "default": None},
+            "POWERSHELL_COMMAND": {"value": None, "required": False, "description": "Command executed through PowerShell", "default": None},
         })
 
     def get_operations(self) -> List[Dict[str, Any]]:
@@ -51,7 +53,7 @@ class NXCWinRMModule(NXCModuleMixin, ExternalToolModule):
             {"name": "Check Privileges", "description": "Check user privileges", "handler": "op_privs"},
             {"name": "List Local Users", "description": "List local users", "handler": "op_users"},
             {"name": "Network Configuration", "description": "Get ipconfig", "handler": "op_ipconfig"},
-        ], interactive={"op_exec_cmd", "op_exec_ps"}, emits={"op_users": ["user"]})
+        ], emits={"op_users": ["user"]})
 
     def _build_auth(self) -> str:
         username = self.get_option("USERNAME")
@@ -75,11 +77,15 @@ class NXCWinRMModule(NXCModuleMixin, ExternalToolModule):
         return self._execute_nxc()
 
     def op_exec_cmd(self) -> Dict[str, Any]:
-        cmd = input("Command: ")
+        cmd = self.get_option("COMMAND")
+        if not cmd:
+            return {"success": False, "error": "Command required"}
         return self._execute_nxc(["-x", cmd])
 
     def op_exec_ps(self) -> Dict[str, Any]:
-        ps = input("PowerShell command: ")
+        ps = self.get_option("POWERSHELL_COMMAND")
+        if not ps:
+            return {"success": False, "error": "PowerShell command required"}
         return self._execute_nxc(["-X", ps])
 
     def op_sysinfo(self) -> Dict[str, Any]:

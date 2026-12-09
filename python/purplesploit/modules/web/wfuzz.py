@@ -45,6 +45,8 @@ class WfuzzModule(WebToolModule):
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        self.options.pop("RHOST", None)
+        self.options.pop("RPORT", None)
 
         self.options.update({
             **{name: {"value": value, "default": value, "required": False, "description": name}
@@ -136,7 +138,7 @@ class WfuzzModule(WebToolModule):
         Returns:
             List of operation dictionaries with subcategory tags
         """
-        return [
+        operations = [
             # === Discovery Operations ===
             {"name": "Directory Fuzzing", "description": "Fuzz directories and files", "handler": "op_dir_fuzz", "subcategory": "discovery"},
             {"name": "File Extension Fuzzing", "description": "Fuzz file extensions", "handler": "op_ext_fuzz", "subcategory": "discovery"},
@@ -156,6 +158,18 @@ class WfuzzModule(WebToolModule):
             {"name": "User-Agent Fuzzing", "description": "Fuzz User-Agent header", "handler": "op_useragent_fuzz", "subcategory": "advanced"},
             {"name": "Custom Fuzzing", "description": "Custom wfuzz command", "handler": "op_custom_fuzz", "subcategory": "advanced"},
         ]
+        common = ["TARGET", "URL", "WORDLIST", "THREADS", "HIDE_CODE", "HIDE_WORDS",
+                  "HIDE_CHARS", "DATA", "HEADERS", "METHOD", "FOLLOW", "SMART_FILTER"]
+        extras = {
+            "op_dir_fuzz": [], "op_ext_fuzz": ["BASENAME"], "op_backup_fuzz": [],
+            "op_vhost_fuzz": ["DOMAIN"], "op_subdomain_fuzz": ["DOMAIN"],
+            "op_param_get_fuzz": [], "op_param_post_fuzz": [],
+            "op_param_value_fuzz": ["PARAMETER"], "op_header_fuzz": [],
+            "op_useragent_fuzz": [], "op_custom_fuzz": ["CUSTOM_FLAGS"],
+        }
+        for operation in operations:
+            operation.update(requires=[], optional=[*common, *extras[operation["handler"]]])
+        return operations
 
     def build_argv(self):
         url = self.get_option("URL") or self._build_url("/")

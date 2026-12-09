@@ -8,6 +8,7 @@ Helps users quickly scaffold new modules using templates.
 from purplesploit.core.module import BaseModule
 from typing import Dict, Any, List
 import os
+import json
 from pathlib import Path
 
 
@@ -41,9 +42,20 @@ class ModuleCreatorModule(BaseModule):
         return "utility"
 
     def _init_options(self):
-        """Initialize module-specific options."""
-        # Don't need standard options for this utility
-        self.options = {}
+        """Structured inputs shared by CLI, TUI, and web registry forms."""
+        self.options = {
+            "MODULE_NAME": {"value": None, "required": False, "description": "Module display name", "default": None},
+            "CATEGORY": {"value": "network", "required": False, "description": "Module category", "default": "network"},
+            "DESCRIPTION": {"value": None, "required": False, "description": "Module description", "default": None},
+            "AUTHOR": {"value": "PurpleSploit User", "required": False, "description": "Module author", "default": "PurpleSploit User"},
+            "COMMAND_TEMPLATE": {"value": None, "required": False, "description": "Command template", "default": None},
+            "TOOL_COMMAND": {"value": None, "required": False, "description": "External tool executable", "default": None},
+            "OPERATIONS_JSON": {"value": None, "required": False, "description": "JSON list of operation objects", "default": None},
+            "NEEDS_RHOST": {"value": True, "required": False, "description": "Generated module needs RHOST", "default": True, "type": "boolean"},
+            "NEEDS_RPORT": {"value": False, "required": False, "description": "Generated module needs RPORT", "default": False, "type": "boolean"},
+            "NEEDS_URL": {"value": False, "required": False, "description": "Generated module needs URL", "default": False, "type": "boolean"},
+            "OVERWRITE": {"value": False, "required": False, "description": "Replace an existing module file", "default": False, "type": "boolean"},
+        }
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """
@@ -53,18 +65,21 @@ class ModuleCreatorModule(BaseModule):
             List of operation dictionaries
         """
         return [
-            {"name": "Simple Command Module", "description": "Create a module that runs a simple command", "handler": "op_simple_command"},
-            {"name": "External Tool Wrapper", "description": "Create a wrapper for an external tool", "handler": "op_external_tool"},
-            {"name": "Multi-Operation Module", "description": "Create a module with multiple operations", "handler": "op_multi_operation"},
+            {"name": "Simple Command Module", "description": "Create a module that runs a simple command",
+             "handler": "op_simple_command", "requires": ["MODULE_NAME", "COMMAND_TEMPLATE"],
+             "optional": ["CATEGORY", "DESCRIPTION", "AUTHOR", "NEEDS_RHOST", "NEEDS_RPORT",
+                          "NEEDS_URL", "OVERWRITE"]},
+            {"name": "External Tool Wrapper", "description": "Create a wrapper for an external tool",
+             "handler": "op_external_tool", "requires": ["MODULE_NAME", "TOOL_COMMAND"],
+             "optional": ["CATEGORY", "DESCRIPTION", "AUTHOR", "OVERWRITE"]},
+            {"name": "Multi-Operation Module", "description": "Create a module with multiple operations",
+             "handler": "op_multi_operation", "requires": ["MODULE_NAME", "OPERATIONS_JSON"],
+             "optional": ["CATEGORY", "DESCRIPTION", "AUTHOR", "OVERWRITE"]},
         ]
 
     def _get_user_input(self, prompt: str, default: str = None) -> str:
-        """Get user input with optional default."""
-        if default:
-            full_prompt = f"{prompt} [{default}]: "
-        else:
-            full_prompt = f"{prompt}: "
-
+        """Legacy direct-TUI prompt; registry runs bind structured options."""
+        full_prompt = f"{prompt} [{default}]: " if default else f"{prompt}: "
         value = input(full_prompt).strip()
         return value if value else default
 
@@ -82,26 +97,35 @@ class ModuleCreatorModule(BaseModule):
         self.log("Example: Mount NFS share, run a quick tool, etc.\n", "info")
 
         # Get module details
-        module_name = self._get_user_input("Module name (e.g., 'NFS Mount')")
+        structured = self.execution_request is not None
+        module_name = self.get_option("MODULE_NAME") if structured else \
+            self._get_user_input("Module name (e.g., 'NFS Mount')")
         if not module_name:
             return {"success": False, "error": "Module name is required"}
 
-        module_category = self._get_user_input("Category (web/network/recon/post)", "network")
-        module_desc = self._get_user_input("Description", f"{module_name} module")
-        author = self._get_user_input("Author", "PurpleSploit User")
+        module_category = ((self.get_option("CATEGORY") or "network") if structured else
+                           self._get_user_input("Category (web/network/recon/post)", "network"))
+        module_desc = ((self.get_option("DESCRIPTION") or f"{module_name} module") if structured else
+                       self._get_user_input("Description", f"{module_name} module"))
+        author = ((self.get_option("AUTHOR") or "PurpleSploit User") if structured else
+                  self._get_user_input("Author", "PurpleSploit User"))
 
         # Get command details
         self.log("\nDefine the command to execute:", "info")
         self.log("Use {RHOST} for target IP, {RPORT} for port, etc.", "info")
-        command_template = self._get_user_input("Command template")
+        command_template = self.get_option("COMMAND_TEMPLATE") if structured else \
+            self._get_user_input("Command template")
         if not command_template:
             return {"success": False, "error": "Command template is required"}
 
         # Ask about required options
         self.log("\nWhich options are required for this module?", "info")
-        needs_rhost = self._get_user_input("Needs RHOST (target IP)? (y/n)", "y").lower() == 'y'
-        needs_rport = self._get_user_input("Needs RPORT (target port)? (y/n)", "n").lower() == 'y'
-        needs_url = self._get_user_input("Needs URL (target URL)? (y/n)", "n").lower() == 'y'
+        needs_rhost = (bool(self.get_option("NEEDS_RHOST")) if structured else
+                       self._get_user_input("Needs RHOST (target IP)? (y/n)", "y").lower() == "y")
+        needs_rport = (bool(self.get_option("NEEDS_RPORT")) if structured else
+                       self._get_user_input("Needs RPORT (target port)? (y/n)", "n").lower() == "y")
+        needs_url = (bool(self.get_option("NEEDS_URL")) if structured else
+                     self._get_user_input("Needs URL (target URL)? (y/n)", "n").lower() == "y")
 
         # Generate module code
         module_code = self._generate_simple_command_module(
@@ -124,17 +148,23 @@ class ModuleCreatorModule(BaseModule):
         self.log("This template wraps an external command-line tool\n", "info")
 
         # Get module details
-        module_name = self._get_user_input("Module name (e.g., 'Nikto Scanner')")
+        structured = self.execution_request is not None
+        module_name = self.get_option("MODULE_NAME") if structured else \
+            self._get_user_input("Module name (e.g., 'Nikto Scanner')")
         if not module_name:
             return {"success": False, "error": "Module name is required"}
 
-        tool_command = self._get_user_input("Tool command name (e.g., 'nikto')")
+        tool_command = self.get_option("TOOL_COMMAND") if structured else \
+            self._get_user_input("Tool command name (e.g., 'nikto')")
         if not tool_command:
             return {"success": False, "error": "Tool command is required"}
 
-        module_category = self._get_user_input("Category (web/network/recon/post)", "web")
-        module_desc = self._get_user_input("Description", f"{module_name} wrapper")
-        author = self._get_user_input("Author", "PurpleSploit User")
+        module_category = ((self.get_option("CATEGORY") or "web") if structured else
+                           self._get_user_input("Category (web/network/recon/post)", "web"))
+        module_desc = ((self.get_option("DESCRIPTION") or f"{module_name} wrapper") if structured else
+                       self._get_user_input("Description", f"{module_name} wrapper"))
+        author = ((self.get_option("AUTHOR") or "PurpleSploit User") if structured else
+                  self._get_user_input("Author", "PurpleSploit User"))
 
         # Generate module code
         module_code = self._generate_external_tool_module(
@@ -154,30 +184,43 @@ class ModuleCreatorModule(BaseModule):
         self.log("This template creates a module with multiple sub-operations\n", "info")
 
         # Get module details
-        module_name = self._get_user_input("Module name (e.g., 'Custom Scanner')")
+        structured = self.execution_request is not None
+        module_name = self.get_option("MODULE_NAME") if structured else \
+            self._get_user_input("Module name (e.g., 'Custom Scanner')")
         if not module_name:
             return {"success": False, "error": "Module name is required"}
 
-        module_category = self._get_user_input("Category (web/network/recon/post)", "network")
-        module_desc = self._get_user_input("Description", f"{module_name} with multiple operations")
-        author = self._get_user_input("Author", "PurpleSploit User")
+        module_category = ((self.get_option("CATEGORY") or "network") if structured else
+                           self._get_user_input("Category (web/network/recon/post)", "network"))
+        module_desc = ((self.get_option("DESCRIPTION") or f"{module_name} with multiple operations") if structured else
+                       self._get_user_input("Description", f"{module_name} with multiple operations"))
+        author = ((self.get_option("AUTHOR") or "PurpleSploit User") if structured else
+                  self._get_user_input("Author", "PurpleSploit User"))
 
         # Get operations
-        operations = []
-        self.log("\nDefine operations (enter blank name to finish):", "info")
-        while True:
-            op_name = self._get_user_input(f"Operation {len(operations) + 1} name")
-            if not op_name:
-                break
-
-            op_desc = self._get_user_input(f"  Description", f"{op_name} operation")
-            op_command = self._get_user_input(f"  Command template")
-
-            operations.append({
-                'name': op_name,
-                'description': op_desc,
-                'command': op_command
-            })
+        if structured:
+            try:
+                operations = json.loads(self.get_option("OPERATIONS_JSON") or "[]")
+            except (TypeError, ValueError):
+                return {"success": False, "error": "OPERATIONS_JSON must be valid JSON"}
+            if not isinstance(operations, list) or any(
+                not isinstance(item, dict) or not item.get("name") or not item.get("command")
+                for item in operations
+            ):
+                return {"success": False, "error": "OPERATIONS_JSON must contain name/command objects"}
+            for operation in operations:
+                operation.setdefault("description", f"{operation['name']} operation")
+        else:
+            operations = []
+            while True:
+                op_name = self._get_user_input(f"Operation {len(operations) + 1} name")
+                if not op_name:
+                    break
+                operations.append({
+                    "name": op_name,
+                    "description": self._get_user_input("  Description", f"{op_name} operation"),
+                    "command": self._get_user_input("  Command template"),
+                })
 
         if not operations:
             return {"success": False, "error": "At least one operation is required"}
@@ -505,8 +548,9 @@ class {class_name}(ExternalToolModule):
 
             # Check if file already exists
             if filepath.exists():
-                overwrite = self._get_user_input(f"File {filepath} already exists. Overwrite? (y/n)", "n")
-                if overwrite.lower() != 'y':
+                overwrite = (bool(self.get_option("OVERWRITE")) if self.execution_request is not None else
+                             self._get_user_input(f"File {filepath} already exists. Overwrite? (y/n)", "n").lower() == "y")
+                if not overwrite:
                     return {"success": False, "error": "Module creation cancelled"}
 
             # Write file

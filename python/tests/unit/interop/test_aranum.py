@@ -145,7 +145,7 @@ def test_seeded_real_framework_followup_resolves_registered_operation_and_skips_
         assert summary["modules_executed"] == 1 and len(calls) == 1
         assert pipeline.results[0].success is True
         assert pipeline.results[0].operation == "Check NLA Status"
-        assert calls[0][0] == ["nxc", "rdp", "192.0.2.20"]
+        assert calls[0][0] == ["nxc", "rdp", "192.0.2.20", "--port", "3389"]
         assert pipeline.discovered_endpoints["2001:db8::10"][2]["port"] == 9443
         assert framework.session.current_module is None
     finally:

@@ -134,7 +134,7 @@ class PDFReportGenerator:
 
         .finding {
             background: #f8f9fa !important;
-            page-break-inside: avoid;
+            page-break-inside: auto;
             border: 1px solid #ddd;
         }
 

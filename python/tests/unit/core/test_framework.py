@@ -131,6 +131,7 @@ class TestModuleDiscovery:
         framework_with_modules.discover_modules()
 
         assert "recon/auto_enum" not in framework_with_modules.modules
+        assert "smb/_compat" not in framework_with_modules.modules
 
 
 # =============================================================================

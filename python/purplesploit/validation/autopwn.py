@@ -688,6 +688,7 @@ def execute(cfg, *, scope=(), scope_domain=(), scope_enumerate=(), goal=states.S
                     transient_store._save(store.load())
                 base_cfg = replace(cfg, cred_store_file=str(transient_store.path),
                                    loot_store_dir=str(transient_dir / "loot-store"))
+                base_cfg._credential_store = transient_store
                 store = transient_store
             # Resolve an operator-selected stored identity only after the
             # execution gate and risk acceptance. Keep its cache scoped across
