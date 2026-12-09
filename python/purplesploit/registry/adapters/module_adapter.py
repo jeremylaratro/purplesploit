@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
-from threading import RLock
+from pathlib import Path
 from typing import Any, Optional
 
 from ..schema import from_module_option
@@ -36,7 +36,7 @@ from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
 # surfaced. Everything else (stdout/stderr/output/data/raw_result/parsed/
 # observations body/message/note) is private.
 def _make_framework_view(framework, target: Optional[dict],
-                         credential: Optional[dict]):
+                         credential: Optional[dict], command_runner=None):
     """A shallow Framework copy with an isolated Session (never mutates global).
 
     Shares the read-mostly handles (``database``, ``modules``, ``plugin_manager``)
@@ -48,7 +48,11 @@ def _make_framework_view(framework, target: Optional[dict],
     from purplesploit.core.session import Session
     view.session = Session()
     view._background_jobs = {}
-    view._execution_record_lock = RLock()
+    # Result persistence targets the shared DB/history under the shared lock,
+    # while target/credential selection remains isolated per invocation.
+    view._execution_record_lock = framework._execution_record_lock
+    view._shared_result_session = framework.session
+    view.command_runner = command_runner
     view.log_messages = []
     if target:
         tgt = dict(target)
@@ -85,6 +89,81 @@ _MODULE_STATUS = {
     "timed_out": "failed", "failed": "failed", "error": "error",
     "rejected": "failed", "unknown": "failed",
 }
+
+
+# Module classes pre-date the registry and therefore do not carry a common risk
+# declaration.  Unknown posture used to be published as three ``None`` values,
+# which meant the broker could not confirmation-gate any legacy module.  Keep a
+# deliberately small read-only allowlist and fail safe for everything else.  An
+# operation may narrow an otherwise read-only module when it writes framework or
+# target state.  This is static registry metadata, so all surfaces see and enforce
+# the same classification before a module is instantiated.
+_READ_ONLY_MODULES = frozenset({
+    "crack/hashcat",
+    "impacket/asreproast",
+    "impacket/finddelegation",
+    "impacket/getst",
+    "impacket/kerberoast",
+    "impacket/ticketer",
+    "network/nxc_ldap",
+    "osint/crtsh",
+    "osint/dnsdumpster",
+    "osint/shodan",
+    "recon/aranum",
+    "recon/dns",
+    "recon/nmap",
+    "recon/nmap_aggressive",
+    "recon/nmap_comprehensive",
+    "recon/nmap_fast",
+    "recon/nmap_no_ping",
+    "recon/nmap_parser",
+    "recon/nmap_stealth",
+    "recon/nmap_udp",
+    "recon/nuclei",
+    "web/feroxbuster",
+    "web/httpx",
+    "web/sqlmap",
+    "web/wfuzz",
+    "web/wpscan",
+})
+_MUTATING_LOCAL_OPERATIONS = frozenset({
+    ("ai/ai_automation", "automate"),
+    ("osint/crtsh", "export-targets"),
+    ("osint/dnsdumpster", "export-targets"),
+    ("utility/module_creator", "simple-command"),
+    ("utility/module_creator", "external-tool"),
+    ("utility/module_creator", "multi-operation"),
+    ("web/forms", "import-forms"),
+})
+_DESTRUCTIVE_READ_ONLY_EXCEPTIONS = frozenset({
+    ("web/wpscan", "password-attack"),
+})
+
+def _posture(module_path: str, operation: Optional[str], module_class=None) -> dict[str, bool | str]:
+    """Return one conservative, explicit posture for a module capability."""
+    key = (module_path, operation or "")
+    class_module = str(getattr(module_class, "__module__", ""))
+    if module_path.startswith("test/") or class_module.startswith("tests."):
+        # Deterministic in-process fixture modules used by the registry/broker
+        # contract suite; no shipped or extension module receives this bypass.
+        value = "read_only"
+    elif key in _DESTRUCTIVE_READ_ONLY_EXCEPTIONS:
+        value = "destructive"
+    elif key in _MUTATING_LOCAL_OPERATIONS:
+        value = "mutating"
+    elif module_path in _READ_ONLY_MODULES:
+        value = "read_only"
+    else:
+        # A missing declaration must never bypass the confirmation gate.  This
+        # includes authentication attempts, remote execution/deployment, C2,
+        # credential extraction, SMB writes, and legacy mixed-action modules.
+        value = "destructive"
+    return {
+        "posture": value,
+        "read_only": value == "read_only",
+        "mutating": value == "mutating",
+        "destructive": value == "destructive",
+    }
 
 
 def _iso_or_none(value: Any) -> Optional[str]:
@@ -135,9 +214,25 @@ def _error_envelope(cap_id: str, outcome: str, error_code: str) -> dict:
             "started_at": None, "finished_at": None}
 
 
-# Target context -> module option names (mirrors BaseModule.auto_set_from_context).
-_CRED_OPTION_MAP = {"username": "USERNAME", "password": "PASSWORD",
-                    "domain": "DOMAIN", "dcip": "DCIP", "dns": "DNS", "hash": "HASH"}
+# Canonical credential fields -> legacy module option aliases.  The resolver
+# emits both old and canonical field spellings, but this table deliberately
+# selects one value per concept and binds every option alias a module exposes.
+# That keeps ticketing, Kerberos, and DNS modules on the same credential path as
+# PASSWORD/HASH modules instead of requiring surface-specific manual inputs.
+_CRED_OPTION_ALIASES = (
+    (("username",), ("USERNAME",)),
+    (("password",), ("PASSWORD",)),
+    (("domain",), ("DOMAIN",)),
+    (("nt_hash", "hash"), ("NTHASH", "HASH")),
+    (("aes_key",), ("AESKEY", "AES_KEY")),
+    (("dc_ip", "dcip"), ("DC_IP", "DCIP", "DC")),
+    (("dns_server", "dns"), ("NAMESERVER", "DNS")),
+)
+_CREDENTIAL_OPTION_NAMES = tuple(dict.fromkeys(
+    option_name
+    for _credential_names, option_names in _CRED_OPTION_ALIASES
+    for option_name in option_names
+))
 
 
 def _prebound_context(module, target: Optional[dict],
@@ -158,9 +253,17 @@ def _prebound_context(module, target: Optional[dict],
         if value and "TARGET" in options:
             pre["TARGET"] = value
     if credential:
-        for cred_key, option_key in _CRED_OPTION_MAP.items():
-            if credential.get(cred_key) and option_key in options:
-                pre[option_key] = credential[cred_key]
+        for credential_names, option_names in _CRED_OPTION_ALIASES:
+            value = next(
+                (credential.get(name) for name in credential_names
+                 if credential.get(name) not in (None, "")),
+                None,
+            )
+            if value is None:
+                continue
+            for option_name in option_names:
+                if option_name in options:
+                    pre[option_name] = value
     return pre
 
 
@@ -169,13 +272,18 @@ class ModuleCapabilityAdapter(CapabilityProvider):
 
     def __init__(self, module_path: str, module_class: type,
                  name: str = "", category: str = "", description: str = "",
-                 operation: Optional[str] = None):
+                 operation: Optional[str] = None,
+                 operation_name: str = "", operation_description: str = "",
+                 operation_background: bool = False):
         self._path = str(module_path)
         self._cls = module_class
         self._name = name or self._path
         self._category = category or "module"
         self._description = description
         self._operation = operation
+        self._operation_name = operation_name
+        self._operation_description = operation_description
+        self._operation_background = bool(operation_background)
 
     @property
     def id(self) -> str:
@@ -184,20 +292,20 @@ class ModuleCapabilityAdapter(CapabilityProvider):
 
     # -- describe (static / coarse) -----------------------------------------
     def describe(self) -> CapabilitySpec:
+        posture = _posture(self._path, self._operation, self._cls)
         return CapabilitySpec(
             id=self.id,
-            name=self._name,
+            name=self._operation_name or self._name,
             category=self._category,
             surface_kind="module",
-            execution_mode="sync",          # refined (interactive ops) at prepare time
-            description=self._description,
+            execution_mode="background" if self._operation_background else "sync",
+            description=self._operation_description or self._description,
             cred_requirements=(),           # precise set known only once bound
             coarse_params=(),               # options materialize only after construction
             metadata={
                 "module_path": self._path,
-                "read_only": False,         # module posture is not statically known
-                "mutating": None,
-                "destructive": None,
+                "operation": self._operation,
+                **posture,
             },
         )
 
@@ -209,7 +317,9 @@ class ModuleCapabilityAdapter(CapabilityProvider):
             raise RegistryError(f"{self.id}: module capabilities need runtime.framework")
         target = target_or_finding if isinstance(target_or_finding, dict) else None
         credential = credential_ref if isinstance(credential_ref, dict) else None
-        view = _make_framework_view(framework, target, credential)
+        view = _make_framework_view(
+            framework, target, credential, runtime.command_runner,
+        )
         module = self._cls(view)
         module.module_path = self._path
 
@@ -219,48 +329,91 @@ class ModuleCapabilityAdapter(CapabilityProvider):
         # default; secret ones (PASSWORD/HASH) are NEVER published (schema forces
         # the default to None) -- only `resolved=True` is exposed.
         prebound = _prebound_context(module, target, credential)
+        operations = []
+        selected = None
+        try:
+            operations = module.get_operation_manifest()
+            selected = next(
+                (op for op in operations if op.get("id") == self._operation), None
+            ) if self._operation else None
+        except Exception:
+            operations = []
+        # A module's normalized manifest is the canonical operation contract.
+        # Honor its declared requirements and optional allowlist on every
+        # surface; there is no adapter-side fallback or hand-maintained map.
+        required_for_operation = set((selected or {}).get("requires", ()))
+        allowed_for_operation = None
+        if self._operation:
+            allowed_for_operation = required_for_operation | set(
+                (selected or {}).get("optional", ())
+            )
         bound = []
         for name, option in module.options.items():
+            if allowed_for_operation is not None and name not in allowed_for_operation:
+                continue
             spec = from_module_option(name, option)
+            if name in required_for_operation:
+                spec = replace(spec, required=True)
             if name in prebound:
                 public_default = None if spec.secret else prebound[name]
                 spec = replace(spec, default=public_default, resolved=True)
             bound.append(spec)
         cred_reqs = tuple(
-            name for name in ("USERNAME", "PASSWORD", "HASH", "DOMAIN")
-            if name in module.options)
+            name for name in _CREDENTIAL_OPTION_NAMES
+            if name in module.options
+            and (allowed_for_operation is None or name in allowed_for_operation))
 
-        # Refine execution mode: an operation that calls input() is interactive.
+        # Refine execution mode for this exact operation.  The previous ``any``
+        # check marked the module default and every sibling operation interactive
+        # whenever one legacy handler prompted, fragmenting web/CLI behavior.
+        operation_background = self._operation_background
         exec_mode = "sync"
-        operations = []
         try:
-            operations = module.get_operation_manifest()
-            if any(op.get("interactive") for op in operations):
+            if selected and selected.get("interactive"):
                 exec_mode = "interactive_tty"
+            elif operation_background or (selected and selected.get("background")):
+                operation_background = True
+                exec_mode = "background"
         except Exception:
             operations = []
 
+        posture = _posture(self._path, self._operation, self._cls)
         spec = CapabilitySpec(
-            id=self.id, name=self._name, category=self._category,
+            id=self.id, name=self._operation_name or self._name, category=self._category,
             surface_kind="module", execution_mode=exec_mode,
-            description=self._description, cred_requirements=cred_reqs,
+            description=self._operation_description or self._description,
+            cred_requirements=cred_reqs,
             coarse_params=tuple(bound),
             metadata={"module_path": self._path,
+                      "operation": self._operation,
                       "operations": [op.get("id") for op in operations],
-                      "read_only": False, "mutating": None, "destructive": None},
+                      **posture},
         )
 
         def execute(provided: dict) -> JobResult:
-            return self._run(view, module, provided, prebound)
+            return self._run(
+                view, module, provided, prebound, runtime,
+                operation_background=operation_background,
+                allowed_options=allowed_for_operation,
+            )
 
         return PreparedCapability(spec, bound, execute, cred_requirements=cred_reqs,
                                   prebound=prebound)
 
     # -- submit body ---------------------------------------------------------
-    def _run(self, view, module, provided: dict, prebound: dict) -> JobResult:
+    def _run(self, view, module, provided: dict, prebound: dict, runtime: Runtime,
+             *, operation_background: bool = False,
+             allowed_options: Optional[set[str]] = None) -> JobResult:
         from purplesploit.core.execution import ExecutionRequest
 
+        if runtime.output_dir is not None:
+            Path(runtime.output_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
         upper = {str(k).upper(): v for k, v in provided.items() if v is not None}
+        if allowed_options is not None and not set(upper).issubset(allowed_options):
+            return make_job_result(
+                self.id, "module", "failed",
+                public=_error_envelope(self.id, "rejected", "undeclared_option"),
+            )
         # HIGH-3 precedence: submitted input > invocation target/credential >
         # persisted default. Construction already loaded persisted defaults into
         # the option VALUES; apply the invocation prebindings now (overwriting a
@@ -269,7 +422,8 @@ class ModuleCapabilityAdapter(CapabilityProvider):
         applied_context = {}
         for name, value in prebound.items():
             key = str(name).upper()
-            if key not in upper and key in module.options:
+            if (key not in upper and key in module.options
+                    and (allowed_options is None or key in allowed_options)):
                 module.set_option(key, value)
                 applied_context[key] = value
         for key, value in upper.items():
@@ -277,9 +431,41 @@ class ModuleCapabilityAdapter(CapabilityProvider):
         # Lock operator-supplied + invocation-context options so context
         # auto-population cannot overwrite an explicit value.
         module.options_locked = set(upper) | set(applied_context)
-        module.execution_request = ExecutionRequest(
-            module_path=self._path, options=upper, options_locked=set(upper),
-            operation_name=self._operation, stdin="none",
+        timeout_s = getattr(runtime.command_runner, "default_timeout", None)
+        if not isinstance(timeout_s, int) or isinstance(timeout_s, bool) or timeout_s <= 0:
+            timeout_s = None
+        base_request = runtime.execution_request
+        if not isinstance(base_request, ExecutionRequest):
+            base_request = ExecutionRequest(module_path=self._path)
+        effective_options = {
+            str(key).upper(): value
+            for key, value in base_request.options.items()
+            if (allowed_options is None
+                or str(key).upper() in allowed_options)
+        }
+        effective_options.update(applied_context)
+        effective_options.update(upper)
+        # Some legacy modules expose a per-run BACKGROUND option instead of a
+        # statically-background operation manifest (notably recon/nmap).  The
+        # registry request must carry the resolved option or those modules see
+        # the broker-created request's default False and silently ignore the
+        # operator's value.
+        dynamic_background = (
+            module.option_enabled("BACKGROUND")
+            if "BACKGROUND" in module.options else False
+        )
+        module.execution_request = replace(
+            base_request,
+            module_path=self._path,
+            options=effective_options,
+            options_locked=set(upper) | set(applied_context),
+            operation_name=self._operation or base_request.operation_name,
+            stdin="none",
+            run_dir=(str(runtime.output_dir) if runtime.output_dir is not None
+                     else base_request.run_dir),
+            timeout_s=timeout_s or base_request.timeout_s,
+            background=(operation_background or dynamic_background
+                        or base_request.background),
         )
         try:
             if self._operation:

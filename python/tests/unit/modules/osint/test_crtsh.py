@@ -88,11 +88,10 @@ class TestCrtshModuleInit:
         assert "DOMAIN" in crtsh_module.options
         assert "WILDCARD" in crtsh_module.options
         assert "EXPIRED" in crtsh_module.options
-        assert "OUTPUT_FORMAT" in crtsh_module.options
 
-    def test_domain_option_required(self, crtsh_module):
-        """Test DOMAIN option is marked as required."""
-        assert crtsh_module.options["DOMAIN"]["required"] is True
+    def test_domain_option_allows_selected_target_fallback(self, crtsh_module):
+        """The selected web target may supply DOMAIN at execution time."""
+        assert crtsh_module.options["DOMAIN"]["required"] is False
 
     def test_wildcard_default(self, crtsh_module):
         """Test WILDCARD default is True."""
@@ -178,6 +177,21 @@ class TestCertificateFetching:
         call_args = mock_urlopen.call_args
         request = call_args[0][0]
         assert "%25." not in request.full_url
+
+    @pytest.mark.parametrize("include_expired,excluded", [(False, True), (True, False)])
+    def test_expired_option_controls_crtsh_query(
+        self, crtsh_module, sample_cert_data, include_expired, excluded,
+    ):
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps(sample_cert_data).encode("utf-8")
+        mock_response.__enter__ = MagicMock(return_value=mock_response)
+        mock_response.__exit__ = MagicMock(return_value=False)
+        crtsh_module.set_option("EXPIRED", include_expired)
+
+        with patch("urllib.request.urlopen", return_value=mock_response) as urlopen:
+            crtsh_module._fetch_certs("example.com")
+
+        assert ("exclude=expired" in urlopen.call_args.args[0].full_url) is excluded
 
     def test_fetch_certs_http_error(self, crtsh_module):
         """Test handling of HTTP error."""
@@ -527,6 +541,9 @@ class TestExportTargets:
 
         assert result["success"] is True
         assert result["data"]["added"] > 0
+        mock_framework.add_target.assert_any_call(
+            "web", "https://www.example.com", name="www.example.com"
+        )
 
     def test_op_export_targets_no_subdomains(self, crtsh_module, tmp_path):
         """Test export with no subdomains found."""

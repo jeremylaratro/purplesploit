@@ -42,6 +42,10 @@ def session():
 @pytest.fixture
 def command_handler(tmp_path):
     """Create a CommandHandler for testing."""
+    # Import the submodule explicitly so this fixture does not depend on some
+    # earlier test having populated ``purplesploit.ui`` on the package object.
+    import purplesploit.ui.commands  # noqa: F401
+
     with patch('purplesploit.ui.commands.Display') as mock_display, \
          patch('purplesploit.ui.commands.InteractiveSelector'):
         framework = MagicMock()

@@ -27,6 +27,8 @@ INTEGRATION_CAPS = (
     "aranum/privesc-enum",
     "aranum/fleet-privesc",
     "validation/SECRETS-SCAN",
+    "module/network/nxc_smb#list-shares",
+    "module/recon/nmap#fast-scan",
 )
 
 
@@ -38,6 +40,18 @@ def shared_ids():
 def test_shared_factory_includes_every_integration(shared_ids):
     for cap in INTEGRATION_CAPS:
         assert cap in shared_ids, cap
+    assert "module/smb/_compat" not in shared_ids
+
+
+def test_registry_includes_every_normalized_module_operation():
+    framework = Framework()
+    registry = build_full_registry(framework)
+    expected = set()
+    for path, metadata in framework.modules.items():
+        for operation in metadata.instance(framework).get_operation_manifest():
+            expected.add(f"module/{path}#{operation['id']}")
+    assert expected
+    assert expected <= set(registry.ids())
 
 
 def test_web_registry_exposes_the_full_shared_set(monkeypatch, shared_ids):

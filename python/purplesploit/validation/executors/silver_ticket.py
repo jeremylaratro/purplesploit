@@ -59,6 +59,11 @@ class SilverTicketExecutor(ValidationExecutor):
                       description="Domain SID (auto-resolved via lookupsid if omitted).",
                       recommended=e.get("domain_sid") or "",
                       rationale="Resolved from the configured DC when not supplied.", required=False),
+            ParamSpec(name="signing_credential", kind="credential_selector",
+                      description="Canonical credential selector for the target service key.",
+                      recommended=e.get("signing_credential") or "",
+                      rationale="Use the service/computer #aeskey or #nthash selector.",
+                      required=False, credential_types=("aeskey", "nthash")),
         ]
 
     def target_identity(self, ctx, finding, params):
@@ -101,7 +106,7 @@ class SilverTicketExecutor(ValidationExecutor):
         if not sid:
             errors.append("domain_sid_unresolved")
             return finish_artifact(steps, gate, None, False, errors)
-        key, kind = signing_key(ctx)
+        key, kind = signing_key(ctx, v.get("signing_credential") or None)
         if not valid_key(key, kind):
             errors.append("no_service_key")
             return finish_artifact(steps, gate, None, False, errors)

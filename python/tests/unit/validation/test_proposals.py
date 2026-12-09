@@ -11,6 +11,9 @@ import pytest
 
 from purplesploit.validation import proposals
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.credential_store import CredentialStore
+
+from .test_credential_store import _credential
 
 
 def _ctx(tmp_path):
@@ -256,6 +259,30 @@ def test_copyable_command_preserves_external_credential_store(tmp_path, monkeypa
     offered = proposals.offer(ctx, [_verdict()], selector="analyst@example.test",
                               hosts=["192.0.2.20"])[0]
     assert "--cred-store-dir " + str(ctx.config.cred_store_dir) in offered["command"]
+
+
+def test_proposal_binds_stable_store_index_before_new_auth_types_are_appended(
+        tmp_path, monkeypatch):
+    _patch_scan(monkeypatch)
+    ctx = _ctx(tmp_path)
+    ctx.config.cred_store_file = tmp_path / "creds.json"
+    store = CredentialStore(ctx.config.cred_store_file)
+    store.upsert([_credential(principal="analyst", domain="example.test",
+                              secret_type="password")])
+
+    offered = proposals.offer(
+        ctx, [_verdict()], selector="analyst@example.test", hosts=["192.0.2.20"]
+    )[0]
+    body = proposals.load(tmp_path, offered["id"])
+    assert body["selector"] == "0"
+    assert "--as-cred 0" in offered["command"]
+
+    # An earlier run can collect another auth type for the same principal. The
+    # reviewed command remains unambiguous because the original slot is stable.
+    store.upsert([_credential(principal="analyst", domain="example.test",
+                              secret_type="nthash")])
+    assert proposals.accept(ctx, proposal_id=offered["id"], selector="0",
+                            technique="SHARE-LOOT").host == "192.0.2.20"
 
 
 def test_retention_choice_is_bound_in_proposal(tmp_path, monkeypatch):

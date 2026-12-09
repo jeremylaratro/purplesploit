@@ -29,9 +29,17 @@ from typing import Iterable, Optional
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
-def strip_ansi(text: Optional[str]) -> str:
+def strip_ansi(text: Optional[str | bytes]) -> str:
     """Remove ANSI escape sequences. ANSI codes are never meaningful content, so
-    stripping is always safe and makes marker matching version/terminal-robust."""
+    stripping is always safe and makes marker matching version/terminal-robust.
+
+    ``subprocess.TimeoutExpired`` may expose partial stdout/stderr as bytes even
+    when the subprocess was started with ``text=True``.  Normalize that boundary
+    here so a timed-out validation probe remains an ordinary ``RunResult`` rather
+    than raising ``TypeError`` while its partial output is cleaned.
+    """
+    if isinstance(text, bytes):
+        text = text.decode(errors="replace")
     return _ANSI.sub("", text or "")
 
 

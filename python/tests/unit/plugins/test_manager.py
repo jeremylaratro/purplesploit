@@ -4,6 +4,8 @@ Tests for purplesploit.plugins.manager module.
 
 import io
 import tarfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from pathlib import Path
@@ -63,6 +65,24 @@ class TestPluginManagerInit:
         manager = PluginManager(plugins_dir=plugins_dir, config_dir=config_dir)
 
         assert "existing-plugin" in manager._installed
+
+    def test_parallel_state_saves_use_distinct_atomic_files(self, tmp_path, monkeypatch):
+        manager = PluginManager(
+            plugins_dir=tmp_path / "plugins", config_dir=tmp_path / "config",
+        )
+        barrier = threading.Barrier(2)
+        real_replace = Path.replace
+
+        def synchronized_replace(path, target):
+            barrier.wait(timeout=5)
+            return real_replace(path, target)
+
+        monkeypatch.setattr(Path, "replace", synchronized_replace)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda _item: manager._save_state(), range(2)))
+
+        assert json.loads(manager.state_file.read_text())["installed"] == []
+        assert list(manager.config_dir.glob("*.tmp")) == []
 
 
 class TestPluginManagerRepositories:

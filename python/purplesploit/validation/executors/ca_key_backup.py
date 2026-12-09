@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.serialization.pkcs12 import load_key_and_cer
 from .. import proof, states
 from ..recommend import ParamSpec, values
 from ._credential_common import _SnapshotPath
-from .base import CAP_PFX, Capability, StepRecord, ValidationExecutor, redact_argv
+from .base import CAP_PFX, Credential, StepRecord, ValidationExecutor, redact_argv
 from .forge_common import _shred
 
 
@@ -35,6 +35,7 @@ def _config_error(value):
 
 
 class CAKeyBackupExecutor(ValidationExecutor):
+    recovers_credentials = True
     technique = "CA-KEY-BACKUP"
     technique_class = "adcs"
     terminal_kind = "secret_recovered"
@@ -299,13 +300,16 @@ class CAKeyBackupExecutor(ValidationExecutor):
         if "_ca_pfx_snapshot" not in artifact:
             artifact["_ca_pfx_snapshot"] = _SnapshotPath(artifact["_ca_pfx_bytes"], "pfx")
         path = artifact["_ca_pfx_snapshot"]
+        ca_config = values(params).get("ca_config") or "CA-signing-key"
+        principal = ca_config.rsplit("\\", 1)[-1]
         return [
-            Capability(
+            Credential(
                 state=states.S_CA_SIGNING_KEY,
                 channel=CAP_PFX,
                 value=path,
-                principal=ctx.config.username,
+                principal=principal,
                 domain=ctx.config.domain,
+                secret_type="pfx",
                 source_technique=self.technique,
             )
         ]

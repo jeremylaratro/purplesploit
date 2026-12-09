@@ -22,6 +22,7 @@ from .execution import (
 from .module import BaseModule, ModuleMetadata
 from .session import Session
 from .database import Database
+from .secrets import is_secret_key
 
 class Framework:
     """
@@ -219,10 +220,13 @@ class Framework:
             dirs[:] = [d for d in dirs if d != '__pycache__']
 
             for filename in files:
-                # Only process .py files, skip __init__.py and test files
+                # Only process public module files.  Single-underscore files are
+                # implementation helpers (for example ``smb/_compat.py``), not
+                # executable operator capabilities.  Importing them as modules
+                # exposed a dead ``module/smb/_compat`` entry on every surface.
                 if not filename.endswith('.py'):
                     continue
-                if filename.startswith('__') or filename.startswith('test_'):
+                if filename.startswith('_') or filename.startswith('test_'):
                     continue
 
                 module_file = Path(root) / filename
@@ -383,7 +387,15 @@ class Framework:
         Ambiguous aliases are rejected instead of selecting a different operation
         after an inventory change. Prefix and substring matches are not supported.
         """
-        operations = [normalize_operation(item, module) for item in module.get_operations()]
+        # The manifest is the canonical operation catalog.  Most modules inherit
+        # BaseModule's get_operations-backed implementation, while adapters such
+        # as Impacket intentionally publish a synthetic ``run`` operation only
+        # through get_operation_manifest().  Resolving against get_operations()
+        # made those catalogued IDs impossible to execute on every surface.
+        operations = [
+            normalize_operation(item, module)
+            for item in module.get_operation_manifest()
+        ]
         exact = [item for item in operations if item['id'] == selector or item['name'] == selector]
         if len(exact) == 1:
             return exact[0]
@@ -422,6 +434,23 @@ class Framework:
         module.execution_request = request
         module.execution_started_at = started_at
         module.options_locked = set(request.options_locked) | set(request.options)
+        operation = None
+        if request.operation_name:
+            operation = self.find_operation(module, request.operation_name)
+            if operation is None:
+                result = self._complete_module_results(module, {
+                    'success': False,
+                    'error': f'Operation not found or ambiguous: {request.operation_name}',
+                })
+                return ExecutionResult.from_dict(result['execution'])
+            allowed = set(operation.get('requires', ())) | set(operation.get('optional', ()))
+            undeclared = sorted(set(request.options) - allowed)
+            if undeclared:
+                result = self._complete_module_results(module, {
+                    'success': False,
+                    'error': f'Option not accepted by operation {operation["id"]}: {undeclared[0]}',
+                })
+                return ExecutionResult.from_dict(result['execution'])
         for key, value in request.options.items():
             if not module.set_option(key, value):
                 result = self._complete_module_results(module, {'success': False, 'error': f'Unknown option: {key}'})
@@ -430,10 +459,7 @@ class Framework:
             module.set_option('BACKGROUND', request.background)
             module.options_locked.add('BACKGROUND')
         if request.operation_name:
-            operation = self.find_operation(module, request.operation_name)
-            if operation is None:
-                result = self._complete_module_results(module, {'success': False, 'error': f'Operation not found or ambiguous: {request.operation_name}'})
-            elif operation['interactive'] and request.stdin != 'inherit':
+            if operation['interactive'] and request.stdin != 'inherit':
                 result = self._complete_module_results(module, {'success': False, 'error': f'Operation requires interactive stdin: {operation["name"]}'})
             else:
                 result = self.run_operation(
@@ -464,7 +490,12 @@ class Framework:
         data.update(
             request_id=request.request_id, module_path=request.module_path,
             operation_name=request.operation_name, correlation_id=request.correlation_id,
-            engagement_id=request.engagement_id, job_id=request.job_id,
+            engagement_id=request.engagement_id, approval_id=request.approval_id,
+            job_id=request.job_id,
+            targets=list(request.targets),
+            resolved_targets=list(request.resolved_targets),
+            action_risk=request.action_risk,
+            side_effects=list(request.side_effects),
             auth_context=request.auth_context.to_dict() if request.auth_context else None,
             observations=[item.to_dict() for item in observations],
             raw_result={key: value for key, value in results.items() if key not in {'execution', 'observations'}},
@@ -688,7 +719,8 @@ class Framework:
 
         self._begin_module_execution(module)
         module.auto_set_from_context()
-        valid, error = module.validate_options()
+        allowed = set(operation.get('requires', ())) | set(operation.get('optional', ()))
+        valid, error = module.validate_options(allowed)
         if not valid:
             self.log(f"Validation failed: {error}", "error")
             return self._complete_module_results(module, {"success": False, "error": error})
@@ -737,10 +769,15 @@ class Framework:
                 if self._is_sensitive_name(key) and safe_option.get("value") not in (None, ""):
                     safe_option["value"] = "[redacted]"
                 safe_options[key] = safe_option
-            self.session.store_results(module.name, results)
-            self.session.module_history.append({
+            history_entry = {
                 'module': module.name, 'execution': results.get('execution'),
-            })
+            }
+            self.session.store_results(module.name, results)
+            self.session.module_history.append(history_entry)
+            shared_session = getattr(self, '_shared_result_session', None)
+            if shared_session is not None and shared_session is not self.session:
+                shared_session.store_results(module.name, results)
+                shared_session.module_history.append(dict(history_entry))
             self.database.add_module_execution(
                 module_name=module.name,
                 module_path=module.__class__.__module__,
@@ -755,8 +792,8 @@ class Framework:
 
     @staticmethod
     def _is_sensitive_name(name: str) -> bool:
-        lowered = str(name).lower()
-        return any(marker in lowered for marker in ("pass", "hash", "token", "secret", "api_key", "apikey"))
+        """Use the same secret-name policy as schemas and persistent stores."""
+        return is_secret_key(name)
 
     def _redact_module_results(self, module: BaseModule, results: Dict) -> Dict:
         """Remove option secrets from returned, in-memory, and persisted results."""

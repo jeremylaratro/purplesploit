@@ -27,7 +27,7 @@ import subprocess
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Protocol
 
 from ..config import ValidationConfig
 from ..recommend import ParamSpec, ParamValue, resolve_params, params_preview
@@ -50,6 +50,23 @@ class RunResult:
     # caller can surface a non-secret ``missing_dependency:<tool>`` instead of a
     # generic failure. The full path/message stays only in ``error`` (private).
     missing_tool: Optional[str] = None
+
+
+class BackgroundProcessHandle(Protocol):
+    """Popen-compatible runtime handle returned by ``CommandRunner.start``.
+
+    Core module lifecycle tracking needs only this small surface.  Scripted
+    runners can provide a deterministic in-memory handle, while the production
+    runner returns ``subprocess.Popen`` directly.
+    """
+
+    pid: int
+
+    def poll(self) -> Optional[int]: ...
+
+    def wait(self, timeout: Optional[float] = None) -> int: ...
+
+    def terminate(self) -> None: ...
 
 
 # ------------------------------------------------------------------ capability output
@@ -204,13 +221,24 @@ def redact_argv(argv: list[str]) -> list[str]:
 
 
 class CommandRunner(ABC):
-    """Runs a tool argv and returns a :class:`RunResult`. Injected for testing."""
+    """Runs foreground or background tool argv. Injected for testing."""
 
     @abstractmethod
     def run(self, argv: list[str], *, env: Optional[dict[str, str]] = None,
             timeout: Optional[int] = None, cwd: Optional[str] = None,
-            input_data: Optional[str] = None) -> RunResult:
+            input_data: Optional[str] = None, stdin: Any = None) -> RunResult:
         ...
+
+    def start(self, argv: list[str], *, env: Optional[dict[str, str]] = None,
+              cwd: Optional[str] = None, stdin: Any = None,
+              stdout: Any = None, stderr: Any = None) -> BackgroundProcessHandle:
+        """Start ``argv`` without waiting and return a lifecycle handle.
+
+        The method is concrete so existing foreground-only scripted runners do
+        not become uninstantiable.  A runner selected for a background module
+        must implement it; silently bypassing an injected runner is forbidden.
+        """
+        raise NotImplementedError("runner does not support background commands")
 
 
 class SubprocessRunner(CommandRunner):
@@ -226,6 +254,15 @@ class SubprocessRunner(CommandRunner):
     def __init__(self, default_timeout: int = 300, base_env: Optional[dict] = None):
         self.default_timeout = default_timeout
         self.base_env = base_env
+
+    def _environment(self, env: Optional[dict[str, str]]) -> dict[str, str]:
+        merged = dict(os.environ if self.base_env is None else self.base_env)
+        if env:
+            merged.update({k: v for k, v in env.items() if v is not None})
+            for k, v in env.items():
+                if v is None:
+                    merged.pop(k, None)  # honor explicit unset (e.g. KRB5CCNAME)
+        return merged
 
     @staticmethod
     def _unresolvable(cmd: str, merged: dict, cwd) -> bool:
@@ -243,18 +280,14 @@ class SubprocessRunner(CommandRunner):
             entries = [e if os.path.isabs(e) else os.path.join(cwd, e) for e in entries]
         return shutil.which(cmd, path=os.pathsep.join(entries)) is None
 
-    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None) -> RunResult:
-        merged = dict(os.environ if self.base_env is None else self.base_env)
-        if env:
-            merged.update({k: v for k, v in env.items() if v is not None})
-            for k, v in env.items():
-                if v is None:
-                    merged.pop(k, None)  # honor explicit unset (e.g. KRB5CCNAME)
+    def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None,
+            stdin=None) -> RunResult:
+        merged = self._environment(env)
         argv = list(argv)
         try:
             proc = subprocess.run(
-                argv, capture_output=True, text=True, cwd=cwd, env=merged,
-                input=input_data,
+                argv, shell=False, capture_output=True, text=True, cwd=cwd, env=merged,
+                input=input_data, stdin=stdin,
                 timeout=timeout or self.default_timeout, check=False,
             )
             # Strip ANSI at the boundary so every executor's predicate matches
@@ -283,6 +316,14 @@ class SubprocessRunner(CommandRunner):
                     missing = os.path.basename(argv[0])
             return RunResult(returncode=None, error=f"{type(exc).__name__}: {exc}",
                              missing_tool=missing)
+
+    def start(self, argv, *, env=None, cwd=None, stdin=None,
+              stdout=None, stderr=None) -> BackgroundProcessHandle:
+        """Production non-blocking adapter behind the shared runner seam."""
+        return subprocess.Popen(
+            list(argv), shell=False, stdin=stdin, stdout=stdout, stderr=stderr,
+            start_new_session=True, cwd=cwd, env=self._environment(env),
+        )
 
 
 # ------------------------------------------------------------------ D2 tool fallback

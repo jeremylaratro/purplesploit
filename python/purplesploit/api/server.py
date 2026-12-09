@@ -189,7 +189,7 @@ try:
     from purplesploit.services.validation_api import create_validation_router, ValidationService
     _val_data = Path(os.getenv('PURPLESPLOIT_VALIDATION_DATA',
                                str(Path(db_path).parent / 'validation')))
-    app.state.validation = ValidationService(_val_data)
+    app.state.validation = ValidationService(_val_data, framework=framework)
     app.include_router(create_validation_router(app.state.validation))
     print("[INFO] Validation subsystem mounted at /api/v1/validation")
 except Exception as exc:                 # never block portal startup on the new subsystem

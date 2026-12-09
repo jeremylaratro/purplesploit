@@ -64,14 +64,17 @@ def test_selected_services_builds_safe_operator_root_argv(tmp_path, mock_framewo
 
     assert argv == [
         "/opt/aranum/bin/aranum",
+        "run",
         *DEFAULT_ARGV,
+        "-i",
+        str(output_root / "purplesploit-input.xml"),
+        "-report",
         "--only",
         "smb,ldap",
         "--service-parallel",
+        "1",
         "-o",
         str(output_root),
-        "192.0.2.10",
-        "192.0.2.11",
     ]
     assert not FORBIDDEN.intersection(argv)
     assert not FORBIDDEN.intersection(DEFAULT_ARGV)
@@ -90,6 +93,8 @@ def test_partial_returncode_imports_bundle(mock_framework_minimal):
     )
 
     with patch.object(
+        module, "_prepare_inventory", return_value={"success": True}
+    ), patch.object(
         module,
         "execute_command",
         return_value={"success": False, "returncode": 4, "stdout": "", "stderr": ""},

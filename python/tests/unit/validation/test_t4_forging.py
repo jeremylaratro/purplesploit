@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 from purplesploit.validation.config import ValidationConfig
+from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.findings import map_finding
 from purplesploit.validation.executors import get_executor, is_implemented
 from purplesploit.validation.executors.base import (
@@ -155,6 +156,26 @@ def test_golden_positive_proves_through_the_forged_ccache(tmp_path):
     assert runner.reauth_env.get("KRB5CCNAME", "").endswith("Administrator.ccache")
     # the forged ccache was shredded on the way out
     assert _no_cache_left(tmp_path)
+
+
+def test_golden_resolves_signing_key_from_canonical_store_selector(tmp_path):
+    store = CredentialStore(tmp_path / "credentials.json")
+    store.upsert([Credential(
+        state=states.KRBTGT, channel=CAP_AES_KEY, value=AES_KEY,
+        principal="krbtgt", domain="north.sevenkingdoms.local",
+        secret_type="aeskey", source_technique="DCSYNC",
+    )])
+    runner = _ForgeFake()
+    cfg = _cfg(cred_store_file=store.path)
+    receipt = get_executor("GOLDEN-TICKET").run(
+        _ctx(cfg, runner, tmp_path), _finding(),
+        overrides={
+            "reauth_target": HOST, "domain_sid": SID,
+            "signing_credential": "krbtgt@north.sevenkingdoms.local#aeskey",
+        },
+    )
+    assert receipt["complete"] is True
+    assert AES_KEY not in _dump(receipt)
 
 
 def test_golden_noop_forge_cannot_pass_the_positive(tmp_path):

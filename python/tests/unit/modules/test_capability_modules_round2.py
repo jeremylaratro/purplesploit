@@ -118,6 +118,7 @@ class TestGetST:
         mod.set_option("IMPERSONATE", "Administrator")
         argv = mod.build_argv()
         assert "-impersonate" in argv and "-spn" not in argv
+        assert "-self" in argv
 
     def test_build_argv_s4u(self, mod):
         mod.set_option("RHOST", "10.0.0.1")
@@ -128,6 +129,7 @@ class TestGetST:
         mod.set_option("IMPERSONATE", "Administrator")
         argv = mod.build_argv()
         assert "-spn" in argv and "cifs/dc.corp.local" in argv
+        assert "-self" not in argv
         assert "-impersonate" in argv and "Administrator" in argv
         assert "-dc-ip" in argv
 

@@ -31,7 +31,7 @@ from purplesploit.services.validation_jobs import (
     PublicError, PublicNotFound, log_private_failure, public_error_text)
 from purplesploit.services.validation_ui import DASHBOARD_HTML
 from purplesploit.validation.config import ValidationConfig
-from purplesploit.validation.credential_store import CredentialStore
+from purplesploit.validation.credential_store import CredentialStore, FrameworkCredentialStore
 from purplesploit.validation.executors import is_implemented, get_executor, IMPLEMENTED
 from purplesploit.validation.identity import CredentialScopeError, credential_scope
 from purplesploit.validation.inputs import finding_from_inputs, TARGET_PARAM
@@ -185,11 +185,25 @@ def _auth_warnings(cfg: ValidationConfig) -> list[str]:
 class ValidationService:
     """Programmatic facade over the validation engine for the HTTP layer."""
 
-    def __init__(self, data_dir: str | Path):
+    def __init__(self, data_dir: str | Path, framework=None):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.framework = framework
         from purplesploit.services.validation_jobs import ValidationJobs
         self.jobs = ValidationJobs()
+
+    def _bind_store(self, cfg: ValidationConfig) -> ValidationConfig:
+        database = getattr(self.framework, "database", None)
+        if database is not None:
+            cfg._credential_store = FrameworkCredentialStore(database)
+        return cfg
+
+    def _credential_config(self, domain="placeholder.local", dc_ip="0.0.0.0"):
+        return self._bind_store(ValidationConfig(
+            domain=domain, dc_ip=dc_ip,
+            output_dir=self.data_dir / "runs" / "creds",
+            cred_store_dir=str(self.data_dir / "cred-store"),
+        ))
 
     # ---- config ---------------------------------------------------------------
     def _config(self, body: dict, subdir: str) -> ValidationConfig:
@@ -208,7 +222,7 @@ class ValidationService:
         # One SHARED credential store for the whole dashboard, so creds recovered by any
         # run show up in the credential view / reveal (per-run stores would scatter them).
         kwargs.setdefault("cred_store_dir", str(self.data_dir / "cred-store"))
-        return ValidationConfig(**kwargs)
+        return self._bind_store(ValidationConfig(**kwargs))
 
     # ---- read-only ------------------------------------------------------------
     def techniques(self) -> dict:
@@ -223,11 +237,10 @@ class ValidationService:
     def creds_list(self, body: dict) -> dict:
         # Only the store location matters here; domain/dc_ip are not required.
         _check_types(body, str_=("domain", "dc_ip"))
-        cfg = ValidationConfig(
-            domain=body.get("domain") or "placeholder.local",
-            dc_ip=body.get("dc_ip") or "0.0.0.0",
-            output_dir=self.data_dir / "runs" / "creds",
-            cred_store_dir=str(self.data_dir / "cred-store"))   # pinned; no caller path
+        cfg = self._credential_config(
+            body.get("domain") or "placeholder.local",
+            body.get("dc_ip") or "0.0.0.0",
+        )
         store = CredentialStore.from_config(cfg)
         return {"credentials": store.list()}        # masked (values not returned)
 
@@ -343,11 +356,10 @@ class ValidationService:
         """Return ONE recovered secret value. Reachable only on the authenticated,
         localhost-bound server via this explicit per-item action (decision D3)."""
         _check_types(body, str_=("domain", "dc_ip"))
-        cfg = ValidationConfig(
-            domain=body.get("domain") or "placeholder.local",
-            dc_ip=body.get("dc_ip") or "0.0.0.0",
-            output_dir=self.data_dir / "runs" / "creds",
-            cred_store_dir=str(self.data_dir / "cred-store"))   # pinned; no caller path
+        cfg = self._credential_config(
+            body.get("domain") or "placeholder.local",
+            body.get("dc_ip") or "0.0.0.0",
+        )
         store = CredentialStore.from_config(cfg)
         entries = store.load()                 # UNMASKED (values present)
         idx = body.get("index")
@@ -409,9 +421,7 @@ class ValidationService:
         if not secret or (stype == "nthash" and not re.fullmatch(
                 r"(?:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{32}", secret)):
             raise PublicError("credential_value_invalid")
-        cfg = ValidationConfig(domain=domain, dc_ip=body.get("dc_ip") or "0.0.0.0",
-                               output_dir=self.data_dir / "runs" / "creds",
-                               cred_store_dir=str(self.data_dir / "cred-store"))
+        cfg = self._credential_config(domain, body.get("dc_ip") or "0.0.0.0")
         CredentialStore.from_config(cfg).upsert([Credential(
             state=states.S0_USER_CREDS,
             channel=CAP_PASSWORD if stype == "password" else CAP_NT_HASH,

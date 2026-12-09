@@ -1,6 +1,7 @@
 """Aranum service enumeration adapter and portable-bundle handoff."""
 
 from functools import partial
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -81,6 +82,7 @@ class AranumModule(ExternalToolModule):
 
     def _init_options(self):
         super()._init_options()
+        self.options.pop("URL", None)
         definitions = {
             "TARGET": (None, "Target host, network, or whitespace-separated targets"),
             "RHOST": (None, "Alias for TARGET"),
@@ -105,6 +107,8 @@ class AranumModule(ExternalToolModule):
                 "handler": "op_run_selected_services",
                 "subcategory": "coalesced",
                 "background": False,
+                "requires": [],
+                "optional": ["TARGET", "RHOST", "SERVICES", "RPORT", "OUTPUT", "OUTPUT_ROOT"],
                 "emits": ["host", "service", "finding"],
                 "tool": "aranum",
             }
@@ -118,6 +122,8 @@ class AranumModule(ExternalToolModule):
                 "service": dispatcher,
                 "subcategory": "dispatcher",
                 "background": False,
+                "requires": [],
+                "optional": ["TARGET", "RHOST", "RPORT", "OUTPUT", "OUTPUT_ROOT"],
                 "emits": ["host", "service", "finding"],
                 "tool": "aranum",
             }
@@ -157,9 +163,57 @@ class AranumModule(ExternalToolModule):
             value = getattr(request, "run_dir", None)
         if value in (None, ""):
             raise ValueError("OUTPUT or OUTPUT_ROOT is required")
-        return Path(str(value)).expanduser()
+        return Path(str(value)).expanduser().resolve()
 
-    def validate_options(self) -> tuple[bool, str]:
+    def _scan_ports(self, services: Any = None) -> tuple[int, ...]:
+        """Resolve Aranum's own service map without copying its port catalog."""
+        explicit = self.get_option("RPORT")
+        if explicit not in (None, ""):
+            try:
+                ports = tuple(dict.fromkeys(int(item) for item in self._split_values(explicit)))
+            except ValueError:
+                raise ValueError("RPORT must contain integer ports") from None
+            if not ports or any(port < 1 or port > 65535 for port in ports):
+                raise ValueError("RPORT must contain ports from 1 to 65535")
+            return ports
+        parser = (Path(__file__).resolve().parents[2] / "vendor" / "aranum" /
+                  "aranumtoolkit" / "network" / "nmap-parse.py")
+        spec = importlib.util.spec_from_file_location("_purplesploit_aranum_nmap_parse", parser)
+        if spec is None or spec.loader is None:
+            raise ValueError("Aranum service map is unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        service_map = getattr(module, "SERVICE_MAP", {})
+        ports = sorted({
+            int(port)
+            for service in self._services(services)
+            for port in service_map.get(service, (set(), ""))[0]
+        })
+        if not ports:
+            raise ValueError("Selected service needs an explicit RPORT")
+        return tuple(ports)
+
+    def _inventory_path(self) -> Path:
+        return self._output_root() / "purplesploit-input.xml"
+
+    def _prepare_inventory(self, services: Any = None) -> dict[str, Any]:
+        """Create the nmap XML input required by current Aranum releases."""
+        output_root = self._output_root()
+        output_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        inventory = self._inventory_path()
+        argv = [
+            "nmap", "-n", "-Pn", "-sT", "-sV", "--version-light",
+            "-p", ",".join(map(str, self._scan_ports(services))),
+            "-oX", str(inventory), *self._targets(),
+        ]
+        result = self.execute_command(argv, timeout=300)
+        if not result.get("success") or not inventory.is_file():
+            result.update(success=False, observations=[], findings=[])
+            result.setdefault("error", "Unable to create Aranum nmap input")
+        return result
+
+    def validate_options(self, option_names=None) -> tuple[bool, str]:
+        del option_names  # Every operation uses the same target/output invariants.
         try:
             if not self._targets():
                 return False, "TARGET or RHOST is required"
@@ -176,13 +230,17 @@ class AranumModule(ExternalToolModule):
         output_root = self._output_root()
         return [
             executable,
+            "run",
             *DEFAULT_ARGV,
+            "-i",
+            str(self._inventory_path()),
+            "-report",
             "--only",
             selected,
             "--service-parallel",
+            "1",
             "-o",
             str(output_root),
-            *self._targets(),
         ]
 
     def build_command(self) -> str:
@@ -216,6 +274,9 @@ class AranumModule(ExternalToolModule):
                 "findings": [],
             }
 
+        inventory = self._prepare_inventory(services)
+        if not inventory.get("success"):
+            return inventory
         argv = self.build_argv(services)
         result = self.execute_command(argv)
         returncode = result.get("returncode")

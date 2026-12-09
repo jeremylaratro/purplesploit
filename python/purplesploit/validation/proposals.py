@@ -11,7 +11,9 @@ import stat
 from pathlib import Path
 
 from . import discovery
+from .credential_store import CredentialStore
 from .executors import get_executor
+from .identity import CredentialScopeError, resolve_credential
 from .probes import probe_finding
 from .inputs import PUBLIC_ENTITY
 
@@ -76,6 +78,27 @@ def _digest(value):
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
 
 
+def _stable_selector(cfg, selector: str) -> str:
+    """Bind a reviewed proposal to the selected store slot when possible.
+
+    A principal selector can become ambiguous after an earlier proposal
+    collects another auth type for the same account (for example password plus
+    NT hash). Credential-store upserts retain order, so the current numeric
+    slot remains stable while later credentials are appended. The proposal's
+    existing principal/domain checks still fail closed if that slot changes.
+
+    Tests and programmatic callers may offer proposals without a credential
+    store; retain their explicit selector in that case.
+    """
+    try:
+        store = CredentialStore.from_config(cfg)
+        selected = resolve_credential(store, selector)
+        return str(next(index for index, entry in enumerate(store.load())
+                        if entry == selected))
+    except (CredentialScopeError, OSError, ValueError, StopIteration):
+        return selector
+
+
 def _path(output_dir: Path, proposal_id: str) -> Path:
     if not _ID.fullmatch(proposal_id):
         raise ProposalError("invalid_proposal_id")
@@ -89,6 +112,7 @@ def offer(ctx, verdicts, *, selector: str, hosts: list[str],
     """Offer only determined, complete, verified candidates from the scan."""
     if not selector:
         raise ProposalError("proposal_requires_stored_identity")
+    selector = _stable_selector(ctx.config, selector)
     params = params or {}
     if any(key not in PUBLIC_ENTITY or not isinstance(value, str)
            for bound in params.values() for key, value in bound.items()):

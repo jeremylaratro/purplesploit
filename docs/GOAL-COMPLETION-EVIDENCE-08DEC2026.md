@@ -95,10 +95,20 @@ docs index) / v8.2.0 (insecure-by-default web + CORS disabled in insecure).
   `run --list` shows the techniques.
 - **CLI**: `registry list` / `run --list` return the same sets.
 
-### Known boundary
+### Live execution extension (09DEC2026)
 
-Live *execution* of capabilities against a production AD domain (GOAD: domain creds,
-ADCS, delegation, relay) requires the owner's lab and is out of reach from an
-ephemeral cloud container. The MANSPIDER SMB-crawl path was exercised end-to-end
-against a local throwaway SMB target (above); the rest is validated as exposed and
-invocable on every surface, with the web UI working in a real browser.
+The former cloud-container boundary no longer applies to this checkout. The GOAD
+lab and local Docker network were available and authorized. All 65 validation
+capabilities were invoked through web, CLI, and TUI in the 06DEC continuation,
+with successful proofs or truthful prerequisite-bound outcomes recorded in
+`GOAD-LIVE-SURFACE-VERIFICATION-05DEC2026.md`.
+
+The 09DEC continuation added live exhaustive local host audits over WinRM,
+Impacket SMBExec, and SSH; mixed-transport fleet fallback; canonical
+username/password target binding; durable cross-surface result ingestion; verbose
+verification procedures; report generation in all five formats; and graph rebuild
+after restart. Ligolo deployment was also executed over WinRM, SMBExec, and SSH and
+its three capability forms were rechecked in the real browser.
+
+Final catalog and gate: **487 exact capabilities on web = CLI = TUI**;
+**8,528 passed, 1 expected skip, 0 failed**.

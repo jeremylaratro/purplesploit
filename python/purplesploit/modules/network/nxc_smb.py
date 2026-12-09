@@ -73,9 +73,18 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
             "default": "domain"
         }
         for name, description in (("SPIDER_SHARE", "Optional share for configured spider"),
-                                  ("SPIDER_PATTERN", "Optional file pattern for configured spider")):
+                                  ("SPIDER_PATTERN", "Optional file pattern for configured spider"),
+                                  ("REMOTE_PATH", "Remote SMB path for file transfer"),
+                                  ("LOCAL_PATH", "Local path for file transfer"),
+                                  ("COMMAND", "Command executed through cmd.exe"),
+                                  ("POWERSHELL_COMMAND", "Command executed through PowerShell")):
             self.options[name] = {"value": None, "required": False,
                                   "description": description, "default": None}
+        self.options["DOWNLOAD"] = {
+            "value": False, "required": False,
+            "description": "Download matching files while spidering", "default": False,
+            "type": "boolean",
+        }
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """
@@ -148,11 +157,7 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
             {"name": "SMBGhost (CVE-2020-0796)", "description": "Check for SMBGhost vulnerability", "handler": "op_smbghost", "subcategory": "vulnerability"},
             {"name": "PrintNightmare", "description": "Check for PrintNightmare vulnerability", "handler": "op_printnightmare", "subcategory": "vulnerability"},
             {"name": "All Vulnerability Checks", "description": "Run all vulnerability checks", "handler": "op_all_vulns", "subcategory": "vulnerability"},
-        ], interactive={
-            "op_test_domain", "op_pass_the_hash", "op_browse_download", "op_download_all",
-            "op_download_pattern", "op_spider_only", "op_spider_share", "op_download_file",
-            "op_upload_file", "op_exec_cmd", "op_exec_ps",
-        }, emits={
+        ], emits={
             "op_list_shares": ["share"], "op_enum_users": ["user"],
             "op_enum_local_users": ["user"], "op_enum_groups": ["group"],
             "op_password_policy": ["policy"], "op_active_sessions": ["session"],
@@ -184,6 +189,14 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
         """Execute nxc smb command with extra arguments."""
         return self._run_nxc("smb", extra_args, timeout=300)
 
+    def _structured_or_prompt(self, option: str, prompt: str, default=None):
+        """Use registry-bound options, retaining direct legacy TUI prompting."""
+        if self.execution_request is not None:
+            value = self.get_option(option)
+            return default if value in (None, "") else value
+        value = input(prompt)
+        return default if value == "" else value
+
     # ========================================================================
     # Authentication Operations
     # ========================================================================
@@ -194,17 +207,23 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_test_domain(self) -> Dict[str, Any]:
         """Test authentication with explicit domain."""
-        domain = self.get_option("DOMAIN") or input("Domain [default: WORKGROUP]: ") or "WORKGROUP"
+        domain = self.get_option("DOMAIN") or self._structured_or_prompt(
+            "DOMAIN", "Domain [default: WORKGROUP]: ", "WORKGROUP"
+        )
         self.set_option("DOMAIN", domain)
         return self._execute_nxc()
 
     def op_pass_the_hash(self) -> Dict[str, Any]:
         """Authenticate using NTLM hash."""
-        hash_val = input("NTLM Hash: ")
+        hash_val = self._structured_or_prompt("HASH", "NTLM Hash: ")
         if not hash_val:
             return {"success": False, "error": "Hash required"}
 
-        username = self.get_option("USERNAME") or input("Username: ")
+        username = self.get_option("USERNAME") or self._structured_or_prompt(
+            "USERNAME", "Username: "
+        )
+        if not username:
+            return {"success": False, "error": "Username required"}
         self.set_option("USERNAME", username)
         self.set_option("HASH", hash_val)
         self.set_option("PASSWORD", None)  # Clear password
@@ -272,9 +291,9 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
     # ========================================================================
 
     def op_browse_download(self) -> Dict[str, Any]:
-        """Spider and download files interactively."""
-        share = input("Share name (leave empty for all): ")
-        pattern = input("File pattern (e.g., *.xlsx, or empty for all): ")
+        """Spider configured shares and download matching files."""
+        share = self._structured_or_prompt("SPIDER_SHARE", "Share name (leave empty for all): ")
+        pattern = self._structured_or_prompt("SPIDER_PATTERN", "File pattern (e.g., *.xlsx, or empty for all): ")
 
         module_opts = ["DOWNLOAD_FLAG=True", "MAX_FILE_SIZE=512000"]
         if share:
@@ -287,16 +306,18 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_download_all(self) -> Dict[str, Any]:
         """Download all files recursively."""
-        confirm = input("This will download ALL files from all shares. Continue? (y/n): ")
-        if confirm.lower() != 'y':
-            return {"success": False, "error": "Operation cancelled"}
-
+        if self.execution_request is None:
+            confirm = input("This will download ALL files from all shares. Continue? (y/n): ")
+            if confirm.lower() != "y":
+                return {"success": False, "error": "Operation cancelled"}
         self.log("Files will be downloaded to: ~/.nxc/modules/nxc_spider_plus/", "info")
         return self._execute_nxc("-M spider_plus -o DOWNLOAD_FLAG=True MAX_FILE_SIZE=512000")
 
     def op_download_pattern(self) -> Dict[str, Any]:
         """Download files matching pattern."""
-        pattern = input("File pattern (e.g., *.xlsx, *password*, *cred*): ")
+        pattern = self._structured_or_prompt(
+            "SPIDER_PATTERN", "File pattern (e.g., *.xlsx, *password*, *cred*): "
+        )
         if not pattern:
             return {"success": False, "error": "Pattern required"}
 
@@ -315,8 +336,8 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_spider_only(self) -> Dict[str, Any]:
         """List files without downloading."""
-        share = input("Share name (leave empty for all): ")
-        pattern = input("File pattern (leave empty for all): ")
+        share = self._structured_or_prompt("SPIDER_SHARE", "Share name (leave empty for all): ")
+        pattern = self._structured_or_prompt("SPIDER_PATTERN", "File pattern (leave empty for all): ")
 
         module_opts = []
         if share:
@@ -333,12 +354,13 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_spider_share(self) -> Dict[str, Any]:
         """Spider a specific share."""
-        share = input("Share name: ")
+        share = self._structured_or_prompt("SPIDER_SHARE", "Share name: ")
         if not share:
             return {"success": False, "error": "Share name required"}
 
-        download = input("Download files? (y/n) [default: n]: ")
-        if download.lower() == 'y':
+        download = self.get_option("DOWNLOAD") if self.execution_request is not None else \
+            input("Download files? (y/n) [default: n]: ").lower() == "y"
+        if download:
             return self._execute_nxc(["-M", "spider_plus", "-o", f"SHARE={share}", "DOWNLOAD_FLAG=True", "MAX_FILE_SIZE=512000"])
         else:
             return self._execute_nxc(["-M", "spider_plus", "-o", f"SHARE={share}"])
@@ -348,8 +370,8 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
         self.log("Remote path must use Windows format with double backslashes", "info")
         self.log("Example: \\\\Windows\\\\Temp\\\\passwords.txt", "info")
 
-        remote_path = input("Remote path: ")
-        local_path = input("Local path (where to save): ")
+        remote_path = self._structured_or_prompt("REMOTE_PATH", "Remote path: ")
+        local_path = self._structured_or_prompt("LOCAL_PATH", "Local path (where to save): ")
 
         if not remote_path or not local_path:
             return {"success": False, "error": "Both paths required"}
@@ -358,12 +380,12 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_upload_file(self) -> Dict[str, Any]:
         """Upload file to target."""
-        local_path = input("Local path (file to upload): ")
+        local_path = self._structured_or_prompt("LOCAL_PATH", "Local path (file to upload): ")
 
         self.log("Remote path must use Windows format with double backslashes", "info")
         self.log("Example: \\\\Windows\\\\Temp\\\\file.txt", "info")
 
-        remote_path = input("Remote path: ")
+        remote_path = self._structured_or_prompt("REMOTE_PATH", "Remote path: ")
 
         if not remote_path or not local_path:
             return {"success": False, "error": "Both paths required"}
@@ -376,7 +398,7 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_exec_cmd(self) -> Dict[str, Any]:
         """Execute Windows command."""
-        cmd = input("Command to execute: ")
+        cmd = self._structured_or_prompt("COMMAND", "Command to execute: ")
         if not cmd:
             return {"success": False, "error": "Command required"}
 
@@ -384,7 +406,7 @@ class NXCSMBModule(NXCModuleMixin, ExternalToolModule):
 
     def op_exec_ps(self) -> Dict[str, Any]:
         """Execute PowerShell command."""
-        ps_cmd = input("PowerShell command: ")
+        ps_cmd = self._structured_or_prompt("POWERSHELL_COMMAND", "PowerShell command: ")
         if not ps_cmd:
             return {"success": False, "error": "Command required"}
 

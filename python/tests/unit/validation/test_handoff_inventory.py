@@ -33,7 +33,8 @@ def test_known_handoff_shapes_remain_candidates_until_target_and_proof_review():
     assert "conditional_identity_gain_requires_review" in retained["signals"]
 
     dynamic = pairs["CA-KEY-BACKUP", "GOLDEN-CERT"]
-    assert dynamic["status"] == "unestablished"
+    assert dynamic["status"] == "candidate"
+    assert "credential_rescan_candidate" in dynamic["signals"]
     assert "dynamic_state_requires_finding" in dynamic["signals"]
 
 

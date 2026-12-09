@@ -48,7 +48,7 @@ class NXCRDPModule(NXCModuleMixin, ExternalToolModule):
             {"name": "Test with Domain", "description": "Test with domain", "handler": "op_test_domain"},
             {"name": "Pass-the-Hash", "description": "PTH authentication", "handler": "op_pth"},
             {"name": "Check NLA Status", "description": "Check Network Level Authentication", "handler": "op_nla"},
-        ], interactive={"op_test_domain", "op_pth"})
+        ])
 
     def _build_auth(self) -> str:
         username = self.get_option("USERNAME")
@@ -72,13 +72,15 @@ class NXCRDPModule(NXCModuleMixin, ExternalToolModule):
         return self._execute_nxc()
 
     def op_test_domain(self) -> Dict[str, Any]:
-        domain = self.get_option("DOMAIN") or input("Domain: ")
+        domain = self.get_option("DOMAIN") or "WORKGROUP"
         self.set_option("DOMAIN", domain)
         return self._execute_nxc(["-d", domain])
 
     def op_pth(self) -> Dict[str, Any]:
-        hash_val = input("NTLM Hash: ")
-        username = self.get_option("USERNAME") or input("Username: ")
+        hash_val = self.get_option("HASH")
+        username = self.get_option("USERNAME")
+        if not hash_val or not username:
+            return {"success": False, "error": "Username and NTLM hash required"}
         self.set_option("USERNAME", username)
         self.set_option("HASH", hash_val)
         return self._execute_nxc()

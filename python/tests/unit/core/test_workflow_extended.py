@@ -52,6 +52,7 @@ class ContractWorkflowModule(BaseModule):
                 "name": "Probe",
                 "description": "Execute through a fake process boundary",
                 "handler": "op_probe",
+                "optional": ["RHOST"],
             }
         ]
 
@@ -148,6 +149,24 @@ class TestRealFrameworkContract:
 
         assert result["success"] is False
         assert "operation not found" in result["error"].lower()
+        engine.framework.workflow_test_boundary.assert_not_called()
+
+    def test_operation_rejects_sibling_only_workflow_option(self, engine):
+        workflow = engine.create_workflow(name="Invalid operation option")
+        workflow.add_step(
+            name="Probe target",
+            module="test/contract",
+            operation="Probe",
+            options={"RPORT": 445},
+        )
+
+        result = engine.run_workflow(
+            workflow.id,
+            variables={"target": "192.0.2.10"},
+        )
+
+        assert result["success"] is False
+        assert "option not accepted by operation probe: rport" in result["error"].lower()
         engine.framework.workflow_test_boundary.assert_not_called()
 
     def test_builtin_template_operation_names_match_module_catalogs(self):

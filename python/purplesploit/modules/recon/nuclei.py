@@ -112,12 +112,6 @@ class NucleiModule(WebToolModule):
                 "description": "Custom headers (e.g., 'Authorization: Bearer token')",
                 "default": None
             },
-            "OUTPUT_FORMAT": {
-                "value": "json",
-                "required": False,
-                "description": "Output format (json, jsonl, csv)",
-                "default": "json"
-            },
             "JSON_FLAG": {
                 "value": "-jsonl", "default": "-jsonl", "required": False,
                 "description": "JSON output flag: -jsonl for current Nuclei; -json for legacy 2.x",
@@ -126,7 +120,7 @@ class NucleiModule(WebToolModule):
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """Get list of nuclei scan operations."""
-        return [
+        operations = [
             # Severity-based scans
             {
                 "name": "Full Scan",
@@ -210,6 +204,15 @@ class NucleiModule(WebToolModule):
                 "subcategory": "background"
             },
         ]
+        for operation in operations:
+            requires = ["TARGET"]
+            if operation["handler"] == "op_custom_templates":
+                requires.append("TEMPLATES")
+            operation.update(
+                requires=requires,
+                optional=[key for key in self.options if key not in requires],
+            )
+        return operations
 
     def _get_target(self) -> str:
         """Get target from options or context."""

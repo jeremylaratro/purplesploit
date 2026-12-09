@@ -44,6 +44,8 @@ class KerbruteModule(ExternalToolModule):
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        for name in ("RHOST", "RPORT", "URL"):
+            self.options.pop(name, None)
 
         self.options.update({
             "DOMAIN": {
@@ -486,19 +488,19 @@ class KerbruteModule(ExternalToolModule):
         return result
 
     def _add_credential(self, username: str, password: str = None):
-        """Add discovered credential to session."""
-        if self.framework and hasattr(self.framework, 'session'):
+        """Persist a discovered credential through the canonical Framework store."""
+        if username and self.framework and callable(
+            getattr(self.framework, "add_credential", None)
+        ):
             try:
                 domain = self.get_option("DOMAIN")
-                cred_data = {
-                    'username': username,
-                    'domain': domain,
-                    'source': 'kerbrute'
-                }
-                if password:
-                    cred_data['password'] = password
-
-                self.framework.session.credentials.add(cred_data)
+                self.framework.add_credential(
+                    username=username,
+                    password=password,
+                    domain=domain,
+                    scope="domain" if domain else None,
+                    name=f"{domain}/{username}" if domain else username,
+                )
             except Exception:
                 pass
 

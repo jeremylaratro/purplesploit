@@ -109,6 +109,20 @@ def test_domain_collision_and_multiple_auth_types_need_disambiguation(tmp_path):
     assert resolve_credential(store, "2")["secret_type"] == "nthash"
 
 
+def test_stable_account_reference_selects_material_deterministically(tmp_path):
+    base = _base(tmp_path)
+    store = _seed(base)
+    entries = store.load()
+    account_ref = "account-stable-ref"
+    store._save([
+        {**entries[0], "account_ref": account_ref, "secret_type": "nthash", "value": "hash"},
+        {**entries[0], "account_ref": account_ref, "secret_type": "password", "value": "password"},
+    ])
+
+    assert resolve_credential(store, account_ref)["secret_type"] == "password"
+    assert resolve_credential(store, f"{account_ref}#nthash")["value"] == "hash"
+
+
 def test_pfx_is_skipped_when_an_auth_credential_has_the_same_name(tmp_path):
     base = _base(tmp_path)
     store = _seed(base)
@@ -237,9 +251,8 @@ def test_real_dispatch_uses_gained_auth_and_keeps_outputs_clean(tmp_path, monkey
         args += ["DCSYNC", "--target", TARGETS["DCSYNC"]]
     assert cli.main(args) == 0
     captured = capsys.readouterr()
-    banner, body = captured.out.split("\n", 1)
-    assert banner == "now acting as HOST$@example.test [source: SHARE-LOOT]"
-    report = json.loads(body)
+    assert captured.err.strip() == "now acting as HOST$@example.test [source: SHARE-LOOT]"
+    report = json.loads(captured.out)
     assert contexts[0].config.username == "HOST$"
     assert asdict(base) == before
     calls = runner.calls
@@ -310,7 +323,7 @@ def test_rotating_auth_secret_leaves_public_output_and_proof_tokens_identical(
     assert outputs[0] == outputs[1]
     assert receipts[0] == receipts[1]
     if mode != "discover":
-        report = json.loads(outputs[0].split("\n", 1)[1])
+        report = json.loads(outputs[0])
         if mode == "chain":
             receipt = report["receipts"][0]
         elif mode == "pipeline":

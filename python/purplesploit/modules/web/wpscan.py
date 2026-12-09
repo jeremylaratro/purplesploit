@@ -47,6 +47,8 @@ class WPScanModule(WebToolModule):
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        self.options.pop("RHOST", None)
+        self.options.pop("RPORT", None)
 
         self.options.update({
             "URL": {
@@ -127,17 +129,11 @@ class WPScanModule(WebToolModule):
                 "description": "Force scan even if WordPress not detected",
                 "default": "false"
             },
-            "STEALTHY": {
-                "value": "false",
-                "required": False,
-                "description": "Stealthy mode (random UA, passive detection)",
-                "default": "false"
-            },
         })
 
     def get_operations(self) -> List[Dict[str, Any]]:
         """Get available WPScan operations."""
-        return [
+        operations = [
             {
                 "name": "Full Scan",
                 "description": "Comprehensive WordPress scan with enumeration",
@@ -174,6 +170,26 @@ class WPScanModule(WebToolModule):
                 "handler": self.op_stealthy_scan
             },
         ]
+        common = ["URL", "API_TOKEN", "PROXY", "THREADS", "USER_AGENT",
+                  "RANDOM_USER_AGENT", "FORCE"]
+        extras = {
+            "op_full_scan": ["ENUMERATE", "PLUGINS_DETECTION"],
+            "op_enum_users": [],
+            "op_enum_plugins": ["PLUGINS_DETECTION"],
+            "op_enum_themes": [],
+            "op_vuln_scan": [],
+            "op_password_attack": ["USERNAME", "PASSWORD", "USERLIST", "PASSLIST"],
+            "op_stealthy_scan": [],
+        }
+        for operation in operations:
+            handler_name = getattr(operation["handler"], "__name__", operation["handler"])
+            requires = ["URL"]
+            operation.update(
+                requires=requires,
+                optional=[key for key in [*common, *extras[handler_name]]
+                          if key not in requires],
+            )
+        return operations
 
     def build_command(self) -> str:
         """Build the wpscan command."""
@@ -563,23 +579,23 @@ class WPScanModule(WebToolModule):
         return "Found: " + ", ".join(parts) if parts else "Scan complete"
 
     def _add_credential(self, username: str, password: str = None):
-        """Add discovered credential to session."""
+        """Persist a discovered WordPress credential through the Framework."""
         if not username:
             return
 
-        if self.framework and hasattr(self.framework, 'session'):
+        if self.framework and callable(getattr(self.framework, "add_credential", None)):
             try:
-                url = self.get_option("URL")
-                cred_data = {
-                    'username': username,
-                    'service': 'wordpress',
-                    'url': url,
-                    'source': 'wpscan'
-                }
-                if password:
-                    cred_data['password'] = password
+                from urllib.parse import urlparse
 
-                self.framework.session.credentials.add(cred_data)
+                url = self.get_option("URL")
+                host = urlparse(str(url or "")).hostname or str(url or "wordpress")
+                self.framework.add_credential(
+                    username=username,
+                    password=password,
+                    scope="local",
+                    local_host=host,
+                    name=f"wordpress:{host}:{username}",
+                )
             except Exception:
                 pass
 

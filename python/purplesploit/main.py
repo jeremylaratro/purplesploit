@@ -6,11 +6,17 @@ Offensive security framework with persistent context and improved usability.
 
 import sys
 import argparse
-from pathlib import Path
+import os
 
+from .core.database import canonical_database_path
 from .core.framework import Framework
 from .ui.console import Console
 from . import __version__
+
+
+def _database_path(override=None) -> str:
+    """Resolve the TUI database through the same default as web and CLI."""
+    return str(override or os.getenv('PURPLESPLOIT_DB') or canonical_database_path())
 
 
 def main():
@@ -21,10 +27,10 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  purplesploit                    Start interactive console
-  purplesploit validate --help    Validation, discovery, and autopwn commands
-  purplesploit --modules ./modules  Use custom modules directory
-  purplesploit --db ./custom.db   Use custom database file
+  purplesploit-tui                       Start interactive console
+  purplesploit-cli validate --help       Validation, discovery, and autopwn commands
+  purplesploit-tui --modules ./modules   Use custom modules directory
+  purplesploit-tui --db ./custom.db      Use custom database file
 
 For more information, visit: https://github.com/jeremylaratro/purplesploit
 """
@@ -53,20 +59,7 @@ For more information, visit: https://github.com/jeremylaratro/purplesploit
     args = parser.parse_args()
 
     try:
-        # Initialize framework
-        # Use project-local database path to keep everything self-contained
-        # Database stored in purplesploit project root directory
-        import os
-        if args.db:
-            db_path = args.db
-        elif os.getenv('PURPLESPLOIT_DB'):
-            db_path = os.getenv('PURPLESPLOIT_DB')
-        else:
-            # Default: project_root/.data/purplesploit.db
-            project_root = Path(__file__).parent.parent.parent
-            data_dir = project_root / '.data'
-            data_dir.mkdir(exist_ok=True)
-            db_path = str(data_dir / 'purplesploit.db')
+        db_path = _database_path(args.db)
 
         framework = Framework(
             modules_path=args.modules,

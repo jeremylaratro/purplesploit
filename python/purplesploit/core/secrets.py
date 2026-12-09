@@ -20,9 +20,16 @@ from cryptography.fernet import Fernet, InvalidToken
 
 SECRET_SCHEME = "secret://"
 SECRET_KEY_PATTERN = re.compile(
-    r"(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key|"
-    r"client[_-]?secret|webhook(?:_url)?|authorization|cookie|hash)$",
+    r"(?:password|passwd|passphrase|token|secret|api[_-]?key|aes[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|webhook(?:_url)?|authorization|"
+    r"cookies?|hash)$",
     re.IGNORECASE,
+)
+
+SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)(password|passwd|passphrase|token|secret|api[_-]?key|aes[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|webhook(?:_url)?|authorization|"
+    r"cookies?|(?:nt[_-]?)?hash)(\s*[:=]\s*)([^\s,;]+)"
 )
 
 
@@ -251,9 +258,7 @@ class SecretRedactor:
     def redact_text(self, value: str) -> str:
         result = value
         result = re.sub(r"secret://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", self.replacement, result)
-        result = re.sub(
-            r"(?i)(password|passwd|passphrase|token|secret|api[_-]?key|authorization)"
-            r"(\s*[:=]\s*)([^\s,;]+)",
+        result = SECRET_ASSIGNMENT_PATTERN.sub(
             lambda match: match.group(1) + match.group(2) + self.replacement,
             result,
         )

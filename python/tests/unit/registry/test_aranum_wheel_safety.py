@@ -116,9 +116,14 @@ def _mkvenv(path: Path):
     return path / "bin" / "python", path / "bin" / "pip"
 
 
+def _isolated_env() -> dict[str, str]:
+    """Do not let a source-checkout PYTHONPATH satisfy an install probe."""
+    return {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+
+
 _COPY_IGNORE = shutil.ignore_patterns(
     ".git", "build", "dist", "*.egg-info", "__pycache__", "*.pyc",
-    ".pytest_cache", "tests", ".claude")
+    ".pytest_cache", ".venv", ".unit-home-*", "tests", ".claude")
 
 
 @pytest.mark.slow
@@ -137,11 +142,11 @@ def test_wheel_and_sdist_build_install_resolve(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()
     sd = subprocess.run([sys.executable, "-c", _BUILD_SDIST, str(proj), str(dist)],
-                        capture_output=True, text=True, timeout=600)
+                        capture_output=True, text=True, timeout=600, env=_isolated_env())
     assert sd.returncode == 0, f"sdist build failed: {sd.stderr[-600:]}"
     wl = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-index",
                          "--no-build-isolation", "-w", str(dist), str(proj)],
-                        capture_output=True, text=True, timeout=600)
+                        capture_output=True, text=True, timeout=600, env=_isolated_env())
     assert wl.returncode == 0, f"wheel build failed: {wl.stderr[-600:]}"
     wheels = list(dist.glob("*.whl"))
     sdists = list(dist.glob("*.tar.gz"))
@@ -153,11 +158,12 @@ def test_wheel_and_sdist_build_install_resolve(tmp_path):
         py, pip = _mkvenv(vpath)
         inst = subprocess.run(
             [str(pip), "install", "--no-deps", "--no-index", *extra, str(artifact)],
-            capture_output=True, text=True, timeout=600)
+            capture_output=True, text=True, timeout=600, env=_isolated_env())
         assert inst.returncode == 0, f"{label} offline install failed: {inst.stderr[-600:]}"
         # resolve the full closure from an UNRELATED cwd (tmp_path), not the project tree
         probe = subprocess.run([str(py), "-c", _PROBE, required_json], cwd=str(tmp_path),
-                               capture_output=True, text=True, timeout=120)
+                               capture_output=True, text=True, timeout=120,
+                               env=_isolated_env())
         assert probe.returncode == 0, (
             f"{label}: aranum files did not resolve from an installed location: "
             f"{probe.stderr[-600:]}")

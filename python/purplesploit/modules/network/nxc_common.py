@@ -13,6 +13,17 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _LINE = re.compile(r"^\s*(?P<label>[\w-]+)\s+(?P<host>\S+)\s+(?P<port>\d+)\s+(?P<name>\S+)\s+(?P<body>.*)$")
 _ACCOUNT = re.compile(r"(?:(?P<domain>[^\s\\:]+)\\)?(?P<username>[^\s\\:]+):")
 _PROTOCOLS = {"smb", "ldap", "ldaps", "winrm", "rdp", "ssh", "mssql"}
+_STRUCTURED_REQUIRED_BY_HANDLER = {
+    "op_list_tables": ("DATABASE",),
+    "op_exec_cmd": ("COMMAND",),
+    "op_exec_ps": ("POWERSHELL_COMMAND",),
+    "op_pth": ("USERNAME", "HASH"),
+    "op_pass_the_hash": ("USERNAME", "HASH"),
+    "op_download_pattern": ("SPIDER_PATTERN",),
+    "op_spider_share": ("SPIDER_SHARE",),
+    "op_download_file": ("REMOTE_PATH", "LOCAL_PATH"),
+    "op_upload_file": ("REMOTE_PATH", "LOCAL_PATH"),
+}
 
 
 def _value(value: str) -> Any:
@@ -260,6 +271,12 @@ def parse_nxc_output(output: str, protocol: str, arguments=(), username=None) ->
 class NXCModuleMixin:
     """Shared subprocess boundary; legacy fixed argument fragments remain accepted."""
 
+    def _init_options(self):
+        super()._init_options()
+        # NetExec modules are host/protocol oriented.  A generic URL is neither
+        # accepted by nxc nor translated by any operation.
+        self.options.pop("URL", None)
+
     def _auth_argv(self):
         username = self.get_option("USERNAME")
         if not username:
@@ -274,6 +291,10 @@ class NXCModuleMixin:
         if not target:
             return {"success": False, "error": "RHOST is required", "observations": []}
         argv = ["nxc", protocol, str(target)]
+        port_option = "SMB_PORT" if protocol == "smb" and "SMB_PORT" in self.options else "RPORT"
+        port = self.get_option(port_option) if port_option in self.options else None
+        if port not in (None, "") and "--port" not in arguments:
+            argv.extend(["--port", str(port)])
         if authenticate:
             argv.extend(self._auth_argv())
             domain = self.get_option("DOMAIN")
@@ -296,16 +317,30 @@ class NXCModuleMixin:
         emits = emits or {}
         for operation in operations:
             handler = operation["handler"]
-            optional = [key for key in ("USERNAME", "PASSWORD", "HASH", "DOMAIN", "AUTH_TYPE", "SWITCHES")
+            optional = [key for key in ("USERNAME", "PASSWORD", "HASH", "DOMAIN", "AUTH_TYPE",
+                                        "RPORT", "SMB_PORT", "SWITCHES")
                         if key in self.options]
             if handler == "op_spider_configured":
                 optional.extend(["SPIDER_SHARE", "SPIDER_PATTERN"])
             if handler in {"op_nla", "op_ms17_010", "op_smbghost"}:
-                optional = [key for key in ("SWITCHES",) if key in self.options]
+                optional = [key for key in ("RPORT", "SMB_PORT", "SWITCHES") if key in self.options]
             operation.update(id=handler.removeprefix("op_").replace("_", "-"),
                              interactive=handler in interactive, background=False,
                              requires=["RHOST"], optional=optional,
                              emits=list(dict.fromkeys(["host", "service", "identity", "domain", "policy", *emits.get(handler, [])])), tool="nxc")
+            structured_required = [
+                key for key in _STRUCTURED_REQUIRED_BY_HANDLER.get(handler, ())
+                if key in self.options
+            ]
+            if structured_required:
+                operation["requires"] = list(dict.fromkeys([
+                    *operation["requires"], *structured_required,
+                ]))
+                operation["optional"] = [
+                    key for key in operation["optional"]
+                    if key not in structured_required
+                ]
+                operation["interactive"] = False
             if handler == "op_pass_the_hash_configured":
                 operation["requires"] = ["RHOST", "USERNAME", "HASH"]
                 operation["optional"] = [key for key in optional if key not in {"USERNAME", "HASH", "PASSWORD"}]

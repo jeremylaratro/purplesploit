@@ -21,6 +21,34 @@ class HTTPxModule(WebToolModule):
     def __init__(self, framework):
         super().__init__(framework)
         self.tool_name = "httpx"
+        # Some Python distributions install an unrelated command named
+        # ``httpx``.  These compatibility names are used by several security
+        # distributions for the ProjectDiscovery binary.
+        self.tool_alternatives = ("httpx-toolkit", "projectdiscovery-httpx")
+
+    def check_tool_installed(self) -> bool:
+        """Resolve only the ProjectDiscovery scanner, never Python's httpx CLI."""
+        import shutil
+        import subprocess
+
+        candidates = [self.tool_path] if self.tool_path else [
+            shutil.which(name) for name in (self.tool_name, *self.tool_alternatives)
+        ]
+        for path in filter(None, candidates):
+            try:
+                probe = subprocess.run(
+                    [path, "-version"], capture_output=True, text=True, timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            version = f"{probe.stdout}\n{probe.stderr}".lower()
+            if probe.returncode == 0 and (
+                    "current version" in version or "httpx version" in version):
+                self.tool_path = path
+                return True
+        self.tool_path = None
+        return False
 
     emits = ["http_endpoint", "service", "technology"]
     supported_tool_versions = ["ProjectDiscovery httpx 1.x (-json)"]
@@ -44,6 +72,8 @@ class HTTPxModule(WebToolModule):
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        for name in ("RHOST", "RPORT", "URL"):
+            self.options.pop(name, None)
 
         self.options.update({
             "TARGET": {

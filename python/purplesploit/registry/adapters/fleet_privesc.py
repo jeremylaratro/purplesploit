@@ -57,19 +57,24 @@ _NXC_SUBPROCESS_SLACK = 30
 
 def _fleet_schema() -> list[CanonicalParamSpec]:
     return [
-        CanonicalParamSpec(name="scope", kind="free", required=False,
+        CanonicalParamSpec(name="scope", kind="target_host", required=False,
                            description="Host scope merged with the invocation scope: "
-                                       "CIDR / comma-or-space host list / @file.",
+                                       "CIDR / host list / @file. Defaults to managed network targets.",
                            source=SOURCE_ARANUM),
         CanonicalParamSpec(name="privesc_os", kind="str", required=False,
                            default="auto", choices=("auto", "linux", "windows"),
-                           description="Per-host transport/script OS (passed to privesc-enum).",
+                           description="Per-host check family; auto is inferred from transport.",
+                           source=SOURCE_ARANUM),
+        CanonicalParamSpec(name="transport", kind="str", required=False,
+                           default="auto", choices=("auto", "ssh", "winrm", "smbexec"),
+                           description="Per-host transport. Auto uses managed service inventory first, "
+                                       "then bounded WinRM/SMBExec/SSH probes when inventory is absent.",
                            source=SOURCE_ARANUM),
         CanonicalParamSpec(name="username", kind="str", required=False,
-                           description="SSH/WinRM username applied to every host (-u).",
+                           description="SSH/WinRM/SMBExec username applied to every host.",
                            source=SOURCE_ARANUM),
         CanonicalParamSpec(name="password", kind="str", required=False, secret=True,
-                           description="SSH/WinRM password applied to every host (-p).",
+                           description="SSH/WinRM/SMBExec password applied to every host.",
                            source=SOURCE_ARANUM),
         CanonicalParamSpec(name="nt_hash", kind="str", required=False, secret=True,
                            description="NT hash applied to every host (-H).",
@@ -120,7 +125,89 @@ def _fleet_schema() -> list[CanonicalParamSpec]:
 
 
 # privesc-enum inputs the fleet forwards per host (the knobs privesc accepts).
-_PRIVESC_FORWARD = ("privesc_os", "per_script_deadline", "overall_deadline", "max_bytes")
+_PRIVESC_FORWARD = ("privesc_os", "transport", "per_script_deadline",
+                    "overall_deadline", "max_bytes")
+
+
+def _managed_target_records(runtime: Runtime) -> dict[str, dict]:
+    """Snapshot canonical managed network targets, de-duplicated by identifier."""
+    framework = getattr(runtime, "framework", None)
+    records: dict[str, dict] = {}
+    session = getattr(framework, "session", None)
+    manager = getattr(session, "targets", None)
+    if manager is not None:
+        try:
+            for item in manager.list():
+                if not isinstance(item, dict) or item.get("type") == "web" or item.get("url"):
+                    continue
+                host = item.get("ip") or item.get("identifier")
+                if host:
+                    records[str(host)] = dict(item)
+        except Exception:  # noqa: BLE001 - inventory fallback is best-effort
+            pass
+    database = getattr(framework, "database", None)
+    if database is not None:
+        try:
+            for item in database.get_targets(target_type="network"):
+                if not isinstance(item, dict):
+                    continue
+                host = item.get("identifier") or item.get("ip")
+                if host:
+                    records.setdefault(str(host), dict(item))
+        except Exception:  # noqa: BLE001 - session inventory remains usable
+            pass
+    return records
+
+
+def _transport_candidates(runtime: Runtime, host: str, requested: str,
+                          os_hint: str) -> list[str]:
+    """Return an ordered, truthful transport plan for one host.
+
+    Explicit selection never falls through to another protocol.  Auto mode uses
+    canonical service inventory and target OS metadata. If inventory is absent,
+    it actively probes each supported transport in a deterministic order; the
+    per-host deadline still bounds the entire fallback chain.
+    """
+    if requested != "auto":
+        return [requested]
+    framework = getattr(runtime, "framework", None)
+    session = getattr(framework, "session", None)
+    services: dict = {}
+    service_manager = getattr(session, "services", None)
+    if service_manager is not None:
+        try:
+            services = service_manager.get_services(host) or {}
+        except Exception:  # noqa: BLE001
+            services = {}
+    names = {str(name).lower() for name in services}
+    ports = {int(port) for values in services.values() for port in (values or [])
+             if str(port).isdigit()}
+    has_ssh = bool(names & {"ssh", "openssh"} or 22 in ports)
+    has_winrm = bool(names & {"winrm", "wsman", "http-winrm", "https-winrm"}
+                     or ports & {5985, 5986})
+    has_smb = bool(names & {"smb", "microsoft-ds", "netbios-ssn"}
+                   or ports & {139, 445})
+
+    record = _managed_target_records(runtime).get(host, {})
+    metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+    platform = str(metadata.get("os") or metadata.get("platform")
+                   or record.get("os") or "").lower()
+    windows = os_hint == "windows" or "windows" in platform
+    linux = os_hint == "linux" or any(token in platform for token in
+                                      ("linux", "unix", "ubuntu", "debian", "centos"))
+    if windows:
+        ordered = (["winrm"] if has_winrm else []) + (["smbexec"] if has_smb else [])
+        if has_ssh:
+            ordered.append("ssh")
+        return ordered or (["winrm", "smbexec"] if os_hint == "windows" else [])
+    if linux:
+        return ["ssh"] if has_ssh or os_hint == "linux" else []
+    # Unknown platform: protocols themselves are the evidence. Prefer native
+    # Windows management, fall back to SMBExec, then SSH.
+    discovered = ((["winrm"] if has_winrm else [])
+                  + (["smbexec"] if has_smb else [])
+                  + (["ssh"] if has_ssh else []))
+    return discovered or ["winrm", "smbexec", "ssh"]
 
 
 class FleetPrivescProvider(CapabilityProvider):
@@ -146,12 +233,14 @@ class FleetPrivescProvider(CapabilityProvider):
                         "de-noised, severity/exploitability-ranked fleet signal",
             cred_requirements=("username", "credential"),
             coarse_params=(),
-            metadata={"read_only": True, "mutating": False,
-                      # fans out remote code execution (read-only intent) -> destructive gate
+            metadata={"read_only": False, "mutating": False,
+                      # Fans out remote execution; require the destructive gate.
                       "destructive": True,
                       "fans_out": "aranum/privesc-enum",
                       "result_shape": "ranked_fleet_signal",
-                      "scope_kinds": ["cidr", "vlan", "host_list", "hosts_file"],
+                      "scope_kinds": ["managed_targets", "cidr", "vlan", "host_list",
+                                      "hosts_file"],
+                      "transports": ["auto", "ssh", "winrm", "smbexec"],
                       "subset_linux": list(_aranum._PRIVESC_SUBSET["linux"]),
                       "subset_windows": list(_aranum._PRIVESC_SUBSET["windows"])},
         )
@@ -162,7 +251,13 @@ class FleetPrivescProvider(CapabilityProvider):
         cred = credential_ref if isinstance(credential_ref, dict) else {}
         # Scope prebinding is non-secret (operator-supplied host identifiers).
         scope_spec = target_or_finding
+        request_options = getattr(getattr(runtime, "execution_request", None),
+                                  "options", {}) or {}
+        managed_scope = []
+        if not scope_spec and not request_options.get("scope"):
+            managed_scope = list(_managed_target_records(runtime))
         prebound = {
+            "scope": managed_scope or None,
             "username": cred.get("username"),
             "password": cred.get("password"),       # SECRET -> private only
             "nt_hash": cred.get("nt_hash") or cred.get("hash"),   # SECRET -> private only
@@ -205,10 +300,48 @@ class FleetPrivescProvider(CapabilityProvider):
         inputs["per_script_deadline"] = min(int(inputs.get("per_script_deadline")
                                                 or _aranum._DEFAULT_PER_SCRIPT_DEADLINE),
                                             overall)
-        provider = _aranum.AranumPrivescEnumProvider()
-        prepared = provider.prepare(runtime, {"host": host}, cred)
-        result = prepared.submit(inputs)
-        return _outcome_from_privesc_result(result, host)
+        requested = str(inputs.get("transport") or "auto").lower()
+        os_hint = str(inputs.get("privesc_os") or "auto").lower()
+        candidates = _transport_candidates(runtime, host, requested, os_hint)
+        if not candidates:
+            return _fleet.HostOutcome(
+                host=host, status="inconclusive", os="unknown", transport="",
+                error_code="transport_unresolved",
+                private={"transport_attempts": []},
+            )
+        attempts = []
+        attempt_private = {}
+        selected = None
+        for transport in candidates:
+            attempt_inputs = dict(inputs)
+            attempt_inputs["transport"] = transport
+            # Explicit transport is authoritative about the command family. In
+            # auto mode, let each candidate select its own Linux/Windows subset.
+            if os_hint == "auto":
+                attempt_inputs["privesc_os"] = "linux" if transport == "ssh" else "windows"
+            provider = _aranum.AranumPrivescEnumProvider()
+            prepared = provider.prepare(runtime, {"host": host}, cred)
+            result = prepared.submit(attempt_inputs)
+            pub = result.public if isinstance(result.public, dict) else {}
+            attempts.append({"transport": transport, "status": result.status,
+                             "error_code": pub.get("error_code"),
+                             "checks_run": int(pub.get("checks_run") or 0)})
+            attempt_private[transport] = result.private
+            selected = (result, transport)
+            # Any framed check proves the transport worked. Do not duplicate the
+            # full audit merely because one script was partial.
+            if result.status == "complete" or int(pub.get("checks_run") or 0) > 0:
+                break
+        result, transport = selected
+        outcome = _outcome_from_privesc_result(result, host)
+        outcome.transport = transport
+        outcome.private = {
+            "selected_transport": transport,
+            "transport_attempts": attempts,
+            "attempt_private": attempt_private,
+            "host_result": result.private,
+        }
+        return outcome
 
     # -- run ------------------------------------------------------------------
     def _run(self, scope_spec: Any, cred: dict, values: dict, runtime: Runtime) -> JobResult:
@@ -219,6 +352,8 @@ class FleetPrivescProvider(CapabilityProvider):
             "password": values.get("password") or cred.get("password"),
             "nt_hash": values.get("nt_hash") or cred.get("nt_hash") or cred.get("hash"),
             "domain": values.get("domain") or cred.get("domain"),
+            "auth_scope": cred.get("auth_scope"),
+            "local_auth_host": cred.get("local_auth_host"),
         }
         privesc_inputs = {k: values.get(k) for k in _PRIVESC_FORWARD
                           if values.get(k) is not None}
@@ -330,6 +465,7 @@ class FleetPrivescProvider(CapabilityProvider):
             "severity_counts": full["severity_counts"],
             "vector_classes_total": full["vector_classes_total"],
             "classes": full["classes"],                # full ranked coded drill-down
+            "host_audits": [_host_audit_manifest(oc) for oc in outcomes],
             "inconclusive_hosts": inconclusive,        # coded host id + reason only
             "halted": stats.halted,
         }
@@ -409,7 +545,30 @@ def _outcome_from_privesc_result(result: JobResult, host: str) -> _fleet.HostOut
         host=host,
         status=result.status,
         os=str(pub.get("os") or "linux"),
+        transport=str(pub.get("transport") or ""),
         vectors=tuple(_coded_vectors(result)),
         error_code=pub.get("error_code"),
         private=result.private,
     )
+
+
+def _host_audit_manifest(outcome: _fleet.HostOutcome) -> dict:
+    """Public-safe per-host execution manifest with exact-evidence references.
+
+    Exact commands/evidence stay in the mode-0600 per-host artifact; this record
+    carries only fixed technique metadata, hashes, and the artifact reference.
+    """
+    private = outcome.private if isinstance(outcome.private, dict) else {}
+    host_private = private.get("host_result", private)
+    findings = host_private.get("findings_doc") if isinstance(host_private, dict) else None
+    return {
+        "host": outcome.host,
+        "status": outcome.status,
+        "os": outcome.os,
+        "transport": outcome.transport,
+        "error_code": outcome.error_code,
+        "transport_attempts": private.get("transport_attempts", []),
+        "evidence_ref": (host_private.get("evidence_ref")
+                         if isinstance(host_private, dict) else None),
+        "checks": (findings.get("checks", []) if isinstance(findings, dict) else []),
+    }

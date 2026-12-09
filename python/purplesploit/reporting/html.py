@@ -789,16 +789,18 @@ class HTMLReportGenerator:
                     {% for evidence in finding.evidence %}
                     <div style="margin-bottom: 10px;">
                         <strong>{{ evidence.description }}</strong>
-                        {% if evidence.content %}
+                        {% if evidence.content and not pdf_mode %}
                         <pre>{{ evidence.content }}</pre>
                         {% endif %}
                     </div>
                     {% endfor %}
                 </div>
                 {% endif %}
+                {% if not pdf_mode %}
                 <details><summary>Finding record (schema v1)</summary>
                     <pre class="finding-record">{{ finding_record(finding) }}</pre>
                 </details>
+                {% endif %}
             </div>
             {% endfor %}
             </div>

@@ -148,6 +148,7 @@ class HostOutcome:
     host: str
     status: str
     os: str = "linux"
+    transport: str = ""
     vectors: tuple = ()
     error_code: Optional[str] = None
     private: Any = None

@@ -16,26 +16,47 @@ class CredentialScopeError(ValueError):
     """A fixed, public error; never includes store values or parser exceptions."""
 
 
-def resolve_credential(store: CredentialStore, selector: str) -> dict:
+def resolve_credential(store: CredentialStore, selector: str, *,
+                       allowed_secret_types=frozenset({"password", "nthash", "aeskey", "ccache"})) -> dict:
     """Match an AD name (case-insensitive) or a zero-based store index.
 
     Store upserts retain entry order. A name shared by multiple auth credentials
     requires an index; qualifying the domain resolves cross-domain collisions.
-    PFX entries are excluded from name matching because this path cannot use them.
+    PFX entries are excluded from ordinary authentication matching. A consumer
+    that handles file material privately may opt in explicitly with
+    ``allowed_secret_types={"pfx"}``.
     """
     try:
         entries = store.load()
-        if selector.isascii() and selector.isdecimal():
-            index = int(selector)
+        base_selector, separator, requested_type = selector.rpartition("#")
+        if not separator:
+            base_selector, requested_type = selector, ""
+        if requested_type and requested_type not in {"password", "nthash", "aeskey", "ccache", "pfx"}:
+            raise CredentialScopeError("as_cred_not_found")
+        if base_selector.isascii() and base_selector.isdecimal():
+            index = int(base_selector)
             matches = entries[index:index + 1]
         else:
-            name = selector.casefold()
+            name = base_selector.casefold()
             matches = [entry for entry in entries
                        if name in (entry["principal"].casefold(),
-                                   f'{entry["principal"]}@{entry["domain"]}'.casefold())]
+                                   f'{entry["principal"]}@{entry["domain"]}'.casefold(),
+                                   str(entry.get("account_ref") or "").casefold())]
+            if requested_type:
+                matches = [entry for entry in matches
+                           if entry.get("secret_type") == requested_type]
             auth = [entry for entry in matches if entry["secret_type"] != "pfx"]
             if auth:
                 matches = auth
+            # A stable framework account reference intentionally names the
+            # identity rather than one material. Select its strongest ordinary
+            # login material deterministically unless the caller used #kind.
+            if len(matches) > 1 and not requested_type and any(
+                    str(entry.get("account_ref") or "").casefold() == name
+                    for entry in matches):
+                priority = {"password": 0, "nthash": 1, "aeskey": 2, "ccache": 3}
+                matches = sorted(matches, key=lambda entry: priority.get(
+                    entry.get("secret_type"), 99))[:1]
         if not matches:
             raise CredentialScopeError("as_cred_not_found")
         if len(matches) != 1:
@@ -46,14 +67,18 @@ def resolve_credential(store: CredentialStore, selector: str) -> dict:
         if not all(isinstance(credential.get(key), str) for key in
                    ("principal", "domain", "source_technique", "secret_type", "value")):
             raise CredentialScopeError("as_cred_invalid_entry")
-        if credential["secret_type"] not in ("password", "nthash", "aeskey", "ccache"):
+        if credential["secret_type"] not in allowed_secret_types:
             raise CredentialScopeError("as_cred_unsupported_secret_type")
         scope = credential.get("auth_scope", "domain")
         host = credential.get("auth_host", "")
         service = credential.get("auth_service", "")
         if (scope not in ("domain", "local", "service")
                 or not isinstance(host, str) or not isinstance(service, str)
-                or (scope in ("local", "service") and (not host or not credential["domain"]))
+                # A host-scoped local account needs an authentication host, not
+                # an AD realm.  Requiring ``domain`` here made credentials added
+                # as just username/password unusable immediately after storage.
+                or (scope == "local" and not host)
+                or (scope == "service" and (not host or not credential["domain"]))
                 or (scope == "service" and (credential["secret_type"] != "ccache"
                                                or not service or "/" in service))
                 or (scope != "service" and service)

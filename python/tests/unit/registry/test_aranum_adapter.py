@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import json
+from pathlib import Path
 import re
 
 import pytest
@@ -396,6 +397,7 @@ def test_linux_wrapper_enforces_bounds_and_captures_script_rc(tmp_path):
     nonce = "a" * 24
     wrapper = aranum_adapter._linux_wrapper(
         scripts, nonce, per_deadline=2, overall_deadline=8, max_bytes=200)
+    assert 'export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"' in wrapper
     out = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True,
                          timeout=60)
     records, done = aranum_adapter.parse_framed(out.stdout, nonce)
@@ -414,8 +416,9 @@ def test_windows_wrapper_uses_per_deadline_and_kills():
         {"Get-TokenPrivileges.ps1": "QQ=="}, "b" * 24,
         per_deadline=30, overall_deadline=120, max_bytes=65536)
     for token in ("$PD=30", "Start-Job", "Wait-Job", "-Timeout", "Stop-Job",
-                  "Math]::Min($PD"):
+                  "Math]::Min($PD", "$script:N", "GzipStream"):
         assert token in w, f"windows wrapper missing {token!r}"
+    assert "function Emit($n," not in w
 
 
 # ==================================================================== windows transport
@@ -442,6 +445,133 @@ def test_privesc_windows_uses_winrm_X(tmp_path):
     assert argv[:3] == ["nxc", "winrm", "dc01"]
     assert "-X" in argv and "-d" in argv
     assert result.public["vectors_found"] >= 4
+
+
+def test_privesc_host_scoped_local_credential_uses_winrm_local_auth(tmp_path):
+    runner = FakeNxcRunner({
+        name: "=== clean ===\n" for name in aranum_adapter._PRIVESC_SUBSET["windows"]
+    })
+    reg = CapabilityRegistry()
+    reg.register(AranumPrivescEnumProvider())
+    prepared = reg.prepare(
+        "aranum/privesc-enum", _runtime(runner=runner, output_dir=tmp_path),
+        {"host": "member01"},
+        {"username": "local-admin", "password": "pw", "auth_scope": "local",
+         "local_auth_host": "member01"},
+    )
+
+    result = prepared.submit({"transport": "winrm", "privesc_os": "windows"})
+
+    assert result.status == "complete"
+    argv = runner.calls[0]
+    assert argv[:4] == ["nxc", "winrm", "member01", "--local-auth"]
+    assert "-d" not in argv
+
+
+def test_privesc_smbexec_uses_real_impacket_and_captures_exact_audit(tmp_path):
+    win_outputs = {
+        name: "[+] exact evidence for " + name
+        for name in aranum_adapter._PRIVESC_SUBSET["windows"]
+    }
+
+    class FakeImpacketSmbexec:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None,
+                stdin=None):
+            self.calls.append((list(argv), input_data))
+            assert Path(argv[0]).name in {"impacket-smbexec", "smbexec.py"}
+            assert argv[1:3] == ["-shell-type", "powershell"]
+            assert input_data and input_data.endswith("\nexit\n")
+            assert "PSSTAGE" in input_data and "Remove-Item" in input_data
+            assert max(map(len, input_data.splitlines())) < 2500
+            nonce = re.search(r"\$N='([0-9a-f]{24})'", input_data).group(1)
+            lines = []
+            emitted = 0
+            for name, output in win_outputs.items():
+                if name not in input_data:
+                    continue
+                encoded = base64.b64encode(output.encode()).decode()
+                lines.append(f"{nonce}|{name}|0|false|{encoded}")
+                emitted += 1
+            lines.append(f"{nonce}|__DONE__|{emitted}|false")
+            return RunResult(0, stdout="\n".join(lines))
+
+    runner = FakeImpacketSmbexec()
+    reg = CapabilityRegistry()
+    reg.register(AranumPrivescEnumProvider())
+    prepared = reg.prepare(
+        "aranum/privesc-enum", _runtime(runner=runner, output_dir=tmp_path),
+        {"host": "srv02"}, {"username": "vagrant", "password": "vagrant"},
+    )
+    result = prepared.submit({"transport": "smbexec"})
+
+    assert result.status == "complete"
+    assert result.public["transport"] == "smbexec"
+    assert len(runner.calls) == len(win_outputs)
+    argv, _ = runner.calls[0]
+    assert argv[-1] == "vagrant:vagrant@srv02"
+    evidence_ref = Path(result.public["evidence_ref"])
+    assert evidence_ref.stat().st_mode & 0o777 == 0o600
+    evidence = json.loads(evidence_ref.read_text())
+    assert evidence["transport_tool"] in {"impacket-smbexec", "smbexec.py"}
+    assert len(evidence["checks"]) == len(win_outputs)
+    assert all(item["command"] and item["evidence"] for item in evidence["checks"])
+    assert all(item["technique_id"].startswith("T") for item in evidence["checks"])
+    public_findings = Path(result.public["findings_ref"]).read_text()
+    assert "exact evidence" not in public_findings
+    assert "command_sha256" in public_findings and "evidence_sha256" in public_findings
+
+
+def test_privesc_smbexec_retries_when_success_exit_has_no_nonce_frame(tmp_path):
+    class TransientOutputRunner(CommandRunner):
+        def __init__(self):
+            self.calls = 0
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None, input_data=None,
+                stdin=None):
+            self.calls += 1
+            if self.calls == 1:
+                return RunResult(0, stdout="STATUS_OBJECT_NAME_NOT_FOUND")
+            nonce = re.search(r"\$N='([0-9a-f]{24})'", input_data).group(1)
+            name = next(name for name in aranum_adapter._PRIVESC_SUBSET["windows"]
+                        if name in input_data)
+            evidence = base64.b64encode(f"[+] {name} complete".encode()).decode()
+            return RunResult(0, stdout=f"{nonce}|{name}|0|false|{evidence}\n")
+
+    runner = TransientOutputRunner()
+    prepared = AranumPrivescEnumProvider().prepare(
+        _runtime(runner=runner, output_dir=tmp_path), {"host": "srv02"},
+        {"username": "vagrant", "password": "vagrant"},
+    )
+    result = prepared.submit({"transport": "smbexec", "privesc_os": "windows"})
+    assert result.status == "complete"
+    assert result.public["checks_run"] == result.public["checks_expected"] == 8
+    assert runner.calls == 9
+
+
+def test_privesc_inline_username_password_are_consumed(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    reg = CapabilityRegistry()
+    reg.register(AranumPrivescEnumProvider())
+    prepared = reg.prepare("aranum/privesc-enum",
+                           _runtime(runner=runner, output_dir=tmp_path),
+                           {"host": "10.0.0.5"}, {})
+    result = prepared.submit({"transport": "ssh", "username": "inline-user",
+                              "password": "inline-password"})
+    assert result.status == "complete"
+    assert "inline-user" in runner.calls[0]
+    assert "inline-password" in runner.calls[0]
+
+
+def test_privesc_rejects_transport_os_conflict_before_execution(tmp_path):
+    runner = FakeNxcRunner(_LINUX_OUTPUTS)
+    prepared, _, _ = _prepare_privesc(runner, tmp_path)
+    result = prepared.submit({"transport": "ssh", "privesc_os": "windows"})
+    assert result.status == "inconclusive"
+    assert result.public["error_code"] == "transport_os_conflict"
+    assert runner.calls == []
 
 
 # ==================================================================== network-enum

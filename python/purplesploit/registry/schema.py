@@ -36,7 +36,7 @@ from purplesploit.core.secrets import is_secret_key as _canonical_is_secret_key
 _CORE_KINDS = frozenset({"str", "int", "bool", "path", "url", "ip", "port", "list"})
 _VALIDATION_KINDS = frozenset({
     "principal_name", "computer_name", "escalation_target", "target_host",
-    "spn", "share", "free",
+    "spn", "share", "credential_selector", "free",
 })
 CANONICAL_KINDS = _CORE_KINDS | _VALIDATION_KINDS
 
@@ -88,6 +88,7 @@ class CanonicalParamSpec:
     required: bool = False
     default: Any = None
     choices: Optional[tuple] = None
+    credential_types: Optional[tuple[str, ...]] = None
     rationale: str = ""
     source: str = SOURCE_MODULE
     secret: bool = False
@@ -96,6 +97,12 @@ class CanonicalParamSpec:
     def __post_init__(self) -> None:
         if self.kind not in CANONICAL_KINDS:
             raise ValueError(f"unknown canonical param kind: {self.kind!r}")
+        if self.credential_types is not None:
+            allowed = {"password", "nthash", "aeskey", "ccache", "pfx"}
+            if self.kind != "credential_selector" or not self.credential_types:
+                raise ValueError("credential_types require a credential_selector")
+            if any(kind not in allowed for kind in self.credential_types):
+                raise ValueError("unknown credential material type")
         # BLOCKER-1: a secret parameter NEVER carries a public default. Neutralize
         # it here so every construction path (factories, dataclasses.replace) is
         # safe, not just the factories below.
@@ -111,6 +118,8 @@ class CanonicalParamSpec:
             "required": self.required,
             "default": None if self.secret else self.default,
             "choices": list(self.choices) if self.choices is not None else None,
+            "credential_types": (list(self.credential_types)
+                                 if self.credential_types is not None else None),
             "rationale": self.rationale,
             "source": self.source,
             "secret": self.secret,
@@ -145,9 +154,9 @@ def from_validation_paramspec(spec: Any) -> CanonicalParamSpec:
 
     Validation ``ParamSpec.kind`` is already in the validation vocabulary, which
     is part of the canonical superset, so it passes through unchanged. Validation
-    specs are never secret by design (secret run inputs -- forge keys, CA pfx --
-    are config fields, deliberately NOT ParamSpecs, so they never leak through
-    ``params_preview``); ``secret`` is therefore always ``False`` here.
+    specs never contain bearer values: a credential selector is a public stable
+    reference whose accepted material kinds may be described safely. Therefore
+    ``secret`` remains ``False`` here.
     """
     choices = tuple(spec.choices) if getattr(spec, "choices", None) else None
     return CanonicalParamSpec(
@@ -157,6 +166,7 @@ def from_validation_paramspec(spec: Any) -> CanonicalParamSpec:
         required=bool(getattr(spec, "required", True)),
         default=getattr(spec, "recommended", None),
         choices=choices,
+        credential_types=getattr(spec, "credential_types", None),
         rationale=str(getattr(spec, "rationale", "") or ""),
         source=SOURCE_VALIDATION,
         secret=False,

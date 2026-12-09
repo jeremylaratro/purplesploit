@@ -19,6 +19,20 @@ from .adapters.secrets_scan import SecretsScanProvider
 from .adapters.fleet_privesc import FleetPrivescProvider
 
 
+# These modules intentionally expose only operation selectors; their base
+# ``run()`` methods return "select an operation" envelopes and are therefore not
+# executable commands.  Keep this exact, reviewed set narrow: operation IDs are
+# still registered below and every other module retains its base capability.
+OPERATION_ONLY_MODULES = frozenset({
+    "deploy/c2",
+    "deploy/script",
+    "deploy/ligolo",
+    "c2/ligolo_pivot",
+    "ai/ai_automation",
+    "utility/module_creator",
+})
+
+
 def register_validation_executors(registry: CapabilityRegistry) -> int:
     """Register every implemented validation technique as a 'technique' capability."""
     from purplesploit.validation.executors import REGISTRY as EXECUTORS
@@ -32,13 +46,41 @@ def register_validation_executors(registry: CapabilityRegistry) -> int:
 
 
 def register_framework_modules(registry: CapabilityRegistry, framework) -> int:
-    """Register every discovered module-framework module as a 'module' capability."""
+    """Register module defaults and every normalized module operation.
+
+    The legacy TUI exposed ``get_operations()`` entries that the registry-backed
+    CLI and web console could not address.  Operation adapters already support a
+    stable ``module/path#operation-id`` identity; register those identities here
+    so the canonical registry actually contains the complete module surface.
+    """
     count = 0
     for path, meta in framework.modules.items():
-        registry.register(ModuleCapabilityAdapter(
-            module_path=path, module_class=meta.instance,
-            name=meta.name, category=meta.category, description=meta.description))
-        count += 1
+        try:
+            operations = meta.instance(framework).get_operation_manifest()
+        except Exception:
+            operations = []
+        if path not in OPERATION_ONLY_MODULES:
+            registry.register(ModuleCapabilityAdapter(
+                module_path=path, module_class=meta.instance,
+                name=meta.name, category=meta.category, description=meta.description))
+            count += 1
+        for operation in operations:
+            operation_id = operation.get("id")
+            if not isinstance(operation_id, str) or not operation_id:
+                continue
+            operation_name = str(operation.get("name") or operation_id)
+            registry.register(ModuleCapabilityAdapter(
+                module_path=path,
+                module_class=meta.instance,
+                name=meta.name,
+                category=meta.category,
+                description=meta.description,
+                operation=operation_id,
+                operation_name=f"{meta.name}: {operation_name}",
+                operation_description=str(operation.get("description") or meta.description),
+                operation_background=bool(operation.get("background")),
+            ))
+            count += 1
     return count
 
 

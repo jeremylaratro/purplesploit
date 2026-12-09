@@ -92,7 +92,7 @@ class ImpacketSMBClientModule(ImpacketAdapter):
 
     def get_operation_manifest(self):
         manifest = super().get_operation_manifest()
-        manifest[0]["interactive"] = not bool(self.get_option("SHARE") or self.get_option("COMMAND"))
+        manifest[0]["interactive"] = False
         return manifest
 
     def build_argv(self) -> list[str]:

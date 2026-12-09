@@ -43,6 +43,8 @@ class SQLMapModule(WebToolModule):
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        self.options.pop("RHOST", None)
+        self.options.pop("RPORT", None)
 
         self.options.update({
             "URL": {
@@ -161,7 +163,8 @@ class SQLMapModule(WebToolModule):
             cmd += f" --threads={self.quote_arg(threads)}"
 
         # Batch mode
-        cmd += " --batch"
+        if self.option_enabled("BATCH"):
+            cmd += " --batch"
 
         # Enumeration options
         if self.option_enabled("DBS"):

@@ -107,14 +107,20 @@ class PluginManager:
             "last_updated": datetime.now().isoformat(),
         }
 
-        temporary = self.state_file.with_suffix(".json.tmp")
+        temporary = None
         try:
-            temporary.write_text(json.dumps(data, indent=2))
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.config_dir,
+                prefix=f".{self.state_file.name}-", suffix=".tmp", delete=False,
+            ) as handle:
+                json.dump(data, handle, indent=2)
+                temporary = Path(handle.name)
             temporary.chmod(0o600)
             temporary.replace(self.state_file)
             self.state_file.chmod(0o600)
         finally:
-            temporary.unlink(missing_ok=True)
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     @staticmethod
     def _read_manifest(directory: Path) -> PluginManifest:

@@ -55,6 +55,16 @@ class SapphireTicketExecutor(ValidationExecutor):
                       description="Domain SID (auto-resolved via lookupsid if omitted).",
                       recommended=e.get("domain_sid") or "",
                       rationale="Resolved from the configured DC when not supplied.", required=False),
+            ParamSpec(name="signing_credential", kind="credential_selector",
+                      description="Canonical selector for the krbtgt AES key.",
+                      recommended=e.get("signing_credential") or "",
+                      rationale="Sapphire requires the recovered krbtgt #aeskey material.",
+                      required=False, credential_types=("aeskey",)),
+            ParamSpec(name="signing_credential_nt", kind="credential_selector",
+                      description="Canonical selector for the krbtgt NT key.",
+                      recommended=e.get("signing_credential_nt") or "",
+                      rationale="Sapphire also requires the recovered krbtgt #nthash material.",
+                      required=False, credential_types=("nthash",)),
             ParamSpec(name="reauth_target", kind="target_host",
                       description="FQDN of a domain host to authenticate against with the forged ticket.",
                       recommended=e.get("reauth_target") or finding.host or "",
@@ -109,12 +119,16 @@ class SapphireTicketExecutor(ValidationExecutor):
         if not sid:
             errors.append("domain_sid_unresolved")
             return finish_artifact(steps, gate, None, False, errors)
-        aes, kind = signing_key(ctx)
+        aes, kind = signing_key(ctx, v.get("signing_credential") or None)
         if not (kind == "aes" and valid_key(aes, "aes")):
             errors.append("no_aes_signing_key")        # Sapphire needs the krbtgt AES key
             return finish_artifact(steps, gate, None, False, errors)
-        nt = getattr(cfg, "forge_key_nt", None)
-        if not (nt and valid_key(nt, "nt")):
+        nt_selector = v.get("signing_credential_nt") or None
+        if nt_selector:
+            nt, nt_kind = signing_key(ctx, nt_selector)
+        else:
+            nt, nt_kind = getattr(cfg, "forge_key_nt", None), "nt"
+        if not (nt_kind == "nt" and nt and valid_key(nt, "nt")):
             errors.append("no_nt_signing_key")          # H6: Sapphire needs BOTH krbtgt keys
             return finish_artifact(steps, gate, None, False, errors)
         req = requester_argv(cfg)

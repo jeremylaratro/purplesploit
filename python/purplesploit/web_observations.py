@@ -52,8 +52,11 @@ class WebToolModule(ExternalToolModule):
     supported_tool_versions = ["installed CLI; see operation output for diagnostics"]
 
     def get_operations(self):
+        required = [key for key, option in self.options.items() if option.get("required")]
         return [{"name": "Run", "handler": "run", "description": self.description,
-                 "interactive": False, "emits": list(self.emits)}]
+                 "interactive": False, "requires": required,
+                 "optional": [key for key in self.options if key not in required],
+                 "emits": list(self.emits)}]
 
     def get_operation_manifest(self):
         from purplesploit.core.execution import normalize_operation

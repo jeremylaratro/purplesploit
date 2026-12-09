@@ -61,6 +61,11 @@ class GoldenTicketExecutor(ValidationExecutor):
                       description="Domain SID (auto-resolved via lookupsid if omitted).",
                       recommended=e.get("domain_sid") or "",
                       rationale="Resolved from the configured DC when not supplied.", required=False),
+            ParamSpec(name="signing_credential", kind="credential_selector",
+                      description="Canonical credential selector for the krbtgt AES/NT key.",
+                      recommended=e.get("signing_credential") or "",
+                      rationale="Use a recovered krbtgt #aeskey or #nthash selector.",
+                      required=False, credential_types=("aeskey", "nthash")),
             ParamSpec(name="reauth_target", kind="target_host",
                       description="FQDN of a domain host to authenticate against with the forged ticket.",
                       recommended=e.get("reauth_target") or finding.host or "",
@@ -116,7 +121,7 @@ class GoldenTicketExecutor(ValidationExecutor):
             errors.append("domain_sid_unresolved")
             return finish_artifact(steps, gate, None, False, errors)
 
-        key, kind = signing_key(ctx)
+        key, kind = signing_key(ctx, v.get("signing_credential") or None)
         if not valid_key(key, kind):
             errors.append("no_signing_key")
             return finish_artifact(steps, gate, None, False, errors)

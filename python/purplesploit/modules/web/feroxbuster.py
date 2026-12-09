@@ -48,8 +48,15 @@ class FeroxbusterModule(WebToolModule):
             ("Backup File Discovery", "backup_discovery", []),
             ("Custom Scan", "custom_scan", ["CUSTOM_FLAGS"]),
         ]
+        extras = {
+            "basic_scan": [], "background_scan": [], "deep_scan": ["EXTENSIONS"],
+            "custom_wordlist": [], "burp_scan": ["PROXY"], "api_discovery": [],
+            "backup_discovery": [], "custom_scan": [],
+        }
+        common = ["THREADS", "WORDLIST", "HEADERS", "COOKIES", "USER_AGENT"]
         return [{"name": name, "description": name, "handler": f"op_{handler}",
                  "interactive": False, "requires": ["URL", *required],
+                 "optional": [key for key in [*common, *extras[handler]] if key not in required],
                  "background": handler == "background_scan", "emits": self.emits}
                 for name, handler, required in entries]
 
@@ -61,6 +68,10 @@ class FeroxbusterModule(WebToolModule):
         for option, flag in (("THREADS", "-t"), ("WORDLIST", "-w")):
             if self.get_option(option):
                 argv += [flag, str(self.get_option(option))]
+        for option, flag in (("HEADERS", "-H"), ("COOKIES", "-b"), ("USER_AGENT", "-a")):
+            value = self.get_option(option)
+            if value:
+                argv += [flag, str(value)]
         return argv
 
     def build_command(self):

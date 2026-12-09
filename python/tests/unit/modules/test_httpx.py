@@ -39,6 +39,23 @@ class TestHTTPxModuleProperties:
         """Test module author."""
         assert httpx_module.author == "PurpleSploit Team"
 
+    def test_tool_detection_rejects_unrelated_python_httpx_cli(self, httpx_module):
+        wrong = MagicMock(returncode=2, stdout="", stderr="No such option: -version")
+        right = MagicMock(returncode=0, stdout="Current Version: v1.13.0", stderr="")
+        with patch("shutil.which", side_effect=lambda name: {
+                "httpx": "/python/httpx", "httpx-toolkit": "/security/httpx",
+        }.get(name)), patch("subprocess.run", side_effect=[wrong, right]) as run:
+            assert httpx_module.check_tool_installed() is True
+        assert httpx_module.tool_path == "/security/httpx"
+        assert run.call_args_list[0].args[0] == ["/python/httpx", "-version"]
+
+    def test_tool_detection_fails_closed_without_projectdiscovery_signature(self, httpx_module):
+        wrong = MagicMock(returncode=0, stdout="httpx client 0.28", stderr="")
+        with patch("shutil.which", side_effect=lambda name: "/python/httpx" if name == "httpx" else None), \
+                patch("subprocess.run", return_value=wrong):
+            assert httpx_module.check_tool_installed() is False
+        assert httpx_module.tool_path is None
+
     def test_has_target_option(self, httpx_module):
         """Test that TARGET option exists."""
         assert "TARGET" in httpx_module.options

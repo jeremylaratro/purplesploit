@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import sys
 from dataclasses import replace
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import ValidationConfig
-from .credential_store import CredentialStore
+from .credential_store import CredentialStore, FrameworkCredentialStore
 from .identity import (credential_scope, CredentialScopeError,
                        resolve_credential, derive_config)
 from .orchestrator import (ValidationOrchestrator, ConfirmationProvider, Choice,
@@ -33,23 +34,23 @@ from .reveal_sink import reveal_to_terminal, set_insecure
 _EXAMPLES = """\
 examples:
   # readiness of the 25 top (IOC25) techniques
-  purplesploit-validate ioc
+  purplesploit-cli validate ioc
 
   # discover viable techniques from a credential (read-only) and emit run commands
-  purplesploit-validate discover --domain corp.local --dc-ip 10.0.0.10 \\
+  purplesploit-cli validate discover --domain corp.local --dc-ip 10.0.0.10 \\
       --user alice --password '***' --as-cred alice@corp.local --proposals \\
       --scope-domain corp.local --output ./run
 
   # run (validate) one technique; --target means the technique's primary object
-  purplesploit-validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 \\
+  purplesploit-cli validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 \\
       --user alice --password '***' --target svc_sql --output ./run
 
   # manage the private credential store
-  purplesploit-validate creds list --output ./run
-  purplesploit-validate creds add --user alice --domain corp.local --output ./run
+  purplesploit-cli validate creds list --output ./run
+  purplesploit-cli validate creds add --user alice --domain corp.local --output ./run
 
 tip: add --json to any command for the raw receipt (the default when piped);
-     see `purplesploit-validate <command> --help` for a command's options.
+     see `purplesploit-cli validate <command> --help` for a command's options.
 """
 
 def _add_format_flags(p: argparse.ArgumentParser) -> None:
@@ -113,6 +114,18 @@ def _read_key(path: Optional[str]) -> Optional[str]:
     return Path(path).read_text().strip() or None
 
 
+def _bind_canonical_store(config: ValidationConfig, args: argparse.Namespace) -> ValidationConfig:
+    """Use framework.db unless the operator explicitly selected a legacy store."""
+    if (getattr(args, "cred_store_dir", None)
+            or getattr(args, "cred_store_file", None)):
+        return config
+    from purplesploit.core.database import Database, canonical_database_path
+
+    database = Database(str(canonical_database_path()))
+    config._credential_store = FrameworkCredentialStore(database)
+    return config
+
+
 def build_config(args: argparse.Namespace) -> ValidationConfig:
     host_aliases: dict = {}
     if args.host_alias:
@@ -167,7 +180,7 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
             kwargs[cfg_name] = val
     if getattr(args, "no_loot", False):
         kwargs["loot_enabled"] = False
-    config = ValidationConfig(**kwargs)
+    config = _bind_canonical_store(ValidationConfig(**kwargs), args)
     cleanup_selector = getattr(args, "cleanup_as_cred", None)
     if cleanup_selector:
         credential = resolve_credential(CredentialStore.from_config(config), cleanup_selector)
@@ -184,11 +197,11 @@ def build_config(args: argparse.Namespace) -> ValidationConfig:
 
 def build_inventory_config(args: argparse.Namespace) -> ValidationConfig:
     """Keep the read-only inventory command free of unrelated attack flags."""
-    return ValidationConfig(
+    return _bind_canonical_store(ValidationConfig(
         domain=args.domain, dc_ip=args.dc_ip, username=args.user,
         password=args.password, nt_hash=args.hash, output_dir=Path(args.output),
         cred_store_dir=args.cred_store_dir, cred_store_file=args.cred_store_file,
-        authorized=not args.unauthorized, tool_timeout_s=args.timeout)
+        authorized=not args.unauthorized, tool_timeout_s=args.timeout), args)
 
 
 class HelpAllAction(argparse.Action):
@@ -434,7 +447,7 @@ def _configure_help(root, commands, cred_actions):
         guide_section = f"\n\nFULL GUIDE\n  docs/{guide} (narrative walkthrough)" if guide else ""
         parser.epilog = (f"REQUIRED\n  {required}\n\nOPTIONAL\n  {optional}\n"
                          "  Advanced flags remain accepted; --help-all shows every group.\n\n"
-                         f"EXAMPLE\n  purplesploit-validate {example}\n\n"
+                         f"EXAMPLE\n  purplesploit-cli validate {example}\n\n"
                          f"EXPECTED OUTPUT\n  {output}\n"
                          "  Human summary on a TTY; JSON when piped. Force with --human / --json.\n\n"
                          f"COMMON FOLLOW-UPS\n  {follow}"
@@ -635,7 +648,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="whole-run crawl wall-clock deadline in seconds (default 300)")
     _add_format_flags(shared)
     root = DispatchParser(
-        prog="purplesploit-validate",
+        prog="purplesploit-cli validate",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="purplesploit validation engine — discover and prove Active "
                     "Directory attack techniques.\n"
@@ -1131,8 +1144,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 identity = f"{active.username}@{active.domain}"
                 source = credential["source_technique"]
                 print(f"now acting as {identity} [source: {source}]",
-                      file=sys.stderr if args.command in
-                      {"adcs-inventory", "adcs-pki-inventory", "adcs-ca-info"} else sys.stdout)
+                      # Machine-readable stdout must remain one valid JSON
+                      # document.  Human mode keeps the banner with the report;
+                      # JSON/auto-piped mode routes informational text to stderr.
+                      file=sys.stdout if render.want_human(args) else sys.stderr)
                 return _dispatch(args, active)
         except CredentialScopeError as exc:
             render.emit_error({"errors": [str(exc)]}, args)

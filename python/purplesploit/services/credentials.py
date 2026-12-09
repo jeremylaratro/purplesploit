@@ -6,8 +6,8 @@ engagement credential store, or a credential supplied inline -- into the single
 handle, ready to feed a registry :class:`~purplesploit.registry.Runtime`.
 
 Why a union dict: the two worlds read DIFFERENT names for the same material. The
-module adapter maps ``username/password/domain/hash`` onto module options
-(``_CRED_OPTION_MAP``); the validation adapter merges ``domain/dc_ip/username/
+module adapter maps canonical fields onto every supported module option alias;
+the validation adapter merges ``domain/dc_ip/username/
 password/nt_hash/aes_key/...`` onto :class:`ValidationConfig` (``_build_config``'s
 allowlist). The resolver therefore emits a SUPERSET dict carrying both spellings
 (``hash`` + ``nt_hash``, ``dcip`` + ``dc_ip``); each adapter reads only the keys it
@@ -24,7 +24,14 @@ surface-safe view and never carries a secret value.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import tempfile
+import threading
 from typing import Any, Optional
 
 from purplesploit.validation.credential_store import CredentialStore
@@ -42,7 +49,7 @@ class CredentialResolutionError(ValueError):
 _SECRET_TYPE = {
     "password": (CAP_PASSWORD, "password", "password"),
     "nthash":   (CAP_NT_HASH, "hash", "nt_hash"),
-    "aeskey":   (CAP_AES_KEY, None, "aes_key"),
+    "aeskey":   (CAP_AES_KEY, "aes_key", "aes_key"),
     "ccache":   (CAP_CCACHE, None, None),
 }
 
@@ -140,11 +147,16 @@ class CredentialResolver:
             # Fixed, secret-free codes from identity.resolve_credential.
             raise CredentialResolutionError(str(exc)) from None
         return self._build(
+            account_ref=str(entry.get("account_ref") or ""),
             principal=str(entry.get("principal") or ""),
             domain=str(entry.get("domain") or ""),
             secret_type=str(entry.get("secret_type") or "none"),
             value=entry.get("value"),
-            dc_ip=None,
+            dc_ip=entry.get("dc_ip"),
+            dns_server=entry.get("dns_server"),
+            auth_scope=str(entry.get("auth_scope") or "domain"),
+            auth_host=str(entry.get("auth_host") or ""),
+            auth_service=str(entry.get("auth_service") or ""),
             source="store",
         )
 
@@ -166,22 +178,42 @@ class CredentialResolver:
             return None
         return self._build(principal=str(username), domain=str(domain),
                            secret_type=secret_type, value=value,
-                           dc_ip=dc_ip, source="supplied")
+                           account_ref=str(sel.get("account_ref") or ""),
+                           dc_ip=dc_ip, dns_server=sel.get("dns_server") or sel.get("dns"),
+                           auth_scope=str(sel.get("auth_scope") or "domain"),
+                           auth_host=str(sel.get("auth_host") or sel.get("local_host") or ""),
+                           auth_service=str(sel.get("auth_service") or ""), source="supplied")
 
     # -- build the union ref + handle ---------------------------------------
     def _build(self, *, principal: str, domain: str, secret_type: str,
-               value: Any, dc_ip: Any, source: str) -> ResolvedCredential:
+               value: Any, dc_ip: Any, source: str, dns_server: Any = None,
+               account_ref: str = "",
+               auth_scope: str = "domain", auth_host: str = "",
+               auth_service: str = "") -> ResolvedCredential:
         channel, module_key, validation_key = _SECRET_TYPE.get(
             secret_type, (CAP_NONE, None, None))
         ref: dict[str, Any] = {}
         if principal:
             ref["username"] = principal
+        if account_ref:
+            ref["account_ref"] = account_ref
         if domain:
             ref["domain"] = domain
+        if auth_scope:
+            ref["auth_scope"] = auth_scope
         if dc_ip:
             # both spellings so either world's merge picks it up
             ref["dc_ip"] = str(dc_ip)
             ref["dcip"] = str(dc_ip)
+        if dns_server:
+            ref["dns_server"] = str(dns_server)
+            ref["dns"] = str(dns_server)
+        if auth_scope == "local" and auth_host:
+            ref["local_auth_host"] = auth_host
+            ref["local_auth_realm"] = domain
+        elif auth_scope == "service" and auth_host and auth_service:
+            ref["service_auth_host"] = auth_host
+            ref["service_auth_class"] = auth_service
         if value is not None and secret_type != "ccache":
             if module_key:
                 ref[module_key] = value
@@ -194,7 +226,7 @@ class CredentialResolver:
         handle = Credential(
             state=states.S0_USER_CREDS,
             channel=channel,
-            value=value if channel is not CAP_NONE else None,
+            value=value if channel != CAP_NONE else None,
             principal=principal,
             domain=domain,
             is_machine=principal.endswith("$"),
@@ -204,3 +236,92 @@ class CredentialResolver:
         return ResolvedCredential(credential_ref=ref, handle=handle,
                                  principal=principal, domain=domain,
                                  secret_type=secret_type, source=source)
+
+
+class _CredentialEnvironmentRunner:
+    """Inject per-invocation credential environment without global state."""
+
+    def __init__(self, inner, env: dict[str, str]):
+        self.inner = inner
+        self.env = dict(env)
+        self.default_timeout = getattr(inner, "default_timeout", None)
+        self.background_handles = []
+
+    def run(self, argv, *, env=None, **kwargs):
+        merged = dict(self.env)
+        if env:
+            merged.update(env)
+        return self.inner.run(argv, env=merged, **kwargs)
+
+    def start(self, argv, *, env=None, **kwargs):
+        merged = dict(self.env)
+        if env:
+            merged.update(env)
+        handle = self.inner.start(argv, env=merged, **kwargs)
+        self.background_handles.append(handle)
+        return handle
+
+
+def _cleanup_credential_directory(temporary, handles) -> None:
+    """Keep background bearer material alive until every child exits."""
+    try:
+        for handle in handles:
+            try:
+                handle.wait()
+            except Exception:
+                # Cleanup is best-effort after an untrackable/broken handle;
+                # never retain bearer material indefinitely.
+                pass
+    finally:
+        temporary.cleanup()
+
+
+@contextmanager
+def activate_credential(runtime, resolved: Optional[ResolvedCredential]):
+    """Activate private bearer material for exactly one broker invocation.
+
+    Password/hash/AES credentials need no lifecycle work. A retained ccache is
+    base64 in the canonical store, so materialize it as a private temporary file
+    and inject ``KRB5CCNAME`` through the invocation's runner. This avoids the
+    process-wide environment mutation used by the legacy validation API and is
+    safe for concurrent web jobs.
+    """
+    if resolved is None or resolved.secret_type != "ccache":
+        yield resolved.credential_ref if resolved else None
+        return
+    try:
+        material = base64.b64decode(resolved.handle.value, validate=True)
+        if not material:
+            raise ValueError
+    except (TypeError, ValueError, binascii.Error):
+        raise CredentialResolutionError("as_cred_cache_error") from None
+    output = Path(runtime.output_dir).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    original = runtime.command_runner
+    temporary = tempfile.TemporaryDirectory(prefix=".as-cred-", dir=output)
+    directory = temporary.name
+    credential_runner = None
+    try:
+        cache = Path(directory) / "auth.ccache"
+        fd = os.open(cache, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(material)
+        credential_runner = _CredentialEnvironmentRunner(
+            original, {"KRB5CCNAME": str(cache)},
+        )
+        runtime.command_runner = credential_runner
+        try:
+            yield resolved.credential_ref
+        finally:
+            runtime.command_runner = original
+    finally:
+        handles = list(
+            getattr(credential_runner, "background_handles", ())
+        )
+        if handles and any(handle.poll() is None for handle in handles):
+            threading.Thread(
+                target=_cleanup_credential_directory,
+                args=(temporary, handles), daemon=True,
+            ).start()
+        else:
+            temporary.cleanup()

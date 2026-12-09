@@ -126,6 +126,9 @@ class Runtime:
     authorizer: Any = None                 # injected AuthorizationProvider
     output_dir: Any = None                 # pathlib.Path for receipts/ccache
     aranum_runner: Optional[Callable] = None  # injected aranum run(argv)->result (spike/tests)
+    # Per-invocation broker provenance.  The broker installs this only on a
+    # dataclasses.replace() copy, so a Runtime may be reused concurrently.
+    execution_request: Any = None
 
 
 # ------------------------------------------------------------------ descriptor

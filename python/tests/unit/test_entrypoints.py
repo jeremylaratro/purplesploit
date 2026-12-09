@@ -110,6 +110,20 @@ def test_primary_help_runs_in_fresh_process(module, argv, expected):
     assert expected in result.stdout
 
 
+@pytest.mark.parametrize("module,argv,primary,removed", [
+    ("purplesploit.cli", ["validate", "--help"], "purplesploit-cli validate", "purplesploit-validate"),
+    ("purplesploit.cli", ["playbook", "--help"], "purplesploit-cli playbook", "purplesploit-playbook"),
+    ("purplesploit.tui", ["--help"], "purplesploit-tui", "  purplesploit "),
+])
+def test_help_and_generated_guidance_use_only_primary_entrypoints(module, argv, primary, removed):
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", module, *argv], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert primary in result.stdout
+    assert removed not in result.stdout
+
+
 @pytest.mark.parametrize("secure", [False, True])
 def test_web_builds_supported_application_and_passes_it_to_uvicorn(
     monkeypatch, capsys, secure

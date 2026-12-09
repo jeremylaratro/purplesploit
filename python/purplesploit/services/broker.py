@@ -190,6 +190,7 @@ class ExecutionBroker:
         self.policy = policy                       # optional core PolicyEngine
         self._jobs = jobs                          # optional services.ValidationJobs (lazy)
         self._tracked: dict[str, JobResult] = {}   # job_id -> JobResult (private-store owner)
+        self._provenance: dict[str, dict[str, Any]] = {}
         self._lock = Lock()
 
     # -- discovery passthrough (PUBLIC) -------------------------------------
@@ -256,6 +257,13 @@ class ExecutionBroker:
 
         # Bind BEFORE policy so the effective targets come from the bound invocation.
         runtime = self._apply_destructive(spec, runtime, confirmed)
+        # Install a UNIQUE request on a Runtime copy before prepare.  Module
+        # adapters close over this copy, while callers may safely reuse the
+        # original Runtime in concurrent broker calls.
+        execution_request = self._execution_request(
+            spec, engagement_id, credential_ref, inputs, approval_id, (),
+        )
+        runtime = dataclasses.replace(runtime, execution_request=execution_request)
         prepared = self.registry.prepare(cap_id, runtime, target_or_finding,
                                          credential_ref)
 
@@ -265,15 +273,26 @@ class ExecutionBroker:
             return self._denied(spec, BrokerDecision(False, "target_conflict"))
 
         # Gate 3b: engagement authorization over EVERY effective target.
-        decision = self._authorize_policy(spec, prepared, runtime, engagement_id,
-                                         target_or_finding, credential_ref, inputs,
-                                         approval_id)
+        if (self.policy is not None and getattr(self.policy, "enforce", False)
+                and self._unclassified_targets(spec, prepared, inputs)):
+            return self._denied(spec, BrokerDecision(False, "unclassified_target"))
+        targets = self._effective_targets(
+            spec, prepared, runtime, target_or_finding, credential_ref, inputs,
+        )
+        # This request belongs only to the copied Runtime above.  Complete it
+        # after schema binding so policy and execution consume the exact same
+        # effective target set.
+        execution_request.targets = list(targets)
+        execution_request.resolved_targets = list(targets)
+        decision = self._authorize_policy(
+            spec, engagement_id, execution_request, targets,
+        )
         state.decision = decision
         if not decision.allowed:
             return self._denied(spec, decision)
 
         jr = prepared.submit(inputs)
-        self._track(jr)
+        self._track(jr, execution_request)
         return PublicJobResult.from_job_result(jr)
 
     # -- background (existing services job model) ---------------------------
@@ -306,9 +325,16 @@ class ExecutionBroker:
             result = self._tracked.get(job_id)
         return result.private if result is not None else None
 
+    def provenance(self, job_id: str) -> Optional[dict[str, Any]]:
+        """Return the secret-free authorized request context for a tracked job."""
+        with self._lock:
+            value = self._provenance.get(job_id)
+            return dict(value) if value is not None else None
+
     def release(self, job_id: str) -> None:
         with self._lock:
             result = self._tracked.pop(job_id, None)
+            self._provenance.pop(job_id, None)
         if result is not None:
             result.release_private()
 
@@ -316,6 +342,7 @@ class ExecutionBroker:
         with self._lock:
             tracked = list(self._tracked.values())
             self._tracked.clear()
+            self._provenance.clear()
         for result in tracked:
             result.release_private()
 
@@ -372,23 +399,14 @@ class ExecutionBroker:
             return runtime
         return dataclasses.replace(runtime, validation_config=new_config)
 
-    def _authorize_policy(self, spec, prepared, runtime, engagement_id,
-                          target_or_finding, credential_ref, inputs,
-                          approval_id) -> BrokerDecision:
+    def _authorize_policy(self, spec, engagement_id,
+                          request, targets) -> BrokerDecision:
         # BLOCKER-1: policy is skipped ONLY when explicitly disabled/absent by
         # configuration. When enforcing, EVERY run is authorized -- a missing
         # engagement_id fails closed via the policy's own missing_engagement.
         if self.policy is None or not getattr(self.policy, "enforce", False):
             return BrokerDecision(True, "authorized")
         from purplesploit.core.policy import PolicyViolation
-        # BLOCKER-2(b): fail closed on ANY target-bearing input the broker cannot
-        # classify into the authorized set -- never authorize only the visible subset.
-        if self._unclassified_targets(spec, prepared, inputs):
-            return BrokerDecision(False, "unclassified_target")
-        targets = self._effective_targets(spec, prepared, runtime, target_or_finding,
-                                          credential_ref, inputs)
-        request = self._execution_request(spec, engagement_id, credential_ref,
-                                          inputs, approval_id, targets)
         try:
             result = self.policy.authorize(request, targets=targets, reserve=True)
         except PolicyViolation as exc:
@@ -430,13 +448,59 @@ class ExecutionBroker:
             side_effects.append("mutating")
         return ExecutionRequest(
             module_path=str(module_path or spec.id),
-            operation_name=None,
+            operation_name=meta.get("operation") if spec.surface_kind == "module" else None,
             options=options,
+            auth_context=self._auth_context(credential_ref),
             engagement_id=engagement_id,
             targets=list(targets),
+            resolved_targets=list(targets),
             action_risk=self._risk(spec),
             side_effects=side_effects,
             approval_id=approval_id,
+        )
+
+    @staticmethod
+    def _auth_context(credential_ref):
+        """Build non-secret execution identity from the selected credential."""
+        if not isinstance(credential_ref, dict):
+            return None
+        from purplesploit.core.execution import AuthContext, generate_account_ref
+
+        username = str(credential_ref.get("username") or "")
+        domain = str(credential_ref.get("domain") or "") or None
+        declared_scope = credential_ref.get("auth_scope") or credential_ref.get("scope")
+        local_host = str(
+            credential_ref.get("local_auth_host")
+            or credential_ref.get("local_host") or ""
+        ) or None
+        if username.endswith("$"):
+            scope = "machine"
+        elif declared_scope == "local" or local_host:
+            scope = "local"
+        elif domain or declared_scope in {"domain", "service"}:
+            scope = "domain"
+        else:
+            scope = None
+
+        if credential_ref.get("password"):
+            method = "password"
+        elif credential_ref.get("nt_hash") or credential_ref.get("hash"):
+            method = "hash"
+        elif (credential_ref.get("aes_key")
+              or credential_ref.get("use_kerberos_cache")):
+            method = "kerberos"
+        elif credential_ref.get("ssh_key") or credential_ref.get("private_key"):
+            method = "key"
+        else:
+            method = None
+        account_ref = credential_ref.get("account_ref")
+        if not account_ref and username:
+            account_ref = generate_account_ref(username, scope, domain, local_host)
+        if not any((account_ref, scope, domain, local_host, method)):
+            return None
+        return AuthContext(
+            account_ref=str(account_ref) if account_ref else None,
+            scope=scope, domain=domain, local_host=local_host, auth_method=method,
         )
 
     @classmethod
@@ -528,6 +592,12 @@ class ExecutionBroker:
         for param in prepared.schema():
             if param.kind == "target_host":
                 continue
+            # Scalar control knobs can contain words such as ``host`` or
+            # ``deadline`` (fleet ``per_host_deadline`` / ``host_budget`` /
+            # ``drilldown_hosts``) without naming a destination. Real network
+            # ports use the distinct canonical ``port`` kind.
+            if param.kind in {"int", "bool"} or param.choices is not None:
+                continue
             value = inputs.get(param.name)
             if value in (None, ""):
                 value = param.default
@@ -556,8 +626,18 @@ class ExecutionBroker:
                 if str(key).upper() in _PRIMARY_TARGET_KEYS and value not in (None, ""):
                     submitted.update(self._host_of(v) for v in self._split(value))
         else:
+            # Validation techniques can legitimately carry several network
+            # destinations (for example an ADCS CA plus a separate DC used for
+            # certificate authentication).  Only the technique's declared
+            # primary target is an alias of ``target_or_finding``; secondary
+            # target_host parameters are still included in policy authorization
+            # by ``_effective_targets`` below, but must not be mistaken for an
+            # authorize-one/run-another conflict.
+            from purplesploit.validation.inputs import TARGET_PARAM
+            technique = (spec.metadata or {}).get("technique")
+            primary_param = TARGET_PARAM.get(technique)
             for param in prepared.schema():
-                if param.kind in _TARGET_PARAM_KINDS:
+                if param.kind in _TARGET_PARAM_KINDS and param.name == primary_param:
                     value = inputs.get(param.name)
                     if value not in (None, ""):
                         submitted.add(self._host_of(value))
@@ -573,9 +653,13 @@ class ExecutionBroker:
         out: list[str] = []
         tof = target_or_finding
         if isinstance(tof, dict):
-            for key in ("ip", "url", "host", "target", "name"):
-                if tof.get(key):
-                    out.append(str(tof[key]))
+            for key in ("ip", "url", "host", "target", "name", "hosts", "targets",
+                        "cidr", "cidrs", "vlan", "vlans"):
+                value = tof.get(key)
+                if isinstance(value, (list, tuple, set)):
+                    out.extend(str(item) for item in value if item not in (None, ""))
+                elif value not in (None, ""):
+                    out.append(str(value))
         elif isinstance(tof, str) and tof.strip():
             out.append(tof.strip())
         host = getattr(tof, "host", None)
@@ -621,9 +705,24 @@ class ExecutionBroker:
         return PublicJobResult(cap_id, surface_kind or "", status, uuid4().hex, result)
 
     # -- helpers ------------------------------------------------------------
-    def _track(self, result: JobResult) -> None:
+    def _track(self, result: JobResult, request) -> None:
+        auth_context = request.auth_context.to_dict() if request.auth_context else None
+        provenance = {
+            "request_id": request.request_id,
+            "correlation_id": request.correlation_id,
+            "module_path": request.module_path,
+            "operation_name": request.operation_name,
+            "engagement_id": request.engagement_id,
+            "approval_id": request.approval_id,
+            "targets": list(request.targets),
+            "resolved_targets": list(request.resolved_targets),
+            "action_risk": request.action_risk,
+            "side_effects": list(request.side_effects),
+            "auth_context": auth_context,
+        }
         with self._lock:
             self._tracked[result.job_id] = result
+            self._provenance[result.job_id] = provenance
 
     def _safe_release(self, decision: Optional[BrokerDecision]) -> None:
         if (decision is None or decision.reservation is None or self.policy is None):

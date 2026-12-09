@@ -17,6 +17,7 @@ class ImpacketPSExecModule(ImpacketAdapter):
     def __init__(self, framework):
         super().__init__(framework)
         self.tool_name = "impacket-psexec"
+        self.tool_alternatives = ("psexec.py",)
 
     @property
     def name(self) -> str:
@@ -74,12 +75,6 @@ class ImpacketPSExecModule(ImpacketAdapter):
                 "required": False,
                 "description": "Command to execute (if not interactive)",
                 "default": None
-            },
-            "SHARE": {
-                "value": "ADMIN$",
-                "required": False,
-                "description": "Share to use for upload",
-                "default": "ADMIN$"
             }
         })
 
@@ -94,14 +89,8 @@ class ImpacketPSExecModule(ImpacketAdapter):
             Command string to execute
         """
         command = self.get_option("COMMAND")
-        share = self.get_option("SHARE")
-
         # Build target string
         cmd = self.authentication_argv()
-
-        # Share
-        if share:
-            cmd += ["-share", str(share)]
 
         # Command execution
         if command:

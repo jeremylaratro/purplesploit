@@ -47,28 +47,36 @@ class AIAutomationModule(BaseModule):
             {
                 "name": "Chat",
                 "description": "Interactive AI chat for pentesting assistance",
-                "handler": self.op_chat
+                "handler": self.op_chat,
+                "interactive": False,
+                "requires": ["PROMPT"],
+                "optional": ["PROVIDER", "API_KEY", "MODEL"],
             },
             {
                 "name": "Suggest Next Steps",
                 "description": "AI suggests next pentesting steps based on detected services",
-                "handler": self.op_suggest
+                "handler": self.op_suggest,
+                "optional": [],
             },
             {
                 "name": "Analyze Context",
                 "description": "AI analyzes current pentest context and attack surface",
-                "handler": self.op_analyze
+                "handler": self.op_analyze,
+                "optional": ["PROVIDER", "API_KEY", "MODEL", "PROMPT", "CONTEXT"],
             },
             {
                 "name": "Propose Workflow",
                 "description": "Generate and save an advisory draft workflow without execution",
-                "handler": self.op_automate
+                "handler": self.op_automate,
+                "optional": ["PROVIDER", "API_KEY", "MODEL", "PROMPT"],
             },
         ]
 
     def _init_options(self):
         """Initialize module-specific options."""
         super()._init_options()
+        for name in ("RHOST", "RPORT", "URL"):
+            self.options.pop(name, None)
 
         self.options.update({
             "PROVIDER": {
@@ -216,6 +224,7 @@ Provide concise, actionable pentesting advice and suggest specific PurpleSploit 
         messages = []
 
         # Add initial prompt if provided
+        single_turn = bool(initial_prompt)
         if initial_prompt:
             user_input = initial_prompt
         else:
@@ -263,6 +272,12 @@ Provide concise, actionable pentesting advice and suggest specific PurpleSploit 
 
                 # Display response
                 print(f"\nAI: {assistant_message}\n")
+
+                # Registry/API invocations are request/response operations.  A
+                # supplied PROMPT is therefore one complete turn; do not fall
+                # through to terminal input on web or non-interactive CLI runs.
+                if single_turn:
+                    break
 
             except Exception as e:
                 self.log(f"Error during chat: {str(e)}", "error")

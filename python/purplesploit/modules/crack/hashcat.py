@@ -80,6 +80,11 @@ class HashcatModule(ExternalToolModule):
 
     def _init_options(self):
         super()._init_options()
+        # Hashcat is an offline sink.  The generic BaseModule network fields are
+        # not meaningful here and advertising them implies that they affect the
+        # cracking command when they cannot.
+        for name in ("RHOST", "RPORT", "URL"):
+            self.options.pop(name, None)
         self.options.update({
             "HASH_FILE": {
                 "value": None, "required": True,

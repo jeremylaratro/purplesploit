@@ -6,6 +6,8 @@ Tests C2 beacon deployment operations via various methods (NXC, SSH, SMB, PSExec
 
 import pytest
 from unittest.mock import MagicMock, patch
+import inspect
+import re
 import subprocess
 from typing import Dict, Any
 
@@ -71,8 +73,7 @@ class TestModuleOptions:
         assert "PASSWORD" in options
         assert "LOCAL_FILE" in options
         assert "EXECUTE" in options
-        assert "TARGET_OS" in options
-        assert "BEACON_TYPE" in options
+        assert "REMOTE_PATH" in options
 
     def test_rhost_required(self, c2_module):
         """Test that RHOST is required."""
@@ -82,13 +83,18 @@ class TestModuleOptions:
         """Test that LOCAL_FILE is required."""
         assert c2_module.options["LOCAL_FILE"]["required"] is True
 
-    def test_default_target_os(self, c2_module):
-        """Test default TARGET_OS value."""
-        assert c2_module.get_option("TARGET_OS") == "windows"
-
-    def test_default_beacon_type(self, c2_module):
-        """Test default BEACON_TYPE value."""
-        assert c2_module.get_option("BEACON_TYPE") == "generic"
+    def test_only_consumed_options_are_declared(self, c2_module):
+        """Keep the API schema free of inert legacy/presentation fields."""
+        expected = {
+            "RHOST", "USERNAME", "PASSWORD", "DOMAIN", "HASH", "SSH_KEY",
+            "LOCAL_FILE", "REMOTE_PATH", "EXECUTE", "EXEC_ARGS",
+        }
+        assert set(c2_module.options) == expected
+        source = inspect.getsource(type(c2_module))
+        direct = set(re.findall(r'get_option\("([A-Z_]+)"\)', source))
+        # SSH_KEY is consumed inside the shared deploy_over_ssh boundary; its
+        # behavior is covered by the key-authentication tests below.
+        assert expected == direct | {"SSH_KEY"}
 
 
 # =============================================================================
@@ -151,11 +157,10 @@ class TestDeployViaNxc:
     def test_successful_nxc_deployment(self, configured_c2_module):
         """Test successful NXC deployment."""
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="Upload successful\nBeacon executed",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file beacon.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
 
             result = configured_c2_module.deploy_via_nxc()
             assert result["success"] is True
@@ -170,7 +175,10 @@ class TestDeployViaNxc:
         c2_module.set_option("LOCAL_FILE", "/path/to/beacon.exe")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file beacon.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
             result = c2_module.deploy_via_nxc()
             assert result["success"] is True
 
@@ -179,7 +187,10 @@ class TestDeployViaNxc:
         configured_c2_module.set_option("DOMAIN", "TESTDOMAIN")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file beacon.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
             result = configured_c2_module.deploy_via_nxc()
             assert result["success"] is True
 
@@ -201,11 +212,43 @@ class TestDeployViaNxc:
         configured_c2_module.set_option("EXECUTE", False)
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.return_value = MagicMock(
+                returncode=0, stdout="[+] Created file beacon.exe", stderr="",
+            )
             result = configured_c2_module.deploy_via_nxc()
             assert result["success"] is True
             # Only upload called, not execute
             assert mock_run.call_count == 1
+
+    def test_nxc_honors_custom_remote_path(self, configured_c2_module):
+        configured_c2_module.set_option(
+            "REMOTE_PATH", r"C:\ProgramData\Purple\agent.exe",
+        )
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file agent.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
+            result = configured_c2_module.deploy_via_nxc()
+
+        assert result["success"] is True
+        assert result["remote_path"] == r"C:\ProgramData\Purple\agent.exe"
+        upload_argv = mock_run.call_args_list[0].args[0]
+        execute_argv = mock_run.call_args_list[1].args[0]
+        assert upload_argv[-1] == r"ProgramData\Purple\agent.exe"
+        assert execute_argv[-1] == r"C:\ProgramData\Purple\agent.exe"
+
+    def test_nxc_execute_nonzero_is_not_success(self, configured_c2_module):
+        """A confirmed upload must not conceal a failed launch."""
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file beacon.exe", stderr=""),
+                MagicMock(returncode=9, stdout="Impacket banner", stderr="launch failed"),
+            ]
+            result = configured_c2_module.deploy_via_nxc()
+
+        assert result["success"] is False
+        assert result["stage"] == "launch"
 
 
 # =============================================================================
@@ -276,6 +319,21 @@ class TestDeployViaSsh:
             result = c2_module.deploy_via_ssh()
             assert result["success"] is True
 
+    def test_ssh_honors_custom_remote_path(self, c2_module, secure_ssh_material):
+        c2_module.set_option("RHOST", "192.168.1.100")
+        c2_module.set_option("USERNAME", "root")
+        c2_module.set_option("SSH_KEY", str(secure_ssh_material["identity"]))
+        c2_module.set_option("LOCAL_FILE", str(secure_ssh_material["payload"]))
+        c2_module.set_option("REMOTE_PATH", "/opt/purple/agent")
+        with patch(
+            "purplesploit.modules.deploy.c2.deploy_over_ssh",
+            return_value={"success": True, "remote_path": "/opt/purple/agent"},
+        ) as deploy:
+            result = c2_module.deploy_via_ssh()
+
+        assert result["success"] is True
+        assert deploy.call_args.kwargs["remote_path"] == "/opt/purple/agent"
+
 
 # =============================================================================
 # SMB Deployment Tests
@@ -330,6 +388,18 @@ class TestDeployViaSmb:
             assert result["success"] is True
             assert "not executed" in result["output"]
 
+    def test_smb_honors_custom_remote_path(self, configured_c2_module):
+        configured_c2_module.set_option("EXECUTE", False)
+        configured_c2_module.set_option("REMOTE_PATH", r"C:\Tools\beacon.exe")
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="putting file", stderr="")
+            result = configured_c2_module.deploy_via_smb()
+
+        assert result["success"] is True
+        assert result["remote_path"] == r"C:\Tools\beacon.exe"
+        assert r"Windows\Temp" not in mock_run.call_args.args[0][-1]
+        assert r"Tools\beacon.exe" in mock_run.call_args.args[0][-1]
+
 
 # =============================================================================
 # PSExec Deployment Tests
@@ -382,6 +452,12 @@ class TestDeployViaPsexec:
 
             result = c2_module.deploy_via_psexec()
             assert result["success"] is True
+            argv = mock_run.call_args.args[0]
+            assert argv[1] == "admin@192.168.1.100"
+            assert argv[2:4] == [
+                "-hashes", "aad3b435b51404ee:8846f7eaee8fb117",
+            ]
+            assert all(" -hashes " not in token for token in argv)
 
     def test_psexec_failure(self, configured_c2_module):
         """Test PSExec failure handling."""
@@ -394,6 +470,26 @@ class TestDeployViaPsexec:
 
             result = configured_c2_module.deploy_via_psexec()
             assert result["success"] is False
+
+    def test_psexec_banner_does_not_override_failure(self, configured_c2_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=1,
+                stdout="Impacket v0.12 - STATUS_LOGON_FAILURE",
+                stderr="Access denied",
+            )
+            result = configured_c2_module.deploy_via_psexec()
+
+        assert result["success"] is False
+
+    def test_psexec_truthfully_rejects_custom_remote_path(self, configured_c2_module):
+        configured_c2_module.set_option("REMOTE_PATH", r"C:\Tools\beacon.exe")
+        with patch('subprocess.run') as mock_run:
+            result = configured_c2_module.deploy_via_psexec()
+
+        assert result["success"] is False
+        assert "not supported by PSExec" in result["error"]
+        mock_run.assert_not_called()
 
 
 # =============================================================================
@@ -435,6 +531,15 @@ class TestDeployViaWmiexec:
             result = configured_c2_module.deploy_via_wmiexec()
             assert result["success"] is False
 
+    def test_wmiexec_passes_custom_remote_path_to_upload(self, configured_c2_module):
+        configured_c2_module.set_option("REMOTE_PATH", r"C:\Tools\beacon.exe")
+        with patch.object(configured_c2_module, '_upload_for_windows') as upload:
+            upload.return_value = {"success": False, "error": "stop after capture"}
+            result = configured_c2_module.deploy_via_wmiexec()
+
+        assert result["success"] is False
+        assert upload.call_args.args[-1] == r"C:\Tools\beacon.exe"
+
 
 # =============================================================================
 # WinRM Deployment Tests
@@ -448,11 +553,74 @@ class TestDeployViaWinrm:
         result = c2_module.deploy_via_winrm()
         assert result["success"] is False
 
-    def test_winrm_not_implemented(self, configured_c2_module):
-        """Test WinRM returns not implemented message."""
-        result = configured_c2_module.deploy_via_winrm()
+    def test_winrm_upload_verify_and_launch(self, configured_c2_module):
+        """WinRM is a real, acknowledged upload-and-launch path."""
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] File beacon.exe has been uploaded to target",
+                    stderr="",
+                ),
+                MagicMock(returncode=0, stdout="PS_C2_UPLOAD_VERIFIED", stderr=""),
+                MagicMock(returncode=0, stdout="PS_C2_LAUNCHED:4242", stderr=""),
+            ]
+            result = configured_c2_module.deploy_via_winrm()
+
+        assert result["success"] is True
+        assert result["method"] == "winrm"
+        assert mock_run.call_count == 3
+
+    def test_winrm_upload_only_is_verified(self, configured_c2_module):
+        configured_c2_module.set_option("EXECUTE", False)
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] File beacon.exe has been uploaded to target",
+                    stderr="",
+                ),
+                MagicMock(returncode=0, stdout="PS_C2_UPLOAD_VERIFIED", stderr=""),
+            ]
+            result = configured_c2_module.deploy_via_winrm()
+
+        assert result["success"] is True
+        assert "not executed" in result["output"]
+        assert mock_run.call_count == 2
+
+    def test_winrm_ack_without_launch_marker_is_failure(self, configured_c2_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] File beacon.exe has been uploaded to target",
+                    stderr="",
+                ),
+                MagicMock(returncode=0, stdout="PS_C2_UPLOAD_VERIFIED", stderr=""),
+                MagicMock(returncode=0, stdout="command accepted", stderr=""),
+            ]
+            result = configured_c2_module.deploy_via_winrm()
+
         assert result["success"] is False
-        assert "requires manual" in result["error"].lower() or "hosting" in result["error"].lower()
+        assert result["stage"] == "launch"
+
+    def test_winrm_honors_custom_remote_path(self, configured_c2_module):
+        configured_c2_module.set_option("REMOTE_PATH", r"C:\ProgramData\beacon.exe")
+        configured_c2_module.set_option("EXECUTE", False)
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] File beacon.exe has been uploaded to target",
+                    stderr="",
+                ),
+                MagicMock(returncode=0, stdout="PS_C2_UPLOAD_VERIFIED", stderr=""),
+            ]
+            result = configured_c2_module.deploy_via_winrm()
+
+        assert result["success"] is True
+        assert result["remote_path"] == r"C:\ProgramData\beacon.exe"
+        assert mock_run.call_args_list[0].args[0][-1] == r"\ProgramData\beacon.exe"
 
 
 # =============================================================================
@@ -532,6 +700,12 @@ class TestHelperMethods:
                 "C:\\Windows\\Temp\\beacon.exe", ""
             )
             assert result["success"] is True
+            argv = mock_run.call_args.args[0]
+            assert argv[1] == "admin@192.168.1.100"
+            assert argv[2:4] == [
+                "-hashes", "aad3b435b51404ee:8846f7eaee8fb117",
+            ]
+            assert all(" -hashes " not in token for token in argv)
 
     def test_execute_via_wmi_no_auth(self, configured_c2_module):
         """Test WMI execution without auth."""
@@ -555,6 +729,20 @@ class TestHelperMethods:
                 None, "C:\\Windows\\Temp\\beacon.exe", ""
             )
             assert result["success"] is False
+
+    def test_wmi_banner_does_not_override_failure(self, configured_c2_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=1,
+                stdout="Impacket v0.12 - STATUS_LOGON_FAILURE",
+                stderr="Access denied",
+            )
+            result = configured_c2_module._execute_via_wmi(
+                "192.168.1.100", "admin", "password", "",
+                None, "C:\\Windows\\Temp\\beacon.exe", "",
+            )
+
+        assert result["success"] is False
 
 
 # =============================================================================

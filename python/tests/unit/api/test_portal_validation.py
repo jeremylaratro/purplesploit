@@ -100,5 +100,8 @@ def test_validation_page_served_in_portal_style():
 
 
 def test_validation_is_linked_from_the_portal_nav():
-    for page in ("/", "/static/targets.html", "/static/c2.html", "/static/exploits.html"):
+    # The supported root is now a single console workspace; compatibility pages
+    # retain their old cross-page link until they are removed in a major release.
+    assert 'data-view="validation"' in client.get("/").text
+    for page in ("/static/targets.html", "/static/c2.html", "/static/exploits.html"):
         assert "/static/validation.html" in client.get(page).text, f"no nav link on {page}"

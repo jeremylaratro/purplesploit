@@ -31,6 +31,7 @@ dependencies = [
   "matplotlib>=3.7.0", "seaborn>=0.12.0", "weasyprint>=60.0",
   "python-docx>=1.0.0", "openpyxl>=3.1.0", "cryptography>=41.0.0",
   "pyyaml>=6.0", "click>=8.1.0", "dnspython>=2.8.0",
+  "shodan>=1.31.0",
   # impacket is the one in-process AD engine (SMB, tickets, secretsdump lib). Without
   # it a plain install cannot perform SMB techniques and masks the gap as the target
   # being "unreachable" (OP-1, 30NOV2026). It is flexible on pyasn1 so a patched

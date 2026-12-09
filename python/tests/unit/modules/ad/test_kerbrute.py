@@ -548,8 +548,8 @@ class TestUserEnumOperation:
         }):
             kerbrute_module.op_userenum()
 
-        # Verify credential was added
-        mock_framework.session.credentials.add.assert_called()
+        # Verify the canonical session+database boundary was used.
+        mock_framework.add_credential.assert_called()
 
 
 # =============================================================================
@@ -593,7 +593,7 @@ class TestPasswordSprayOperation:
         }):
             kerbrute_module.op_passwordspray()
 
-        mock_framework.session.credentials.add.assert_called()
+        mock_framework.add_credential.assert_called()
 
 
 # =============================================================================
@@ -678,11 +678,10 @@ class TestCredentialAdding:
 
         kerbrute_module._add_credential("admin", "Password123")
 
-        mock_framework.session.credentials.add.assert_called_once()
-        call_args = mock_framework.session.credentials.add.call_args[0][0]
-        assert call_args["username"] == "admin"
-        assert call_args["password"] == "Password123"
-        assert call_args["domain"] == "corp.local"
+        mock_framework.add_credential.assert_called_once_with(
+            username="admin", password="Password123", domain="corp.local",
+            scope="domain", name="corp.local/admin",
+        )
 
     def test_add_credential_without_password(self, kerbrute_module, mock_framework):
         """Test adding credential without password."""
@@ -690,15 +689,15 @@ class TestCredentialAdding:
 
         kerbrute_module._add_credential("admin")
 
-        mock_framework.session.credentials.add.assert_called_once()
-        call_args = mock_framework.session.credentials.add.call_args[0][0]
-        assert call_args["username"] == "admin"
-        assert "password" not in call_args
+        mock_framework.add_credential.assert_called_once_with(
+            username="admin", password=None, domain="corp.local",
+            scope="domain", name="corp.local/admin",
+        )
 
     def test_add_credential_handles_exception(self, kerbrute_module, mock_framework):
         """Test credential adding handles exceptions."""
         kerbrute_module.set_option("DOMAIN", "corp.local")
-        mock_framework.session.credentials.add.side_effect = Exception("Database error")
+        mock_framework.add_credential.side_effect = Exception("Database error")
 
         # Should not raise exception
         kerbrute_module._add_credential("admin", "pass")

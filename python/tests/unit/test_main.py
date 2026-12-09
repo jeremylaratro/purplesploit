@@ -301,37 +301,36 @@ class TestErrorHandling:
 class TestDefaultPaths:
     """Tests for default path creation."""
 
-    def test_data_directory_created(self, mock_framework, mock_console):
-        """Test .data directory is created when using default db path."""
-        mock_mkdir = MagicMock()
-
-        with patch('sys.argv', ['purplesploit']), \
-             patch('purplesploit.main.Framework', return_value=mock_framework), \
-             patch('purplesploit.main.Console', return_value=mock_console), \
-             patch.dict('os.environ', {}, clear=True), \
-             patch.object(Path, 'mkdir', mock_mkdir):
-
-            from purplesploit.main import main
-            main()
-
-            # mkdir should be called with exist_ok=True
-            mock_mkdir.assert_called_with(exist_ok=True)
-
-    def test_default_db_path_format(self, mock_framework, mock_console):
-        """Test default database path is in .data directory."""
+    def test_data_directory_is_canonical(self, mock_framework, mock_console):
+        """Test the default does not depend on the process working directory."""
         with patch('sys.argv', ['purplesploit']), \
              patch('purplesploit.main.Framework', return_value=mock_framework) as mock_fw_class, \
              patch('purplesploit.main.Console', return_value=mock_console), \
-             patch.dict('os.environ', {}, clear=True), \
-             patch('pathlib.Path.mkdir'):
+             patch.dict('os.environ', {
+                 'PURPLESPLOIT_HOME': '/tmp/purplesploit-test-home/.purplesploit'
+             }, clear=True):
 
             from purplesploit.main import main
             main()
 
-            # Check db_path ends with purplesploit.db
+            assert mock_fw_class.call_args.kwargs['db_path'].startswith(
+                '/tmp/purplesploit-test-home/.purplesploit/'
+            )
+
+    def test_default_db_path_format(self, mock_framework, mock_console):
+        """Test default database path is the shared user-scoped framework DB."""
+        with patch('sys.argv', ['purplesploit']), \
+             patch('purplesploit.main.Framework', return_value=mock_framework) as mock_fw_class, \
+             patch('purplesploit.main.Console', return_value=mock_console), \
+             patch.dict('os.environ', {
+                 'PURPLESPLOIT_HOME': '/tmp/purplesploit-test-home/.purplesploit'
+             }, clear=True):
+
+            from purplesploit.main import main
+            main()
+
             call_kwargs = mock_fw_class.call_args[1]
-            assert call_kwargs['db_path'].endswith('purplesploit.db')
-            assert '.data' in call_kwargs['db_path']
+            assert call_kwargs['db_path'] == '/tmp/purplesploit-test-home/.purplesploit/framework.db'
 
 
 # =============================================================================

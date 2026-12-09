@@ -1017,8 +1017,27 @@ class WorkflowEngine:
                 step.error = result["error"]
                 raise RuntimeError(result["error"])
 
+            operation = None
+            allowed_options = None
+            if step.operation:
+                operation = self._find_operation(module_instance, step.operation)
+                if operation is None:
+                    raise ValueError(
+                        f"Operation not found for {step.module}: {step.operation}"
+                    )
+                allowed_options = set(operation.get("requires", ())) | set(
+                    operation.get("optional", ())
+                )
+
             # Set options (with variable substitution)
             resolved_options = self._resolve_variables(step.options, workflow.variables)
+            if allowed_options is not None:
+                undeclared = sorted(set(resolved_options) - allowed_options)
+                if undeclared:
+                    raise ValueError(
+                        f"Option not accepted by operation {operation['id']}: "
+                        f"{undeclared[0]}"
+                    )
             for opt_name, opt_value in resolved_options.items():
                 if not module_instance.set_option(opt_name, opt_value):
                     raise ValueError(
@@ -1058,11 +1077,19 @@ class WorkflowEngine:
             # validation, result recording, redaction, and audit behavior as
             # interactive module execution.
             from purplesploit.core.execution import ExecutionRequest
+            request_options = {
+                key: module_instance.get_option(key)
+                for key in module_instance.options
+                if allowed_options is None or key in allowed_options
+            }
             request = ExecutionRequest(
                 module_path=step.module,
                 operation_name=step.operation,
-                options={key: module_instance.get_option(key) for key in module_instance.options},
-                options_locked=set(module_instance.options_locked),
+                options=request_options,
+                options_locked={
+                    key for key in module_instance.options_locked
+                    if allowed_options is None or key in allowed_options
+                },
                 timeout_s=step.timeout,
                 background=False,
                 stdin="none",
@@ -1076,11 +1103,6 @@ class WorkflowEngine:
                                      timed_out=execution.timed_out, error=execution.error,
                                      observations=[item.to_dict() for item in execution.observations])
             elif step.operation:
-                operation = self._find_operation(module_instance, step.operation)
-                if operation is None:
-                    raise ValueError(
-                        f"Operation not found for {step.module}: {step.operation}"
-                    )
                 module_result = self.framework.run_operation(
                     module_instance,
                     operation,

@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 
 from .. import proof, states
+from ..credential_store import CredentialStore
+from ..identity import CredentialScopeError, resolve_credential
 from ..predicates import strip_ansi
 from ..recommend import ParamSpec, values
 from .base import (CAP_PASSWORD, Capability, ExecutorContext, SecretReveal,
@@ -46,14 +48,41 @@ def _private_file(path: Path, *, limit: int) -> str:
         os.close(fd)
 
 
-def _inputs(ctx: ExecutorContext) -> tuple[list[str], str]:
-    users_file = ctx.config.spray_users_file
-    password_file = ctx.config.spray_password_file
-    if users_file is None or password_file is None:
-        raise ValueError("missing_private_input")
-    raw_users = _private_file(users_file, limit=2048)
-    users = [name.strip() for name in raw_users.splitlines() if name.strip()]
-    password = _private_file(password_file, limit=1024).rstrip("\r\n")
+def _selector_inputs(ctx: ExecutorContext, selector: str,
+                     accounts: str) -> tuple[list[str], str]:
+    """Resolve one canonical password material without publishing its value.
+
+    A selector is a public inventory reference; the password remains inside the
+    trusted executor.  An empty account list intentionally sprays only the
+    selected credential's principal, which is the safest useful default.
+    """
+    try:
+        entry = resolve_credential(CredentialStore.from_config(ctx.config), selector)
+    except CredentialScopeError as exc:
+        raise ValueError("invalid_canonical_input") from exc
+    if entry.get("secret_type") != "password":
+        raise ValueError("invalid_canonical_input")
+    selected = [name.strip() for name in accounts.split(",") if name.strip()]
+    if not selected:
+        principal = str(entry.get("principal") or "")
+        selected = [principal.rsplit("\\", 1)[-1].split("@", 1)[0]]
+    return selected, str(entry["value"])
+
+
+def _inputs(ctx: ExecutorContext, params) -> tuple[list[str], str]:
+    public = values(params)
+    selector = str(public.get("spray_credential") or "").strip()
+    if selector:
+        users, password = _selector_inputs(
+            ctx, selector, str(public.get("spray_accounts") or ""))
+    else:
+        users_file = ctx.config.spray_users_file
+        password_file = ctx.config.spray_password_file
+        if users_file is None or password_file is None:
+            raise ValueError("missing_private_input")
+        raw_users = _private_file(users_file, limit=2048)
+        users = [name.strip() for name in raw_users.splitlines() if name.strip()]
+        password = _private_file(password_file, limit=1024).rstrip("\r\n")
     if (not 1 <= len(users) <= 25 or len(set(name.casefold() for name in users)) != len(users)
             or any(not _ACCOUNT.fullmatch(name) for name in users)
             or not password or "\n" in password or "\r" in password or "\x00" in password):
@@ -97,10 +126,27 @@ class PasswordSprayExecutor(ValidationExecutor):
                   "authentication confirms a recovered identity")
 
     def param_specs(self, ctx: ExecutorContext, finding) -> list[ParamSpec]:
-        return [ParamSpec(name="target_host", kind="target_host",
-                          description="In-scope domain controller used for SMB authentication.",
-                          recommended=finding.host or ctx.config.dc_ip,
-                          rationale="Use the selected domain controller.")]
+        return [
+            ParamSpec(name="target_host", kind="target_host",
+                      description="In-scope domain controller used for SMB authentication.",
+                      recommended=finding.host or ctx.config.dc_ip,
+                      rationale="Use the selected domain controller."),
+            ParamSpec(
+                name="spray_credential", kind="credential_selector", required=False,
+                recommended="",
+                description=("Canonical selector for the one candidate password. "
+                             "The secret is resolved only inside the executor."),
+                rationale=("Use the shared credential inventory on web, CLI, and TUI; "
+                           "legacy owner-only input files remain supported."),
+                credential_types=("password",),
+            ),
+            ParamSpec(
+                name="spray_accounts", kind="free", required=False, recommended="",
+                description=("Optional comma-separated account names (maximum 25). "
+                             "Blank uses only the selected credential's account."),
+                rationale="Keep the bounded account set explicit and non-secret.",
+            ),
+        ]
 
     def target_identity(self, ctx, finding, params) -> dict:
         return ctx.config.resolve_target_identity(values(params)["target_host"])
@@ -119,7 +165,7 @@ class PasswordSprayExecutor(ValidationExecutor):
                                               "verified": True}},
                     "terminal_fact": None, "complete": False, "errors": [], "_reveal": []}
         try:
-            users, password = _inputs(ctx)
+            users, password = _inputs(ctx, params)
         except (OSError, UnicodeError, ValueError):
             artifact["errors"].append("invalid_private_spray_inputs")
             return artifact

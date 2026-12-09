@@ -8,14 +8,15 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 import warnings
 
-from purplesploit.registry import Runtime, build_full_registry
+from purplesploit.registry import build_full_registry
 from purplesploit.services.broker import ExecutionBroker
-from purplesploit.services.credentials import CredentialResolver
-from purplesploit.validation.config import ValidationConfig
-from purplesploit.validation.executors.base import AuthorizedLabProvider, SubprocessRunner
+from purplesploit.services.credentials import activate_credential
+from purplesploit.services.privesc_presentation import present_registry_result
+from purplesploit.services.registry_runtime import (
+    RegistryRuntimeFactory, consume_registry_result, parse_registry_config,
+)
 
 
 @contextmanager
@@ -59,7 +60,9 @@ def _context_flags(parser):
     parser.add_argument("--cred-store-file")
     parser.add_argument("--unauthorized", action="store_true",
                         help="mark the scope unauthorized (authorizer denies execution)")
-    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--timeout", type=int)
+    parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE",
+                        help="typed validation/runtime config (repeatable; secrets forbidden)")
 
 
 def _parser():
@@ -67,7 +70,7 @@ def _parser():
                      description="Discover and execute the shared capability registry.")
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="catalog grouped by surface and category")
-    listing.add_argument("--surface", choices=["technique", "module", "aranum"])
+    listing.add_argument("--surface", choices=["technique", "validation", "module", "aranum"])
     listing.add_argument("--category")
     explain = commands.add_parser("explain", help="metadata, bound schema, and operator guide")
     explain.add_argument("id")
@@ -88,11 +91,14 @@ def _parser():
 
 
 def _build(cap_id=None):
-    framework = None
-    if cap_id is None or cap_id.startswith("module/"):
-        from purplesploit.core.framework import Framework
+    from purplesploit.core.database import canonical_database_path
+    from purplesploit.core.framework import Framework
 
-        framework = Framework()
+    # Every capability world needs the canonical inventory now: validation
+    # resolves selected targets/credentials from it and writes recovered
+    # credentials back to it just like modules. Never build a validation-only
+    # broker with a detached JSON store.
+    framework = Framework(db_path=str(canonical_database_path()))
     registry = build_full_registry(framework)
     # Match the web composition root's opt-in policy enforcement. An empty
     # enforced policy fails closed; the broker owns all authorization decisions.
@@ -101,32 +107,56 @@ def _build(cap_id=None):
         from purplesploit.core.policy import PolicyEngine
 
         policy = PolicyEngine()
-    return ExecutionBroker(registry, policy=policy), framework
+    broker = ExecutionBroker(registry, policy=policy)
+    from purplesploit.services.application import PurpleSploitServices
+
+    # Attach the canonical sink owner without changing the long-standing
+    # ``_build`` return contract used by integrations and tests.
+    broker._application_services = PurpleSploitServices(framework, policy=policy)
+    return broker, framework
 
 
 def _invocation(args, spec, framework):
-    output = Path(args.output)
-    store_config = SimpleNamespace(output_dir=output, cred_store_dir=args.cred_store_dir,
-                                   cred_store_file=args.cred_store_file)
-    config = None
+    # Module tools commonly run with ``cwd=Runtime.output_dir`` and also receive
+    # artifact paths derived from that directory.  Keeping a relative path here
+    # therefore makes tools such as Nuclei resolve ``validation-run/foo`` from
+    # inside ``validation-run``.  Web already supplies an absolute data root;
+    # normalize the CLI selection so both surfaces have identical semantics.
+    output = Path(args.output).expanduser().resolve()
+    config = parse_registry_config(args.config)
+    needs_ad_scope = False
     if spec["surface_kind"] == "technique":
         # Explain can bind an illustrative form without requiring a live scope.
-        if args.command == "run" and (not args.domain or not args.dc_ip):
-            raise ValueError("validation_scope_required")
-        config = ValidationConfig(
-            domain=args.domain or "example.test", dc_ip=args.dc_ip or "<dc-ip>",
-            kdc_host=args.kdc_host, dns_server=args.dns_server,
-            output_dir=output, cred_store_dir=args.cred_store_dir,
-            cred_store_file=args.cred_store_file, tool_timeout_s=args.timeout,
-            authorized=not args.unauthorized)
-    with _public_output_only():
-        resolver = CredentialResolver.from_config(config or store_config)
+        # SECRETS-SCAN's local_path transport is intentionally independent of AD;
+        # requiring placeholder domain/DC flags here made the CLI less capable than
+        # the web surface even though both execute through this same provider.
+        needs_ad_scope = spec["id"] != "validation/SECRETS-SCAN"
+        explicit = {
+            "domain": args.domain,
+            "dc_ip": args.dc_ip,
+            "kdc_host": args.kdc_host,
+            "dns_server": args.dns_server,
+            "tool_timeout_s": args.timeout,
+        }
+        if args.unauthorized:
+            explicit["authorized"] = False
+        config.update({key: value for key, value in explicit.items() if value is not None})
+    data_dir = Path(os.getenv("PURPLESPLOIT_DATA_DIR") or output.parent)
+    factory = RegistryRuntimeFactory(framework, data_dir)
+    resolver = factory.credential_resolver(
+        output_dir=output, cred_store_dir=args.cred_store_dir,
+        cred_store_file=args.cred_store_file,
+    )
     if args.as_cred:
         if any(value is not None for value in (args.user, args.password, args.hash, args.aes_key)):
             raise ValueError("conflicting_credential_selection")
         selection = {"selector": args.as_cred}
     else:
-        selection = {"username": args.user, "domain": args.domain, "dc_ip": args.dc_ip}
+        selection = {
+            "username": args.user,
+            "domain": args.domain or config.get("domain"),
+            "dc_ip": args.dc_ip or config.get("dc_ip"),
+        }
         for flag, key in (("password", "password"), ("hash", "nt_hash"), ("aes_key", "aes_key")):
             value = getattr(args, flag)
             if value is True:
@@ -137,14 +167,22 @@ def _invocation(args, spec, framework):
     # Keep resolver/provider diagnostics out of the command's public stream.
     with _public_output_only():
         resolved = resolver.resolve(selection)
-    runtime = Runtime(framework=framework, validation_config=config, output_dir=output,
-                      command_runner=SubprocessRunner(default_timeout=args.timeout),
-                      authorizer=AuthorizedLabProvider(not args.unauthorized))
-    target = args.target
-    if target and spec["surface_kind"] == "module":
-        target = {"type": "web" if "://" in target else "network",
-                  "url" if "://" in target else "ip": target}
-    return runtime, target, resolved.credential_ref if resolved else None
+    credential_ref = resolved.credential_ref if resolved else None
+    target = factory.resolve_target(spec["id"], args.target)
+    config = factory.bind_validation_config(
+        spec["id"], config, args.target, credential_ref,
+    )
+    if (args.command == "run" and needs_ad_scope
+            and (not config.get("domain") or not config.get("dc_ip"))):
+        raise ValueError("validation_scope_required")
+    with _public_output_only():
+        runtime, _ = factory.build(
+            spec["id"], config, illustrative=args.command == "explain",
+            output_dir=output, cred_store_dir=args.cred_store_dir,
+            cred_store_file=args.cred_store_file, timeout=args.timeout,
+            surface_kind=spec["surface_kind"],
+        )
+    return runtime, target, resolved
 
 
 def _inputs(args, form):
@@ -197,7 +235,8 @@ def main(argv=None):
         with _public_output_only():
             broker, framework = _build(getattr(args, "id", None))
             if args.command == "list":
-                catalog = broker.catalog(args.surface)
+                surface = "technique" if args.surface == "validation" else args.surface
+                catalog = broker.catalog(surface)
             else:
                 spec = broker.describe(args.id)
         if args.command == "list":
@@ -210,7 +249,8 @@ def main(argv=None):
             if not catalog:
                 print("No registry capabilities")
             return 0
-        runtime, target, credential = _invocation(args, spec, framework)
+        runtime, target, resolved = _invocation(args, spec, framework)
+        credential = resolved.credential_ref if resolved else None
         with _public_output_only():
             form = broker.form(args.id, runtime, target, credential)
         if args.command == "explain":
@@ -218,17 +258,21 @@ def main(argv=None):
                               "binding": "Illustrative defaults when scope is omitted; run binds a fresh schema."}, indent=2))
             return 0
         inputs = _inputs(args, form)
-        with _public_output_only():
+        with _public_output_only(), activate_credential(runtime, resolved) as credential:
             result = broker.run(args.id, runtime, target_or_finding=target,
                                 credential_ref=credential, inputs=inputs,
                                 engagement_id=args.engagement_id, approval_id=args.approval_id,
                                 confirm_destructive=args.allow_destructive)
         try:
-            print(json.dumps(result.to_dict(), indent=2))
-            return 0 if result.status == "complete" else 1
+            print(json.dumps(present_registry_result(result.to_dict()), indent=2))
+            # Validation providers use ``complete`` while module adapters use
+            # ``success``.  Both are terminal successful public outcomes.
+            return 0 if result.status in {"complete", "success"} else 1
         finally:
             with _public_output_only():
-                broker.release(result.job_id)
+                consume_registry_result(
+                    broker, result, broker.__dict__.get("_application_services"),
+                )
     except (EOFError, KeyboardInterrupt):
         print("Registry command cancelled", file=sys.stderr)
         return 130

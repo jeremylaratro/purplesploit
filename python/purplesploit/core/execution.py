@@ -168,6 +168,8 @@ class Observation:
     observed_at: str = field(default_factory=utc_now)
     confidence: Literal["observed", "inferred"] = "observed"
     engagement_id: str | None = None
+    approval_id: str | None = None
+    authorized_targets: list[str] = field(default_factory=list)
     observation_id: str = ""
 
     def __post_init__(self):
@@ -188,6 +190,9 @@ class Observation:
                 self.auth_context = self.attributes["auth_context"]
             self.attributes.pop("auth_context")
         self.auth_context = AuthContext.from_dict(self.auth_context)
+        if (not isinstance(self.authorized_targets, list)
+                or any(not isinstance(item, str) for item in self.authorized_targets)):
+            raise ValueError("authorized_targets must be a list of strings")
         if not self.observation_id:
             # Existing observation identities used the complete legacy attributes
             # mapping as their final input. Reinsert promoted provenance in that
@@ -220,7 +225,12 @@ class ExecutionResult:
     operation_name: str | None = None
     correlation_id: str | None = None
     engagement_id: str | None = None
+    approval_id: str | None = None
     job_id: str | None = None
+    targets: list[str] = field(default_factory=list)
+    resolved_targets: list[str] = field(default_factory=list)
+    action_risk: str | None = None
+    side_effects: list[str] = field(default_factory=list)
     argv_display: list[str] = field(default_factory=list)
     exit_code: int | None = None
     timed_out: bool = False
@@ -240,6 +250,10 @@ class ExecutionResult:
 
     def __post_init__(self):
         self.auth_context = AuthContext.from_dict(self.auth_context)
+        for name in ("targets", "resolved_targets", "side_effects"):
+            value = getattr(self, name)
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise ValueError(f"{name} must be a list of strings")
 
     @property
     def handle(self):
@@ -313,7 +327,10 @@ def normalize_operation(operation: dict[str, Any], module=None) -> dict[str, Any
     result.setdefault("background", False)
     required = [key for key, option in getattr(module, "options", {}).items() if option.get("required")]
     result.setdefault("requires", required)
-    result.setdefault("optional", [key for key in getattr(module, "options", {}) if key not in result["requires"]])
+    # Operation contracts are deny-by-default.  Module-wide options are not
+    # automatically relevant to every sibling handler; each operation must
+    # explicitly declare its accepted optional fields.
+    result.setdefault("optional", [])
     for key in ("emits", "supported_tool_versions", "standards"):
         result.setdefault(key, [])
     result.setdefault("tool", getattr(module, "tool_name", None))
@@ -348,6 +365,8 @@ def normalize_observations(result: dict[str, Any], request: ExecutionRequest) ->
         normalized.setdefault("module_path", request.module_path)
         normalized.setdefault("operation_name", request.operation_name)
         normalized.setdefault("engagement_id", request.engagement_id)
+        normalized.setdefault("approval_id", request.approval_id)
+        normalized.setdefault("authorized_targets", list(request.resolved_targets or request.targets))
         if normalized.get("auth_context") is None:
             normalized["auth_context"] = request.auth_context
         if not normalized["source_execution_id"]:

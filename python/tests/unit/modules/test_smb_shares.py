@@ -183,8 +183,8 @@ class TestExecuteNxc:
 
             mock_exec.assert_called_once()
             call_args = mock_exec.call_args[0][0]
-            assert call_args[:3] == ["nxc", "smb", "192.168.1.100"]
-            assert call_args[3:7] == ["-u", "admin", "-p", "password123"]
+            assert call_args[:5] == ["nxc", "smb", "192.168.1.100", "--port", "445"]
+            assert call_args[5:9] == ["-u", "admin", "-p", "password123"]
 
     def test_execute_nxc_with_domain(self, configured_smb_module):
         """Test NXC execution with domain."""

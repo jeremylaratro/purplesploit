@@ -51,10 +51,6 @@ class TestImpacketSecretsDumpProperties:
         """Test that HASH option exists for pass-the-hash."""
         assert "HASH" in secretsdump_module.options
 
-    def test_has_sam_option(self, secretsdump_module):
-        """Test that SAM option exists."""
-        assert "SAM" in secretsdump_module.options
-
     def test_has_ntds_option(self, secretsdump_module):
         """Test that NTDS option exists."""
         assert "NTDS" in secretsdump_module.options
@@ -363,12 +359,6 @@ class TestImpacketModulesCommonOptions:
         from purplesploit.modules.impacket.secretsdump import ImpacketSecretsDumpModule
         module = ImpacketSecretsDumpModule(mock_framework_minimal)
         assert module.options["DOMAIN"]["default"] == "."
-
-    def test_secretsdump_sam_default_true(self, mock_framework_minimal):
-        """Test SecretsDump SAM default is true."""
-        from purplesploit.modules.impacket.secretsdump import ImpacketSecretsDumpModule
-        module = ImpacketSecretsDumpModule(mock_framework_minimal)
-        assert module.options["SAM"]["default"] == "true"
 
     def test_secretsdump_ntds_default_false(self, mock_framework_minimal):
         """Test SecretsDump NTDS default is false."""

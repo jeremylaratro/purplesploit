@@ -36,6 +36,88 @@ _KNOWN_ERROR_TOKENS = frozenset({
     "local_credential_unsupported", "rollback_unverified", "teardown_exception",
     "local_login_failed", "laps_no_password", "laps_pw_unparsed", "param_error",
     "no_terminal_fact", "incomplete", "timeout",
+    "no_target_hosts", "loot_store_unwritable",
+    # Static engine-owned executor outcomes. These are safe identifiers (never
+    # tool output) and make the unified console actionable without exposing the
+    # private receipt detail that follows some tokens.
+    "account_create_failed", "add_member_failed", "addcomputer_failed",
+    "attempt_ledger_invalid", "attempt_ledger_unavailable",
+    "ca_backup_cleanup_unverified", "ca_enable_template_failed",
+    "ca_key_unavailable", "ca_template_baseline_unavailable",
+    "cert_auth_failed", "cert_request_failed", "cert_request_failed_or_wrong_upn",
+    "cleanup_credential_scope_invalid", "coercion_no_capture",
+    "coercion_trigger_failed", "crack_failed", "dcsync_failed",
+    "destructive_confirmation_denied", "destructive_gate_denied",
+    "domain_sid_unresolved", "esc14_pkinit_failed", "esc14_restore_unverified",
+    "esc14_subject_certificate_unavailable", "esc14_subject_pkinit_failed",
+    "esc14_subject_target_login_failed", "esc14_target_login_failed",
+    "esc14b_certificate_unavailable", "esc14b_mail_restore_unverified",
+    "esc14b_pkinit_failed", "esc14b_target_login_failed", "forge_dir_unavailable",
+    "forge_failed", "fresh_reauthentication_failed", "getst_no_ticket",
+    "gpo_directory_create_unverified", "gpo_extension_baseline_invalid",
+    "gpo_policy_write_unverified", "gpo_version_baseline_invalid",
+    "invalid_private_spray_inputs", "invalid_user_sid", "issue_request_failed",
+    "ldap_rbcd_retention_unavailable", "listener_address_unavailable",
+    "listener_start_failed", "missing_auth", "missing_ca_admin_auth",
+    "missing_enrollment_auth", "missing_winrm_auth", "no_aes_signing_key",
+    "no_confirmed_login", "no_nt_signing_key", "no_requester_credential",
+    "no_service_key", "no_signing_key", "nxc_access_failed",
+    "officer_rollback_unverified", "operator_credentials_unavailable",
+    "password_set_failed", "pkinit_failed", "reauth_failed",
+    "retention_persistence_failed", "retention_unsupported_in_composed_chain",
+    "retrieve_certificate_failed", "rfc822_mapping_unavailable_or_ambiguous",
+    "roast_no_hash", "search_no_completion_marker", "shadow_no_hash",
+    "smb_put_failed", "spn_write_failed", "spray_tool_unavailable",
+    "strong_mapping_certificate_unavailable", "subject_mapping_unavailable_or_ambiguous",
+    "target_mapping_invalid", "template_push_failed", "template_snapshot_failed",
+    "ticket_admin_access_failed", "unconstrained_no_tgt",
+    "unconstrained_service_hash_invalid", "upn_restore_unverified",
+    "upn_update_failed", "user_sid_unresolved", "write_dacl_failed",
+    "write_owner_failed",
+    # Additional static precondition/readback outcomes observed across the
+    # shipped executors.  Publishing the code keeps every frontend actionable;
+    # arbitrary tool text still collapses to ``unspecified`` below.
+    "account_lockout_observed", "add_member_not_confirmed", "authenticated_not_admin",
+    "ca_artifact_baseline_occupied", "ca_artifact_baseline_unreadable",
+    "ca_credential_invalid", "ca_credential_not_pfx", "ca_credential_scope_mismatch",
+    "ca_credential_store_unavailable", "ca_credential_unresolved",
+    "ca_esc16_flag_unconfirmed", "ca_key_backup_unconfirmed",
+    "ca_publication_unconfirmed", "ca_template_already_enabled",
+    "client_auth_policy_absent", "computer_credential_required",
+    "domain_dump_not_confirmed", "esc14_baseline_changed",
+    "esc14_mapping_already_present", "esc14_mapping_unconfirmed",
+    "esc14_subject_baseline_changed", "esc14b_baseline_changed",
+    "esc14b_mail_unconfirmed", "force_change_password_not_confirmed",
+    "generic_all_not_confirmed", "gpo_abuse_not_confirmed",
+    "gpo_abuse_task_write_not_confirmed", "gpo_directory_baseline_ambiguous",
+    "gpo_task_baseline_ambiguous", "lsa_account_credential_not_recovered",
+    "new_ace_already_present", "nt_hash_login_not_confirmed",
+    "original_upn_unconfirmed_or_already_target", "pending_request_unconfirmed",
+    "pki_acl_grant_unconfirmed", "pki_dacl_control_unconfirmed",
+    "pki_dacl_unreadable", "pkinit_target_mapping_not_proved",
+    "preferred_backup_key_not_recovered", "rbcd_baseline_populated_or_unreadable",
+    "readback_hash_mismatch", "sam_hash_not_recovered",
+    "schannel_mapping_not_proved", "search_partial", "target_equals_source",
+    "target_mapping_unreadable", "target_not_principal", "target_not_user",
+    "targeted_kerberoast_not_confirmed", "template_snapshot_path_exists",
+    "terminal_fact_absent", "ticket_access_not_proved", "ticket_artifact_not_removed",
+    "unconstrained_service_binding_required", "upn_write_not_confirmed",
+    "victim_mail_already_matches", "victim_mail_unreadable",
+    "write_dacl_not_confirmed", "write_owner_not_confirmed",
+})
+_KNOWN_ERROR_VALUES = frozenset({
+    # SHARE-LOOT reports bounded/partial coverage without making the otherwise
+    # successful read-only proof fail. These are static engine-owned values,
+    # so publishing them is safe and materially more useful than "unspecified".
+    "partial:bounds_reached", "partial:deadline", "partial:share_cap",
+    "partial:subtree_denied", "inconclusive:not_a_mountpoint",
+    "inconclusive:mount_privilege_unavailable",
+    "inconclusive:smb_hash_mount_unsupported", "inconclusive:mount_unavailable",
+})
+_KNOWN_ADVISORY_TOKENS = frozenset({
+    "ca_db_revocation_followup", "generic_all_unconfirmed_attempting_anyway",
+    "irreversible", "no_linked_host_exercise_not_confirmed",
+    "original_owner_unknown_rollback_unverifiable", "rotate_credentials",
 })
 _GATE_CLASSIFIERS = frozenset({"not_required", "approved", "denied"})
 # Scalar identity fields safe to surface (operator-supplied, non-recovered).
@@ -43,8 +125,19 @@ _IDENTITY_ALLOW = ("host", "domain", "host_id", "name", "netbios_domain", "dc_ip
 
 
 def _error_code(value) -> str:
-    token = str(value).split(":", 1)[0].strip().lower()
+    normalized = str(value).strip().lower()
+    if normalized in _KNOWN_ERROR_VALUES:
+        return normalized
+    token = normalized.split(":", 1)[0]
     return token if token in _KNOWN_ERROR_TOKENS else "unspecified"
+
+
+def _advisory_code(value) -> str | None:
+    """Return a controlled advisory code without publishing receipt detail."""
+    parts = str(value).strip().lower().split(":", 2)
+    if len(parts) < 2 or parts[0] != "advisory":
+        return None
+    return parts[1] if parts[1] in _KNOWN_ADVISORY_TOKENS else "advisory"
 
 
 def _coerce_finding(target_or_finding: Any, technique: str,
@@ -93,11 +186,22 @@ def _build_config(runtime: Runtime, credential_ref: Optional[dict]):
             "(domain + dc_ip are required)")
     if not credential_ref:
         return base
-    allowed = {
-        "domain", "dc_ip", "username", "password", "nt_hash", "aes_key",
-        "kdc_host", "dns_server", "netbios_domain",
+    identity = {
+        "username", "password", "nt_hash", "aes_key", "use_kerberos_cache",
+        "local_auth_host", "local_auth_realm", "service_auth_host",
+        "service_auth_class",
     }
-    overrides = {k: v for k, v in credential_ref.items() if k in allowed and v is not None}
+    # Scope is bound before preparation by the one runtime factory. Never let a
+    # stale DC/domain hint saved on a credential override an explicit config or
+    # selected inventory target. Direct adapter callers can still fill a blank
+    # optional routing field from the credential reference.
+    routing = {"domain", "dc_ip", "kdc_host", "dns_server", "netbios_domain"}
+    overrides = {
+        key: value for key, value in credential_ref.items()
+        if value is not None and (
+            key in identity or (key in routing and not getattr(base, key, None))
+        )
+    }
     return dataclasses.replace(base, **overrides) if overrides else base
 
 
@@ -115,8 +219,12 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
     # -- describe (static / coarse) -----------------------------------------
     def describe(self) -> CapabilitySpec:
         ex = self._cls()
-        mutating = bool(getattr(ex, "mutating", False))
         destructive = bool(getattr(ex, "destructive", False))
+        # Executor internals may describe a destructive action as mutating too,
+        # but the public broker posture is an exclusive classification.  A
+        # destructive command must not simultaneously render as ordinary
+        # mutating work in web/CLI/TUI policy decisions.
+        mutating = bool(getattr(ex, "mutating", False)) and not destructive
         mode = "background" if self._technique in _BACKGROUND_TECHNIQUES else "sync"
         return CapabilitySpec(
             id=self.id,
@@ -153,6 +261,20 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
         output_dir = runtime.output_dir or getattr(config, "output_dir", Path("./validation-run"))
         ctx = ExecutorContext(config=config, runner=runner, authorizer=authorizer,
                               output_dir=output_dir)
+        if config.collect_creds:
+            from purplesploit.validation.credential_store import CredentialStore
+
+            store = CredentialStore.from_config(config)
+
+            def collect(capabilities):
+                try:
+                    store.upsert(capabilities)
+                except Exception as exc:
+                    # Persistence must never alter proof truth or reach a public
+                    # result; retain diagnostics only on the private context.
+                    ctx._private_errors.append(str(exc))
+
+            ctx.on_capabilities = collect
         finding = _coerce_finding(target_or_finding, self._technique,
                                   getattr(ex, "technique_class", ""))
 
@@ -225,6 +347,14 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
         gate = receipt.get("gate") if isinstance(receipt.get("gate"), dict) else {}
         steps = receipt.get("steps") if isinstance(receipt.get("steps"), list) else []
         errors = receipt.get("errors") if isinstance(receipt.get("errors"), list) else []
+        advisory_codes = [code for value in errors
+                          if (code := _advisory_code(value)) is not None]
+        error_codes = [_error_code(value) for value in errors
+                       if _advisory_code(value) is None]
+        if not composed.complete and not error_codes:
+            # An executor can express failure only through a failed step. Never
+            # publish an unexplained incomplete receipt to any surface.
+            error_codes = ["incomplete"]
         classifier = gate.get("classifier")
         return {
             "schema": "proof.v1",
@@ -240,5 +370,6 @@ class ExecutorCapabilityAdapter(CapabilityProvider):
             "target": {k: v for k, v in public_identity.items() if k in _IDENTITY_ALLOW},
             "step_count": len(steps),
             "steps_ok": [bool(s.get("ok")) for s in steps if isinstance(s, dict)],
-            "error_codes": [_error_code(e) for e in errors],
+            "error_codes": error_codes,
+            "advisory_codes": advisory_codes,
         }

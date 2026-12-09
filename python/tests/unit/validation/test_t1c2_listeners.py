@@ -477,6 +477,35 @@ def test_unconstrained_proved_shaped_receipt(tmp_path):
     assert not list(tmp_path.glob("unconstrained-*"))  # bearer cache removed
 
 
+def test_unconstrained_scopes_dcsync_when_full_dump_is_restricted(tmp_path):
+    class _FallbackRunner(_KeyRunner):
+        def __init__(self):
+            super().__init__({"klist": RunResult(0, stdout=_KLIST_DC_TGT)})
+            self.dumps = 0
+
+        def run(self, argv, *, env=None, timeout=None, cwd=None):
+            if Path(argv[0]).name == "impacket-secretsdump":
+                self.calls.append(list(argv))
+                self.dumps += 1
+                if self.dumps == 1:
+                    return RunResult(0, stdout="Policy SPN target name validation might be restricting full DRSUAPI dump")
+                return RunResult(0, stdout=_DCSYNC_OK)
+            return super().run(argv, env=env, timeout=timeout, cwd=cwd)
+
+    pm = _FakePM(reads=["[*] Got ticket for DC01$"],
+                 on_start=lambda _argv, cwd: _write_ccache(cwd, "dc01$"))
+    runner = _FallbackRunner()
+    receipt = get_executor("UNCONSTRAINED-DELEG").run(
+        _ctx(_unc_cfg(), runner, tmp_path, pm), _unconstrained_finding(),
+        overrides=_unc_overrides())
+    assert receipt["complete"] is True
+    dumps = [call for call in runner.calls
+             if Path(call[0]).name == "impacket-secretsdump"]
+    assert len(dumps) == 2
+    assert "-just-dc-user" not in dumps[0]
+    assert dumps[1][dumps[1].index("-just-dc-user") + 1] == "krbtgt"
+
+
 def test_unconstrained_no_tgt_is_inconclusive(tmp_path):
     cfg = _unc_cfg(host_aliases={"dc01.north.sevenkingdoms.local": {"host_id": "dc01"}},
                tool_timeout_s=0)

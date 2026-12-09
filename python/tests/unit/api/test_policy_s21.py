@@ -5,8 +5,11 @@ from fastapi.testclient import TestClient
 
 from purplesploit.core.framework import Framework
 from purplesploit.core.policy import PolicyEngine
+from purplesploit.registry import build_full_registry
 from purplesploit.services import PurpleSploitServices
 from purplesploit.services.api import create_app
+from purplesploit.services.broker import ExecutionBroker
+from purplesploit.services.registry_api import RegistrySurface
 
 
 def authorization(engagement_id, *, approval=False):
@@ -18,7 +21,7 @@ def authorization(engagement_id, *, approval=False):
         "starts_at": (now - timedelta(minutes=5)).isoformat(),
         "ends_at": (now + timedelta(hours=1)).isoformat(),
         "scope": {"include": ["192.0.2.0/24"], "exclude": ["192.0.2.99"]},
-        "allowed_risks": ["passive", "low", "medium"],
+        "allowed_risks": ["passive", "low", "medium", "critical"],
         "require_lockout_discovery": True,
     }
     if approval:
@@ -46,7 +49,12 @@ def test_strict_api_plans_and_dispatches_share_policy(tmp_path, monkeypatch):
         subprocess, "run",
         lambda argv, **kwargs: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "[-] invalid", ""),
     )
-    with TestClient(create_app(services)) as client:
+    app = create_app(services)
+    broker = ExecutionBroker(build_full_registry(framework), policy=services.policy)
+    app.state.registry_surface = RegistrySurface(
+        broker, framework, tmp_path / "websvc",
+    )
+    with TestClient(app) as client:
         engagement = client.post(
             "/api/v1/assessments", json={"name": "Authorized"}
         ).json()
@@ -54,7 +62,8 @@ def test_strict_api_plans_and_dispatches_share_policy(tmp_path, monkeypatch):
             "module_path": "network/nxc_rdp", "operation_name": "test-auth",
             "options": {"RHOST": "192.0.2.10"}, "engagement_id": engagement["id"],
         }
-        assert client.post("/api/v1/executions", json=request).status_code == 403
+        execute_request = {**request, "confirm_destructive": True}
+        assert client.post("/api/v1/executions", json=execute_request).status_code == 403
         configured = client.put(
             f"/api/v1/authorizations/{engagement['id']}",
             json=authorization(engagement["id"]),
@@ -62,11 +71,14 @@ def test_strict_api_plans_and_dispatches_share_policy(tmp_path, monkeypatch):
         assert configured.status_code == 200, configured.text
         plan = client.post("/api/v1/executions/plan", json=request).json()
         assert plan["allowed"] and plan["decision"] == "authorized"
-        assert client.post("/api/v1/executions", json=request).status_code == 200
+        assert client.post("/api/v1/executions", json=execute_request).status_code == 200
         assert len(calls) == 1
         request["options"]["RHOST"] = "192.0.2.99"
-        rejected = client.post("/api/v1/executions", json=request)
+        rejected = client.post(
+            "/api/v1/executions", json={**request, "confirm_destructive": True},
+        )
         assert rejected.status_code == 403 and len(calls) == 1
+    broker.release_all()
 
 
 def test_spray_requires_lockout_discovery_approval_and_cross_run_budget(tmp_path):

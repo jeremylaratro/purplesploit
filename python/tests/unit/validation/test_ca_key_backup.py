@@ -22,6 +22,7 @@ from purplesploit.validation.executors.base import (
     ExecutorContext,
     RunResult,
 )
+from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.findings import NormalizedFinding
 
 
@@ -156,3 +157,20 @@ def test_backup_pfx_hands_to_golden_cert_without_operator_file(tmp_path):
     assert runner.forge_ca_path not in public
     assert "fixture ticket bytes" not in public
     assert not runner.occupied
+
+
+def test_ca_backup_persists_signing_bundle_in_shared_store(tmp_path):
+    runner = _Runner(_pfx())
+    ctx = _context(tmp_path, runner)
+    store = CredentialStore(tmp_path / "creds.json")
+    ctx.config._credential_store = store
+    ctx.on_capabilities = store.upsert
+    edge = CAKeyBackupExecutor()
+    receipt = edge.run(
+        ctx, _finding(edge, {"ca_host": "198.51.100.20",
+                             "ca_config": "CAHOST\\Example-CA"})
+    )
+    assert receipt["complete"]
+    listed = store.list()
+    assert [(item["principal"], item["secret_type"], item["source_technique"])
+            for item in listed] == [("Example-CA", "pfx", "CA-KEY-BACKUP")]

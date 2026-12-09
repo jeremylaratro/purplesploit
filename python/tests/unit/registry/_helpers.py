@@ -375,7 +375,8 @@ class SliceEnumModule(BaseModule):
 
     def get_operations(self) -> List[Dict[str, Any]]:
         return [{"name": "Scan", "description": "deterministic scan",
-                 "handler": "op_scan", "subcategory": "enumeration"}]
+                 "handler": "op_scan", "subcategory": "enumeration",
+                 "optional": ["PORTS"]}]
 
     def op_scan(self) -> Dict[str, Any]:
         return {"success": True,

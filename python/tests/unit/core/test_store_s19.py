@@ -76,6 +76,28 @@ def test_assessments_and_findings_share_one_authority(tmp_path):
     assert assessments.get_engagement(created.id).to_dict() == created.to_dict()
 
 
+def test_findings_refresh_across_live_surface_processes_without_lost_deletes(tmp_path):
+    store_a = CanonicalStore(tmp_path / "canonical.db")
+    store_a.put_engagement("eng-1", engagement())
+    store_b = CanonicalStore(tmp_path / "canonical.db")
+    surface_a = CanonicalFindingsManager(store_a, default_engagement_id="eng-1")
+    surface_b = CanonicalFindingsManager(store_b, default_engagement_id="eng-1")
+
+    first = surface_a.create(
+        title="From web", severity=Severity.MEDIUM, description="first",
+        target="192.0.2.1", metadata={"engagement_id": "eng-1"},
+    )
+    assert surface_b.get(first.id) is not None
+    second = surface_b.create(
+        title="From TUI", severity=Severity.HIGH, description="second",
+        target="192.0.2.2", metadata={"engagement_id": "eng-1"},
+    )
+    assert {item.id for item in surface_a.list_findings()} == {first.id, second.id}
+
+    assert surface_a.delete(first.id) is True
+    assert {item.id for item in surface_b.list_findings()} == {second.id}
+
+
 def test_single_writer_and_transaction_rollback(tmp_path):
     store = CanonicalStore(tmp_path / "canonical.db")
     store.put_engagement("eng-1", engagement())

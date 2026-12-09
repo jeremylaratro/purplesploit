@@ -11,6 +11,7 @@ from purplesploit.registry import CapabilityRegistry
 from purplesploit.registry.schema import CanonicalParamSpec
 from purplesploit.registry.spec import CapabilitySpec, PreparedCapability, make_job_result
 from purplesploit.services.broker import ExecutionBroker, PublicJobResult
+from purplesploit.services.registry_runtime import parse_registry_config
 from purplesploit.validation.credential_store import CredentialStore
 from purplesploit.validation.executors.base import CAP_PASSWORD, Credential, SubprocessRunner
 
@@ -45,7 +46,7 @@ def live_framework(monkeypatch, tmp_path):
     # Preserve real discovery while keeping all framework state test-local.
     from purplesploit.core.framework import Framework
 
-    def create():
+    def create(**_kwargs):
         return Framework(db_path=str(tmp_path / "framework.db"),
                          plugins_dir=tmp_path / "plugins", plugin_config_dir=tmp_path / "config")
 
@@ -86,6 +87,13 @@ def test_catalog_filters_and_never_prepares(broker, capsys):
     assert capsys.readouterr().out == "No registry capabilities\n"
 
 
+def test_validation_catalog_alias_maps_to_technique_surface(broker, capsys):
+    broker.catalog.return_value = []
+    assert main(["registry", "list", "--surface", "validation"]) == 0
+    broker.catalog.assert_called_once_with("technique")
+    assert capsys.readouterr().out == "No registry capabilities\n"
+
+
 @pytest.mark.parametrize("cap_id,param,guide", [
     (CAP_ID, "scope", "docs/FLEET-PRIVESC-OPERATOR.md"),
     ("validation/SECRETS-SCAN", "transport", "docs/SECRETS-SCAN-OPERATOR.md"),
@@ -102,6 +110,25 @@ def test_real_explain_prints_bound_schema_and_metadata(monkeypatch, capsys, cap_
         assert output["operator_doc"] == guide
 
 
+def test_local_secrets_scan_does_not_require_ad_scope(live_framework, tmp_path, capsys):
+    scan_root = tmp_path / "scan-root"
+    scan_root.mkdir()
+    (scan_root / "readme.txt").write_text("ordinary fixture content\n")
+
+    assert main([
+        "registry", "run", "validation/SECRETS-SCAN",
+        "--yes", "--allow-destructive",
+        "--output", str(tmp_path / "output"),
+        "--param", "transport=local_path",
+        "--param", f"root={scan_root}",
+        "--param", "max_files=10",
+    ]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "complete"
+    assert result["result"]["transport"] == "local_path"
+
+
 def test_run_resolves_inline_credential_and_returns_only_public_json(broker, capsys):
     def run(*args, **kwargs):
         print(SECRET)
@@ -116,7 +143,8 @@ def test_run_resolves_inline_credential_and_returns_only_public_json(broker, cap
     assert call.args[0] == CAP_ID
     assert isinstance(call.args[1].command_runner, SubprocessRunner)
     assert call.kwargs == dict(target_or_finding=None,
-                               credential_ref={"username": "alice", "password": SECRET},
+                               credential_ref={"username": "alice", "password": SECRET,
+                                               "auth_scope": "domain"},
                                inputs={"scope": "192.0.2.1", "concurrency": "8"},
                                engagement_id="eng-1", approval_id="approval-1", confirm_destructive=True)
     assert broker.form.call_args.args[3] == call.kwargs["credential_ref"]
@@ -124,6 +152,50 @@ def test_run_resolves_inline_credential_and_returns_only_public_json(broker, cap
     assert json.loads(captured.out) == broker.run.return_value.to_dict()
     assert SECRET not in captured.out + captured.err
     broker.release.assert_called_once_with("public-job")
+
+
+def test_privesc_run_prints_canonical_verbose_findings(broker, tmp_path, capsys):
+    reference = tmp_path / "findings.json"
+    reference.write_text(json.dumps({
+        "capability_id": CAP_ID,
+        "classes": [{
+            "class_id": "fixture-class", "os": "linux",
+            "script": "sudo-enum.sh", "section": "sudo-l-no-password",
+            "severity": "critical", "affected_hosts": ["192.0.2.10"],
+            "occurrences": 1,
+        }],
+    }))
+    broker.run.return_value = PublicJobResult(
+        CAP_ID, "aranum", "complete", "public-job",
+        {"findings_ref": str(reference)},
+    )
+
+    assert main(["registry", "run", CAP_ID, "--yes", "--allow-destructive"]) == 0
+
+    finding = json.loads(capsys.readouterr().out)["result"]["findings"][0]
+    assert finding["check_title"].startswith("Sudo policy and GTFOBins exposure")
+    assert finding["verification"]["command"] == "bash ./sudo-enum.sh"
+    assert finding["observed_evidence"]["affected_hosts"] == ["192.0.2.10"]
+    assert finding["severity"] == "critical"
+    assert finding["confidence"] == "observed"
+    assert finding["remediation"] and finding["references"]
+
+
+def test_successful_module_status_returns_zero_and_output_path_is_absolute(broker, capsys):
+    broker.describe.return_value = spec("module/web/wfuzz#dir-fuzz", "module").to_dict()
+    broker.run.return_value = PublicJobResult(
+        "module/web/wfuzz#dir-fuzz", "module", "success", "module-job", {"count": 1}
+    )
+
+    assert main([
+        "registry", "run", "module/web/wfuzz#dir-fuzz",
+        "--output", "relative-output", "--yes",
+    ]) == 0
+
+    runtime = broker.run.call_args.args[1]
+    assert runtime.output_dir.is_absolute()
+    assert runtime.output_dir.name == "relative-output"
+    assert json.loads(capsys.readouterr().out)["status"] == "success"
 
 
 @pytest.mark.parametrize("path_flag", ["--output", "--cred-store-dir", "--cred-store-file"])
@@ -222,6 +294,43 @@ def test_module_target_and_validation_scope_reach_broker(broker):
     assert broker.run.call_args.kwargs["target_or_finding"] == "dc.lab.test"
 
 
+def test_typed_config_uses_the_shared_validation_runtime(broker):
+    broker.describe.return_value = spec(
+        "validation/SHARE-LOOT", "technique", technique="SHARE-LOOT"
+    ).to_dict()
+    assert main([
+        "registry", "run", "validation/SHARE-LOOT",
+        "--config", "domain=essos.local",
+        "--config", "dc_ip=192.168.56.12",
+        "--config", "authorized=true",
+        "--config", "share_protocol=smb",
+        "--config", "share_max_depth=3",
+        "--config", "extra_targets=192.168.56.22,192.168.56.23",
+    ]) == 0
+    runtime = broker.run.call_args.args[1]
+    assert runtime.validation_config.domain == "essos.local"
+    assert runtime.validation_config.dc_ip == "192.168.56.12"
+    assert runtime.validation_config.share_protocol == "smb"
+    assert runtime.validation_config.share_max_depth == 3
+    assert runtime.validation_config.extra_targets == ["192.168.56.22", "192.168.56.23"]
+    assert broker.run.call_args.kwargs["credential_ref"] == {
+        "domain": "essos.local", "dc_ip": "192.168.56.12", "dcip": "192.168.56.12",
+        "auth_scope": "domain",
+    }
+
+
+def test_config_parser_matches_http_types_and_rejects_secret_or_invalid_values():
+    assert parse_registry_config([
+        "authorized=false", "tool_timeout_s=41", "extra_targets=a,b",
+    ]) == {"authorized": False, "tool_timeout_s": 41, "extra_targets": ["a", "b"]}
+    with pytest.raises(Exception):
+        parse_registry_config([f"password={SECRET}"])
+    with pytest.raises(Exception):
+        parse_registry_config(["authorized=maybe"])
+    with pytest.raises(Exception):
+        parse_registry_config(["share_protocol=ftp"])
+
+
 class Provider:
     def __init__(self, surface="aranum", **metadata):
         self.spec = spec(surface=surface, **metadata)
@@ -283,10 +392,23 @@ def test_real_broker_enforced_policy_is_not_bypassed(monkeypatch, capsys):
 def test_composition_honors_policy_enforcement_environment(monkeypatch, enabled):
     monkeypatch.setenv("PURPLESPLOIT_ENFORCE_POLICY", enabled)
     broker, framework = registry_cli._build(CAP_ID)
-    assert broker.policy.enforce is True
-    assert framework is None
-    assert {CAP_ID, "validation/SECRETS-SCAN", "aranum/network-enum", "aranum/privesc-enum"} <= {
-        entry["id"] for entry in broker.catalog()}
+    try:
+        assert broker.policy.enforce is True
+        assert framework is not None
+        assert {CAP_ID, "validation/SECRETS-SCAN", "aranum/network-enum", "aranum/privesc-enum"} <= {
+            entry["id"] for entry in broker.catalog()}
+    finally:
+        framework.cleanup()
+
+
+def test_module_composition_honors_shared_data_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("PURPLESPLOIT_DATA_DIR", str(tmp_path))
+    broker, framework = registry_cli._build("module/recon/nmap_parser")
+    try:
+        assert framework.database.db_path == str(tmp_path / "framework.db")
+        assert broker.registry is not None
+    finally:
+        framework.cleanup()
 
 
 def test_real_broker_validates_inputs_without_echoing_values(monkeypatch, capsys):

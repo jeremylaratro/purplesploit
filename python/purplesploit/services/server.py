@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from purplesploit.ai import AdvisoryPolicy, provider_from_environment
+from purplesploit.core.database import canonical_data_dir, canonical_database_path
 from purplesploit.core.framework import Framework
 from purplesploit.core.policy import PolicyEngine
 from purplesploit.distributed.security import AgentMessageAuthenticator
@@ -36,7 +37,7 @@ def _mount_web_surfaces(app, framework, services, data_dir: Path, *,
     websvc_dir = Path(data_dir) / "websvc"
 
     # Validation engine surface (reuses the existing router + job model).
-    validation_service = ValidationService(websvc_dir)
+    validation_service = ValidationService(websvc_dir, framework=framework)
     app.include_router(create_validation_router(validation_service))
 
     # Registry-driven surface: ONE broker over BOTH worlds. Per the owner's
@@ -48,11 +49,12 @@ def _mount_web_surfaces(app, framework, services, data_dir: Path, *,
     registry = build_full_registry(framework)
     broker_policy = services.policy if enforce_policy else None
     broker = ExecutionBroker(registry, policy=broker_policy)
-    surface = RegistrySurface(broker, framework, websvc_dir)
+    surface = RegistrySurface(broker, framework, websvc_dir, services=services)
     app.include_router(create_registry_router(surface))
 
     app.state.registry = registry
     app.state.broker = broker
+    app.state.registry_surface = surface
     app.state.validation = validation_service
 
 
@@ -97,13 +99,13 @@ def build_application(
     :func:`purplesploit.services.security.resolve_insecure`) to run with no token /
     no Origin/CSRF guard. ``bind_host`` (default ``PURPLESPLOIT_HOST``) is accepted
     for Origin matching, which ignores the port."""
-    root = Path(data_dir or os.getenv("PURPLESPLOIT_DATA_DIR", ".data"))
+    root = canonical_data_dir(data_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     root.chmod(0o700)
 
     trust_dir = os.getenv("PURPLESPLOIT_PLUGIN_TRUST_DIR")
     framework = Framework(
-        db_path=str(root / "framework.db"),
+        db_path=str(canonical_database_path(data_dir)),
         plugins_dir=root / "plugins",
         plugin_config_dir=root / "plugin-state",
         plugin_manager_kwargs={
@@ -167,6 +169,12 @@ def build_application(
             allow_headers=["*"],
         )
     _mount_web_surfaces(app, framework, services, root, enforce_policy=bool(enforce_policy))
+    # The versioned operator inventory + unified console and the compatibility
+    # aliases share one runtime, Framework, database, and services object.
+    from purplesploit.services.portal_compat import mount_portal_compat
+    from purplesploit.services.operator_api import mount_operator_api
+    portal_runtime = mount_portal_compat(app, framework, services)
+    mount_operator_api(app, framework, services, portal_runtime)
     return app
 
 

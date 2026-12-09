@@ -349,6 +349,22 @@ class TestExternalToolModule:
 
         assert result is True
 
+    def test_check_tool_installed_uses_distribution_compatibility_name(self, test_external_module):
+        test_external_module.tool_name = "primary-tool"
+        test_external_module.tool_alternatives = ("compat-tool.py",)
+        with patch("shutil.which", side_effect=lambda name: (
+                "/opt/tools/compat-tool.py" if name == "compat-tool.py" else None)):
+            assert test_external_module.check_tool_installed() is True
+        assert test_external_module.tool_path == "/opt/tools/compat-tool.py"
+
+    def test_execute_command_replaces_primary_name_with_detected_path(self, test_external_module):
+        test_external_module.tool_name = "primary-tool"
+        test_external_module.tool_path = "/opt/tools/compat-tool.py"
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            test_external_module.execute_command(["primary-tool", "--version"])
+        assert mock_run.call_args.args[0] == ["/opt/tools/compat-tool.py", "--version"]
+
     def test_build_command(self, test_external_module):
         """Test build_command returns command string."""
         test_external_module.set_option("RHOST", "192.168.1.100")

@@ -7,6 +7,8 @@ via various methods (NXC, SSH, SMB, PSExec).
 
 import pytest
 from unittest.mock import MagicMock, patch, call
+import inspect
+import re
 import subprocess
 from typing import Dict, Any
 
@@ -73,6 +75,9 @@ class TestModuleOptions:
         assert "LOCAL_FILE" in options
         assert "EXECUTE" in options
         assert "TARGET_OS" in options
+        assert "SCRIPT_TYPE" not in options
+        assert "RPORT" not in options
+        assert "URL" not in options
 
     def test_rhost_required(self, script_module):
         """Test that RHOST is required."""
@@ -94,6 +99,18 @@ class TestModuleOptions:
         """Test setting an option."""
         script_module.set_option("RHOST", "10.10.10.10")
         assert script_module.get_option("RHOST") == "10.10.10.10"
+
+    def test_only_consumed_options_are_declared(self, script_module):
+        """Every field published to API/web/TUI must reach module behavior."""
+        expected = {
+            "RHOST", "USERNAME", "PASSWORD", "DOMAIN", "HASH", "SSH_KEY",
+            "LOCAL_FILE", "REMOTE_PATH", "EXECUTE", "EXEC_ARGS", "TARGET_OS",
+            "SAVE_OUTPUT", "OUTPUT_FILE",
+        }
+        assert set(script_module.options) == expected
+        source = inspect.getsource(type(script_module))
+        direct = set(re.findall(r'get_option\("([A-Z_]+)"\)', source))
+        assert expected == direct
 
 
 # =============================================================================
@@ -161,11 +178,10 @@ class TestDeployWinpeasNxc:
     def test_successful_deployment_with_password(self, configured_script_module):
         """Test successful deployment with password."""
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="Upload successful\nExecution successful",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file winpeas.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
 
             result = configured_script_module.deploy_winpeas_nxc()
             assert result["success"] is True
@@ -180,7 +196,10 @@ class TestDeployWinpeasNxc:
         script_module.set_option("LOCAL_FILE", "/path/to/winpeas.exe")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file winpeas.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
             result = script_module.deploy_winpeas_nxc()
             assert result["success"] is True
             # Verify hash was used in command
@@ -192,7 +211,10 @@ class TestDeployWinpeasNxc:
         configured_script_module.set_option("DOMAIN", "TESTDOMAIN")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file winpeas.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
             result = configured_script_module.deploy_winpeas_nxc()
             assert result["success"] is True
             # Verify domain was used
@@ -219,15 +241,29 @@ class TestDeployWinpeasNxc:
         configured_script_module.set_option("OUTPUT_FILE", str(output_file))
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="WinPEAS output here",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file winpeas.exe", stderr=""),
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] Executed command via wmiexec\nWinPEAS output here",
+                    stderr="",
+                ),
+            ]
 
             result = configured_script_module.deploy_winpeas_nxc()
             assert result["success"] is True
             assert output_file.exists()
+
+    def test_execution_failure_is_not_reported_as_success(self, configured_script_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file winpeas.exe", stderr=""),
+                MagicMock(returncode=5, stdout="Impacket banner", stderr="failed"),
+            ]
+            result = configured_script_module.deploy_winpeas_nxc()
+
+        assert result["success"] is False
+        assert result["stage"] == "launch"
 
 
 # =============================================================================
@@ -309,6 +345,33 @@ class TestDeployWinpeasPsexec:
             result = configured_script_module.deploy_winpeas_psexec()
             assert result["success"] is True
 
+    def test_psexec_hash_is_passed_as_separate_argv(self, script_module):
+        hash_value = "aad3b435b51404ee:8846f7eaee8fb117"
+        script_module.set_option("RHOST", "192.168.1.100")
+        script_module.set_option("USERNAME", "admin")
+        script_module.set_option("HASH", hash_value)
+        script_module.set_option("LOCAL_FILE", "/path/to/winpeas.exe")
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="done", stderr="")
+            result = script_module.deploy_winpeas_psexec()
+
+        assert result["success"] is True
+        argv = mock_run.call_args.args[0]
+        assert argv[1] == "admin@192.168.1.100"
+        assert argv[2:4] == ["-hashes", hash_value]
+        assert all(" -hashes " not in token for token in argv)
+
+    def test_psexec_banner_does_not_override_failure(self, configured_script_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=1,
+                stdout="Impacket v0.12 - STATUS_LOGON_FAILURE",
+                stderr="Access denied",
+            )
+            result = configured_script_module.deploy_winpeas_psexec()
+
+        assert result["success"] is False
+
 
 # =============================================================================
 # LinPEAS SSH Deployment Tests
@@ -334,11 +397,14 @@ class TestDeployLinpeasSsh:
         script_module.set_option("LOCAL_FILE", "/path/to/linpeas.sh")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="LinPEAS output",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file linpeas.sh", stderr=""),
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] Executed command\nLinPEAS output",
+                    stderr="",
+                ),
+            ]
 
             result = script_module.deploy_linpeas_ssh()
             assert result["success"] is False
@@ -410,15 +476,33 @@ class TestDeployLinpeasNxc:
         script_module.set_option("LOCAL_FILE", "/path/to/linpeas.sh")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="LinPEAS output",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file linpeas.sh", stderr=""),
+                MagicMock(
+                    returncode=0,
+                    stdout="[+] Executed command\nLinPEAS output",
+                    stderr="",
+                ),
+            ]
 
             result = script_module.deploy_linpeas_nxc()
             assert result["success"] is True
             assert result["method"] == "nxc_ssh"
+
+    def test_execution_failure_is_not_reported_as_success(self, script_module):
+        script_module.set_option("RHOST", "192.168.1.100")
+        script_module.set_option("USERNAME", "root")
+        script_module.set_option("PASSWORD", "toor")
+        script_module.set_option("LOCAL_FILE", "/path/to/linpeas.sh")
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file linpeas.sh", stderr=""),
+                MagicMock(returncode=1, stdout="", stderr="permission denied"),
+            ]
+            result = script_module.deploy_linpeas_nxc()
+
+        assert result["success"] is False
+        assert result["stage"] == "launch"
 
 
 # =============================================================================
@@ -433,11 +517,10 @@ class TestDeployScriptNxc:
         configured_script_module.set_option("TARGET_OS", "windows")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="Script output",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file script.ps1", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
 
             result = configured_script_module.deploy_script_nxc()
             assert result["success"] is True
@@ -452,11 +535,10 @@ class TestDeployScriptNxc:
         script_module.set_option("TARGET_OS", "linux")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="Script output",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file script.sh", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command", stderr=""),
+            ]
 
             result = script_module.deploy_script_nxc()
             assert result["success"] is True
@@ -469,7 +551,7 @@ class TestDeployScriptNxc:
         with patch('subprocess.run') as mock_run:
             mock_run.return_value = MagicMock(
                 returncode=0,
-                stdout="Upload complete",
+                stdout="[+] Created file script.ps1",
                 stderr=""
             )
 
@@ -483,14 +565,38 @@ class TestDeployScriptNxc:
         configured_script_module.set_option("EXEC_ARGS", "--verbose --scan-all")
 
         with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="Script output",
-                stderr=""
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file script.ps1", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
 
             result = configured_script_module.deploy_script_nxc()
             assert result["success"] is True
+
+    def test_execution_failure_is_not_reported_as_success(self, configured_script_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file script.ps1", stderr=""),
+                MagicMock(returncode=7, stdout="Impacket banner", stderr="failed"),
+            ]
+            result = configured_script_module.deploy_script_nxc()
+
+        assert result["success"] is False
+        assert result["stage"] == "launch"
+
+    def test_windows_custom_remote_path_reaches_upload_and_execution(self, configured_script_module):
+        configured_script_module.set_option("REMOTE_PATH", r"C:\Tools\audit.exe")
+        with patch('subprocess.run') as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="[+] Created file audit.exe", stderr=""),
+                MagicMock(returncode=0, stdout="[+] Executed command via wmiexec", stderr=""),
+            ]
+            result = configured_script_module.deploy_script_nxc()
+
+        assert result["success"] is True
+        assert result["remote_path"] == r"C:\Tools\audit.exe"
+        assert mock_run.call_args_list[0].args[0][-1] == r"Tools\audit.exe"
+        assert mock_run.call_args_list[1].args[0][-1] == r"C:\Tools\audit.exe"
 
 
 # =============================================================================
@@ -575,6 +681,17 @@ class TestDeployScriptSmb:
             assert result["success"] is True
             assert "not executed" in result["output"]
 
+    def test_custom_remote_path_reaches_smb_upload(self, configured_script_module):
+        configured_script_module.set_option("EXECUTE", False)
+        configured_script_module.set_option("REMOTE_PATH", r"C:\Tools\audit.exe")
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="putting file", stderr="")
+            result = configured_script_module.deploy_script_smb()
+
+        assert result["success"] is True
+        assert result["remote_path"] == r"C:\Tools\audit.exe"
+        assert r"Tools\audit.exe" in mock_run.call_args.args[0][-1]
+
 
 # =============================================================================
 # Helper Method Tests
@@ -646,6 +763,12 @@ class TestHelperMethods:
                 "C:\\Windows\\Temp\\script.exe", ""
             )
             assert result["success"] is True
+            argv = mock_run.call_args.args[0]
+            assert argv[1] == "admin@192.168.1.100"
+            assert argv[2:4] == [
+                "-hashes", "aad3b435b51404ee:8846f7eaee8fb117",
+            ]
+            assert all(" -hashes " not in token for token in argv)
 
     def test_execute_via_wmi_no_auth(self, configured_script_module):
         """Test WMI execution without auth."""
@@ -655,6 +778,20 @@ class TestHelperMethods:
         )
         assert result["success"] is False
         assert "PASSWORD or HASH" in result["error"]
+
+    def test_wmi_banner_does_not_override_failure(self, configured_script_module):
+        with patch('subprocess.run') as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=1,
+                stdout="Impacket v0.12 - STATUS_LOGON_FAILURE",
+                stderr="Access denied",
+            )
+            result = configured_script_module._execute_via_wmi(
+                "192.168.1.100", "admin", "password", "",
+                None, "C:\\Windows\\Temp\\script.exe", "",
+            )
+
+        assert result["success"] is False
 
 
 # =============================================================================

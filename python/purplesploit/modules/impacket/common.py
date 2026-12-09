@@ -26,6 +26,14 @@ class ImpacketAdapter(ExternalToolModule):
     emits = ()
     interactive = False
 
+    def _init_options(self):
+        super()._init_options()
+        # The supported Impacket entry points take their remote target as part
+        # of the identity argument.  None of them consumes BaseModule's generic
+        # URL or port fields.
+        self.options.pop("RPORT", None)
+        self.options.pop("URL", None)
+
     def build_command(self):
         return shlex.join(self.build_argv())
 
@@ -48,12 +56,14 @@ class ImpacketAdapter(ExternalToolModule):
 
     def get_operation_manifest(self):
         required = [key for key, value in self.options.items() if value.get("required")]
+        if self.interactive and "COMMAND" in self.options:
+            required.append("COMMAND")
         return [{
             "id": "run", "name": self.name, "description": self.description,
             "handler": self.run, "tool": self.tool_name,
             "requires": required,
             "optional": [key for key in self.options if key not in required],
-            "interactive": self.interactive and not bool(self.get_option("COMMAND")),
+            "interactive": self.interactive and "COMMAND" not in required,
             "background": False, "emits": list(self.emits),
             "supported_tool_versions": [],
             "tool_version_status": "Upstream CLI source checked; installed version unavailable",
