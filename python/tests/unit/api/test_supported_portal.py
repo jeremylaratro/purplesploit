@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 import pytest
 
+from purplesploit import __version__
 from purplesploit.services.server import build_application
 
 
@@ -21,7 +22,7 @@ def test_dashboard_dependencies_share_the_supported_backend(portal):
     assert portal.get("/api/docs").status_code == 200
     banner = portal.get("/api/banner")
     assert banner.status_code == 200
-    assert banner.json()["version"] == "8.2.0"
+    assert banner.json()["version"] == __version__
 
     for path in ("/api/targets", "/api/credentials", "/api/services", "/api/exploits"):
         response = portal.get(path)
@@ -67,7 +68,7 @@ def test_c2_rest_and_websocket_commands(portal):
         websocket.send_json({"command": "info"})
         result = websocket.receive_json()
         assert result["type"] == "output"
-        assert "Version:     8.2.0" in result["output"]
+        assert f"Version:     {__version__}" in result["output"]
 
 
 def test_static_shell_has_current_version_and_valid_docs_link(portal):

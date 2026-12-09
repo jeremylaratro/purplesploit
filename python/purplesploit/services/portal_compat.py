@@ -24,7 +24,8 @@ from purplesploit.ui.banner import show_banner
 
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
-_SECRET_OPTION = re.compile(r"pass|hash|token|secret|api[_-]?key|private[_-]?key", re.I)
+_SECRET_OPTION = re.compile(
+    r"pass|hash|token|secret|api[_-]?key|private[_-]?key|aes[_-]?key", re.I)
 _MAX_HISTORY = 1000
 
 
@@ -135,9 +136,20 @@ class PortalRuntime:
     def session_framework(self, session_id: str) -> Framework:
         self.session(session_id)
         if session_id not in self.frameworks:
+            # Per-session frameworks give module-state isolation, but they MUST inherit
+            # the supported app's plugin-security posture: a bare Framework() defaults to
+            # strict_security=False and would auto-import unsigned local plugins into the
+            # service process, bypassing the trust store the supported app enforces.
+            pm = getattr(self.framework, "plugin_manager", None)
             instance = Framework(
                 modules_path=self.framework.modules_path,
                 db_path=self.framework.database.db_path,
+                plugins_dir=getattr(pm, "plugins_dir", None),
+                plugin_config_dir=getattr(pm, "config_dir", None),
+                plugin_manager_kwargs={
+                    "strict_security": getattr(pm, "strict_security", False),
+                    "trust_store": getattr(pm, "trust_store", None),
+                } if pm is not None else None,
             )
             instance.discover_modules()
             self.frameworks[session_id] = instance
@@ -174,7 +186,10 @@ class PortalRuntime:
         result = {}
         for key, option in options.items():
             item = dict(option)
-            if _SECRET_OPTION.search(str(key)):
+            # Redact by option NAME (pass/hash/token/aes-key/...) OR when the option's
+            # own metadata declares it secret -- so a sensitive option is masked even if
+            # its name doesn't match the pattern.
+            if _SECRET_OPTION.search(str(key)) or item.get("secret") or item.get("sensitive"):
                 for field in ("value", "default"):
                     if item.get(field) not in (None, ""):
                         item[field] = "[redacted]"

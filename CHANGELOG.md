@@ -5,6 +5,12 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.1] - 2026-12-09
+
+### Security
+- **Console session frameworks now inherit the supported app's plugin-security posture.** `portal_compat.PortalRuntime.session_framework` built a bare `Framework()` (defaulting to `strict_security=False`, no trust store), so a console session could auto-import unsigned local plugins into the service process, bypassing the trust store the supported application enforces. Session frameworks now inherit `strict_security`, the trust store, and the plugin directories from the configured framework.
+- **AES keys no longer leak through the console.** The secret-option classifier omitted `AESKEY`/`AES_KEY` (a real Impacket option) and `safe_options` ignored explicit `secret`/`sensitive` option metadata, so an AES key set in a console session was echoed in `show options`, retained in history, and exposed via the console session JSON. The classifier now covers AES keys and honors explicit secret metadata, masking the value across show-options, history, and session serialization.
+
 ## [8.3.0] - 2026-12-09
 
 Web-console unification + live GOAD surface verification (builds on v8.2.0).
