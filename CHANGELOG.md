@@ -5,6 +5,25 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.2] - 2026-12-09
+
+### Security
+- **Exhaustive line-by-line review of the v8.3.0 merge fixed 10 of 12 HIGH findings.** Full
+  per-area review of the merged diff (`11cb1d3..c459f5c`) found and remediated: smbclient
+  (`REMOTE_PATH`) and PowerShell (`LIGOLO_SERVER`) command injection in the deploy modules;
+  recovered-secret leakage into history/reports (classifier now covers
+  `plaintext`/`hashes`/`sam_hashes`/`ntds_hashes`/`lsa_secrets`); report JSON exporting
+  credential bearer material (AES/ccache/PFX); `add_credential` erasing stored secrets with
+  `None` (now `COALESCE`); `creds add`/`clear` using a different store than runs (now the
+  canonical `framework.db`); a realm-inference merge that destroyed distinct credentials;
+  module-scaffold path traversal; a `0644`→`0600` TOCTOU on aranum evidence; the TUI web
+  launchers ignoring an explicit `PURPLESPLOIT_SECURE`; and a registry path leaking
+  background scans past timeout/cancel. See `docs/security/MERGE-REVIEW-REMEDIATION-09DEC2026.md`.
+- Three findings are deferred to focused follow-ups to avoid regressing tested behavior
+  (fleet per-candidate timeout budgeting; module background-job handle tracking; and
+  reconciling the `creds` CLI vs run store-selection models); one (ligolo `-ignore-cert`)
+  is accepted as standard lab usage. All tracked in the remediation doc.
+
 ## [8.3.1] - 2026-12-09
 
 ### Security

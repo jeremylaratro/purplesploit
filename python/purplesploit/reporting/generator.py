@@ -119,6 +119,22 @@ class ReportGenerator:
                     safe_credential = dict(credential)
                     safe_credential["has_password"] = bool(safe_credential.pop("password", None))
                     safe_credential["has_hash"] = bool(safe_credential.pop("hash", None))
+                    # Credential metadata holds bearer material (validation_materials:
+                    # AES keys, ccache, PFX, retained signing keys). Never export it to
+                    # report recipients -- summarize presence instead of the values.
+                    raw_meta = safe_credential.get("metadata")
+                    if isinstance(raw_meta, str):
+                        try:
+                            raw_meta = json.loads(raw_meta)
+                        except (ValueError, TypeError):
+                            raw_meta = None
+                    materials = raw_meta.get("validation_materials") if isinstance(raw_meta, dict) else None
+                    material_types = sorted({
+                        item.get("secret_type") for item in materials or []
+                        if isinstance(item, dict) and item.get("secret_type")
+                    }) if materials else []
+                    safe_credential["material_types"] = material_types
+                    safe_credential.pop("metadata", None)
                     credentials.append(safe_credential)
 
                 if findings is None and not selected:

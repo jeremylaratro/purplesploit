@@ -19,17 +19,21 @@ from cryptography.fernet import Fernet, InvalidToken
 
 
 SECRET_SCHEME = "secret://"
+# NOTE: also classifies recovered-secret COLLECTION names (plaintext, hashes,
+# sam_hashes, ntds_hashes, lsa_secrets) that credential-recovery modules emit in
+# their results -- these must be redacted out of history/reports/exports even
+# though they are outputs rather than input options.
 SECRET_KEY_PATTERN = re.compile(
-    r"(?:password|passwd|passphrase|token|secret|api[_-]?key|aes[_-]?key|"
+    r"(?:password|passwd|passphrase|plaintext|token|secrets?|api[_-]?key|aes[_-]?key|"
     r"private[_-]?key|client[_-]?secret|webhook(?:_url)?|authorization|"
-    r"cookies?|hash)$",
+    r"cookies?|hash(?:es)?)$",
     re.IGNORECASE,
 )
 
 SECRET_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)(password|passwd|passphrase|token|secret|api[_-]?key|aes[_-]?key|"
+    r"(?i)(password|passwd|passphrase|plaintext|token|secrets?|api[_-]?key|aes[_-]?key|"
     r"private[_-]?key|client[_-]?secret|webhook(?:_url)?|authorization|"
-    r"cookies?|(?:nt[_-]?)?hash)(\s*[:=]\s*)([^\s,;]+)"
+    r"cookies?|(?:nt[_-]?)?hash(?:es)?)(\s*[:=]\s*)([^\s,;]+)"
 )
 
 

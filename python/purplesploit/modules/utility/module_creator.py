@@ -537,14 +537,26 @@ class {class_name}(ExternalToolModule):
         try:
             # Get modules directory
             modules_dir = self._get_module_directory()
+
+            # Containment: CATEGORY and the derived module filename must be plain
+            # names, and the final path must resolve INSIDE the modules directory.
+            # Otherwise a traversing/absolute CATEGORY or MODULE_NAME (with OVERWRITE)
+            # could replace application files outside the modules tree.
+            import re as _re
+            filename = name.lower().replace(' ', '_') + '.py'
+            if not _re.fullmatch(r"[A-Za-z0-9_-]+", str(category)) or \
+                    not _re.fullmatch(r"[A-Za-z0-9_-]+", filename[:-3]):
+                return {"success": False,
+                        "error": "CATEGORY and MODULE_NAME must be plain names (letters, digits, '_' or '-')"}
             category_dir = modules_dir / category
+            filepath = category_dir / filename
+            root = modules_dir.resolve()
+            if root != filepath.resolve().parent.parent and root not in filepath.resolve().parents:
+                return {"success": False,
+                        "error": "refusing to write a module outside the modules directory"}
 
             # Create category directory if it doesn't exist
             category_dir.mkdir(exist_ok=True)
-
-            # Generate filename
-            filename = name.lower().replace(' ', '_') + '.py'
-            filepath = category_dir / filename
 
             # Check if file already exists
             if filepath.exists():

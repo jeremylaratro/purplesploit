@@ -41,9 +41,21 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import re
 import secrets
 import shutil
+
+
+def _write_private_0600(path, text: str) -> None:
+    """Write ``text`` to ``path`` created at mode 0600 (no world/group readable
+    window). Truncates an existing file and tightens its mode."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
 import sys
 import time
 from types import SimpleNamespace
@@ -1074,12 +1086,14 @@ class AranumPrivescEnumProvider(CapabilityProvider):
         try:
             with provider_guard("findings_write_error"):
                 findings_dir.mkdir(parents=True, exist_ok=True)
-                evidence_path.write_text(json.dumps(evidence_doc, indent=2) + "\n",
-                                         encoding="utf-8")
-                evidence_path.chmod(0o600)
+                # Create secret-bearing evidence at 0600 from the start: write_text
+                # would briefly create it world/group-readable (0644 under umask 022)
+                # before a later chmod, a TOCTOU window on a shared output location.
+                _write_private_0600(evidence_path,
+                                    json.dumps(evidence_doc, indent=2) + "\n")
                 evidence_wrote = True
-                findings_path.write_text(json.dumps(findings_doc, indent=2) + "\n",
-                                         encoding="utf-8")
+                _write_private_0600(findings_path,
+                                    json.dumps(findings_doc, indent=2) + "\n")
                 wrote = True
         except ProviderError:
             wrote = False   # keep the capability forgiving; never lose the public counts

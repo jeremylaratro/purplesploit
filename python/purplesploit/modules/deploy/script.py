@@ -806,13 +806,26 @@ class ScriptDeployModule(BaseModule):
 
     @staticmethod
     def _smb_upload_path(remote_path: str) -> str | None:
-        """Translate a C: path into the share-relative path NXC SMB expects."""
+        """Translate a C: path into the share-relative path NXC SMB expects.
+
+        The result is interpolated into smbclient's ``-c "put <local> <remote>"``
+        command string, whose interpreter treats ``;`` as a command separator and
+        ``!`` as a local-shell escape. Reject any path that is not a plain
+        backslash-separated Windows path of safe filename characters so a crafted
+        REMOTE_PATH cannot inject smbclient commands or local shell execution.
+        """
         match = re.fullmatch(r"[Cc]:[\\/](.+)", str(remote_path))
         if match:
-            return match.group(1).replace("/", "\\")
-        if re.match(r"^[A-Za-z]:", str(remote_path)):
+            candidate = match.group(1).replace("/", "\\")
+        elif re.match(r"^[A-Za-z]:", str(remote_path)):
             return None
-        return str(remote_path).lstrip("\\/").replace("/", "\\")
+        else:
+            candidate = str(remote_path).lstrip("\\/").replace("/", "\\")
+        # Safe: non-empty backslash-separated components of [A-Za-z0-9._-]; no spaces,
+        # quotes, or smbclient/shell metacharacters (; ! & | $ ` < > etc.).
+        if not re.fullmatch(r"[A-Za-z0-9._\\-]+", candidate) or ".." in candidate.split("\\"):
+            return None
+        return candidate
 
     @staticmethod
     def _impacket_tool(name: str) -> str | None:
