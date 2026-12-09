@@ -21,11 +21,12 @@ SECRETS-SCAN provider or establish remote access.
 
 ## Enable and invoke through the registry
 
-The deployment must opt in with `build_registry(...,
-include_secrets_scan=True)` or register `SecretsScanProvider` on its broker
-registry. The default loader, stock TUI, and stock web composition roots do
-not expose it in this checkout. This is an application integration setting;
-there is no CLI enablement flag.
+As of v8.2.0 the shared `build_full_registry()` factory enables the
+secrets-scan provider, so `validation/SECRETS-SCAN` is exposed **on every
+supported surface by default** — the CLI, TUI, and web all build through that
+factory over the one broker. (A custom composition root can still pass
+`include_secrets_scan=True` to `build_registry(...)` explicitly, but no opt-in
+is needed on the stock surfaces.)
 
 On a deployment that has enabled the provider, launch the unified web service
 for an isolated loopback lab:
@@ -85,11 +86,24 @@ registry run validation/SECRETS-SCAN
 
 Choose `manspider` in the prompted form. Unlike the SSH/WinRM readers, this
 backend falls back to `SubprocessRunner` if no command runner is injected.
-For schema discovery use the bound run form or web prepare response; TUI
-technique `explain` requires legacy metadata absent from this provider and
-cannot explain SECRETS-SCAN.
-The CLI `purplesploit-cli registry list/explain/run` family is not
-implemented in this checkout, and legacy `run` cannot dispatch this provider.
+
+The CLI registry family dispatches this provider too (v8.2.0+):
+
+```sh
+purplesploit-cli registry explain validation/SECRETS-SCAN
+purplesploit-cli registry run validation/SECRETS-SCAN \
+  --param transport=manspider --param target_host=<host> \
+  --domain <domain> --dc-ip <dc-ip> --as-cred <principal@domain> --output ./run
+```
+
+The capability inputs (`transport`, `target_host`, …) are bound parameters passed
+with repeatable `--param KEY=VALUE`; credentials come from `--as-cred` (or
+`--user`/`--password`), never a public parameter string.
+
+Use `registry explain` (CLI or the web prepare response / TUI bound run form)
+for schema discovery. The *validation* `run <TECHNIQUE> --explain` path still
+cannot describe SECRETS-SCAN — it requires legacy per-technique metadata this
+provider does not carry — so use the registry `explain`/bound form instead.
 See [SECRETS-SCAN](SECRETS-SCAN-OPERATOR.md) for the full surface caveats.
 
 ## Acquisition limits and detection
