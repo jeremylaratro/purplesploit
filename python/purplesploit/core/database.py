@@ -756,9 +756,17 @@ class Database:
                     existing["metadata"] if metadata is None else json.dumps(metadata)
                 )
                 cursor.execute(
-                    """UPDATE credentials SET account_ref = ?, username = ?, password = ?,
-                       scope = ?, domain = ?, local_host = ?, dcip = ?, dns = ?, hash = ?,
-                       hash_type = ?, name = ?, metadata = ? WHERE id = ?""",
+                    # COALESCE on secret/connection columns so a later low-detail
+                    # write (e.g. a username-only enumeration passing password/hash=None)
+                    # NEVER erases previously stored credential material for this identity.
+                    """UPDATE credentials SET account_ref = ?, username = ?,
+                       password = COALESCE(?, password),
+                       scope = ?, domain = ?, local_host = ?,
+                       dcip = COALESCE(?, dcip), dns = COALESCE(?, dns),
+                       hash = COALESCE(?, hash),
+                       hash_type = COALESCE(?, hash_type),
+                       name = COALESCE(?, name),
+                       metadata = ? WHERE id = ?""",
                     (
                         account_ref, username, password, scope, domain, local_host, dcip, dns,
                         hash_value, hash_type, name, metadata_value, existing["id"],

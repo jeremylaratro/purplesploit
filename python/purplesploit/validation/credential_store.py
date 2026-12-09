@@ -248,6 +248,17 @@ class FrameworkCredentialStore:
                 kept_by_identity[identity] = row
                 continue
 
+            # Two rows collapsed to one identity here only because a short domain was
+            # inferred (first DNS label) to be another domain's NetBIOS realm. If they
+            # carry CONFLICTING secret material they are almost certainly DISTINCT
+            # accounts, so merging-and-deleting one would lose or cross-contaminate
+            # credentials. Keep both rows untouched instead of the destructive merge.
+            def _conflict(a, b):
+                return bool(a) and bool(b) and a != b
+            if _conflict(kept.get("password"), row.get("password")) or \
+                    _conflict(kept.get("hash"), row.get("hash")):
+                continue
+
             updates = {
                 "password": kept.get("password") or row.get("password"),
                 "hash": kept.get("hash") or row.get("hash"),

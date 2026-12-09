@@ -668,7 +668,11 @@ class LigoloDeployModule(BaseModule):
         marker_name = f".ps-ligolo-{secrets.token_hex(6)}.pid"
         marker_path = f"C:\\Windows\\Temp\\{marker_name}"
         marker_share_path = f"\\Windows\\Temp\\{marker_name}"
-        command_line = f"{remote_path} {args}".strip()
+        # The command line is interpolated into a single-quoted PowerShell string;
+        # double any single quotes so a crafted LIGOLO_SERVER / args / remote_path
+        # cannot terminate the string and inject PowerShell (the WMI path already
+        # does this). Base64 EncodedCommand preserves the escaped content verbatim.
+        command_line = f"{remote_path} {args}".strip().replace("'", "''")
         script = (
             "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
             f"-Arguments @{{CommandLine='{command_line}'}};"

@@ -2046,10 +2046,15 @@ class CommandHandler:
                     # Run with error-only logging to suppress HTTP request logs
                     from purplesploit.services.server import build_application
                     local_bind = host in {"127.0.0.1", "localhost", "::1"}
+                    # Insecure-by-default on loopback (owner directive), but an
+                    # EXPLICIT PURPLESPLOIT_SECURE opt-in must not be ignored: when set,
+                    # run authenticated (build_application then requires the token).
+                    secure_requested = str(os.getenv("PURPLESPLOIT_SECURE", "")).strip().lower() \
+                        in {"1", "true", "yes", "on"}
                     application = build_application(
                         api_token=os.getenv("PURPLESPLOIT_API_TOKEN"),
                         bind_host=host,
-                        insecure=local_bind,
+                        insecure=local_bind and not secure_requested,
                     )
                     uvicorn.run(
                         application,
