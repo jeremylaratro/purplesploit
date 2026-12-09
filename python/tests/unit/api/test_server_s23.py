@@ -42,7 +42,7 @@ def test_readiness_authentication_strict_controls_and_support_bundle(tmp_path):
             names = set(archive.namelist())
             diagnostics = json.loads(archive.read("diagnostics.json"))
         assert names == {"diagnostics.json", "README.txt"}
-        assert diagnostics["purplesploit_version"] == __version__ == "8.3.0"
+        assert diagnostics["purplesploit_version"] == __version__ == "8.3.1"
         assert "targets" not in json.dumps(diagnostics).lower()
 
     assert app.state.services.framework.plugin_manager.strict_security is True
