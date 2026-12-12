@@ -118,7 +118,7 @@ fi
 if have nmap; then
     log "nmap smb-vuln-* scripts (slower; runs once across all hosts)"
     nmap -Pn $(nmap_bound_args) -p139,445 --script 'smb-vuln-*,smb-protocols,smb-security-mode,smb2-security-mode' \
-         -iL <(echo "$IPS") -oA "$OUT/nmap-smb-vuln" \
+         -iL "$(nmap_target_file "$OUT" "$IPS")" -oA "$OUT/nmap-smb-vuln" \
          >/dev/null 2>&1 || true
 fi
 

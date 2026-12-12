@@ -1,7 +1,7 @@
 {
   "schema_version": "1",
   "tool": "aranum",
-  "tool_version": "0.34.0",
+  "tool_version": "0.35.6",
   "dispatchers": [
     {
       "name": "activemq",
@@ -187,6 +187,16 @@
       ]
     },
     {
+      "name": "giop",
+      "script": "enum-giop.sh",
+      "alias_of": null,
+      "category": "giop",
+      "uses_credentials": false,
+      "tool_family": [
+        "openssl"
+      ]
+    },
+    {
       "name": "git",
       "script": "enum-git.sh",
       "alias_of": null,
@@ -280,6 +290,16 @@
       ]
     },
     {
+      "name": "irc",
+      "script": "enum-irc.sh",
+      "alias_of": null,
+      "category": "irc",
+      "uses_credentials": false,
+      "tool_family": [
+        "openssl"
+      ]
+    },
+    {
       "name": "jabber",
       "script": "enum-jabber.sh",
       "alias_of": null,
@@ -298,6 +318,16 @@
       "uses_credentials": false,
       "tool_family": [
         "nmap"
+      ]
+    },
+    {
+      "name": "jsonrpc",
+      "script": "enum-jsonrpc.sh",
+      "alias_of": null,
+      "category": "jsonrpc",
+      "uses_credentials": false,
+      "tool_family": [
+        "curl"
       ]
     },
     {
@@ -752,6 +782,17 @@
       ]
     },
     {
+      "name": "voisus",
+      "script": "enum-voisus.sh",
+      "alias_of": null,
+      "category": "voisus",
+      "uses_credentials": false,
+      "tool_family": [
+        "curl",
+        "samba"
+      ]
+    },
+    {
       "name": "winrm",
       "script": "enum-winrm.sh",
       "alias_of": null,
@@ -769,6 +810,16 @@
       "uses_credentials": false,
       "tool_family": [
         "nmap"
+      ]
+    },
+    {
+      "name": "xmlrpc",
+      "script": "enum-xmlrpc.sh",
+      "alias_of": null,
+      "category": "xmlrpc",
+      "uses_credentials": false,
+      "tool_family": [
+        "curl"
       ]
     },
     {

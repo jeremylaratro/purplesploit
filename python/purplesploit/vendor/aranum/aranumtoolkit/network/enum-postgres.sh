@@ -22,7 +22,7 @@ IPS=$(ips_only "$TARGETS")
 if have nmap; then
     log "nmap pgsql-info + pgsql-empty-password"
     nmap -Pn $(nmap_bound_args) -p5432 --script 'pgsql-info,pgsql-empty-password,pgsql-brute' \
-         -iL <(echo "$IPS") -oA "$OUT/nmap-pgsql" >/dev/null 2>&1 || true
+         -iL "$(nmap_target_file "$OUT" "$IPS")" -oA "$OUT/nmap-pgsql" >/dev/null 2>&1 || true
 fi
 
 # ---------- 2. trust-auth probe ----------

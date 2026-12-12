@@ -100,6 +100,13 @@ def test_runtime_code_has_no_fixed_lab_targets():
         r"srv0[1-9]|tywin|hodor)\b", re.I)
     offenders = []
     for path in root.rglob("*.py"):
+        # Skip the verbatim-vendored third-party tree (purplesploit/vendor/*): its
+        # content is governed upstream and copied byte-for-byte per VENDOR-SYNC.md
+        # (aranum uses generic GoT-themed example hostnames). This audit is for
+        # purplesploit's OWN runtime source; vendored code is covered by the
+        # aranum wheel-safety gate instead.
+        if "/vendor/" in str(path).replace("\\", "/"):
+            continue
         if fixed.search(path.read_text(encoding="utf-8")):
             offenders.append(str(path.relative_to(root)))
     assert not offenders, offenders

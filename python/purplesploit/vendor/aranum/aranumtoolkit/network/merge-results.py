@@ -15,6 +15,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import shutil
 import sys
 from collections import defaultdict
@@ -27,7 +28,10 @@ _SCHEMA_VERSION = "2"
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(
+        prog=os.environ.get("ARANUM_PROG") or "merge-results.py",
+        description=__doc__.splitlines()[0],
+    )
     p.add_argument("sources", nargs="+", help="Input aranum output directories")
     p.add_argument("-o", "--output", required=True, type=Path, help="Output directory")
     p.add_argument("--label", default="merged", help="Merged report label")

@@ -47,11 +47,31 @@
 # ---------------------------------------------------------------------------
 
 set -uo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LINENUM="$PROJECT_ROOT/standalones/linux/linenum-fast.sh"
 POSTURE="$PROJECT_ROOT/standalones/linux/host-posture.sh"
+HARVEST="$PROJECT_ROOT/aranumtoolkit/network/harvest.py"
+BATTERY_SCRIPTS=(
+    "$PROJECT_ROOT/standalones/linux/pwnkit-check.sh"
+    "$PROJECT_ROOT/standalones/linux/looney-check.sh"
+    "$PROJECT_ROOT/standalones/linux/overlayfs-check.sh"
+    "$PROJECT_ROOT/standalones/linux/capabilities-enum.sh"
+    "$PROJECT_ROOT/standalones/linux/writable-files.sh"
+    "$PROJECT_ROOT/standalones/linux/group-enum.sh"
+    "$PROJECT_ROOT/standalones/linux/sudo-enum.sh"
+    "$PROJECT_ROOT/standalones/linux/suid-gtfobins.sh"
+    "$PROJECT_ROOT/standalones/linux/cron-enum.sh"
+    "$PROJECT_ROOT/standalones/linux/apt-source-check.sh"
+    "$PROJECT_ROOT/standalones/linux/io-uring-check.sh"
+    "$PROJECT_ROOT/standalones/linux/container-detect.sh"
+    "$PROJECT_ROOT/standalones/linux/proc-hardening-check.sh"
+    "$PROJECT_ROOT/standalones/linux/creds-hunt.sh"
+    "$PROJECT_ROOT/standalones/linux/key-harvest.sh"
+    "$PROJECT_ROOT/standalones/passwords/password-scrape.sh"
+)
 
 # Source shared helpers (curl_ua, throttle_*, etc. — J.4 only needs throttle_*).
 # shellcheck source=_lib.sh
@@ -81,10 +101,11 @@ RETRY_BACKOFF=2
 # 0 = unlimited (legacy behaviour). Requires coreutils `timeout`.
 HOST_TIMEOUT=600
 WITH_POSTURE=0
+WITH_BATTERY=0
 
 usage() {
     cat <<EOF
-Usage: $0 (--targets <file> | --authorized-pairs <jsonl>) [-o <outdir>] [options]
+Usage: ${ARANUM_PROG:-$(basename "$0")} (--targets <file> | --authorized-pairs <jsonl>) [-o <outdir>] [options]
 
 Required:
   --targets FILE         one host per line. Format: 'host', 'user@host', or
@@ -130,16 +151,19 @@ Tuning:
                          POSTURE|<check>|<status>|<detail> lines) after
                          linenum-fast.sh in the same session; output stays in
                          linenum.txt. The combined payload is $OUTDIR/_payload.sh.
+  --with-battery         append the read-only Linux enumeration battery and
+                         harvest producers (default off). Structured harvest-1
+                         records are captured per host in _harvest.jsonl.
   --dry-run              print plan + effective env, don't connect
   --resume               skip hosts that have a .done marker from a prior run
 
   -h, --help             show this help
 
 Examples:
-  $0 --targets prod.txt -u jay -k ~/.ssh/id_rsa -o ./prod
-  $0 --targets lab.txt --user lab --pass 'Hunter2!' --throttle -o ./lab
-  $0 --targets dev.txt -P 8 --jump bastion.corp -o ./dev
-  $0 --targets prev.txt --resume -o ./prev    # continue an interrupted run
+  ${ARANUM_PROG:-$(basename "$0")} --targets prod.txt -u jay -k ~/.ssh/id_rsa -o ./prod
+  ${ARANUM_PROG:-$(basename "$0")} --targets lab.txt --user lab --pass 'Hunter2!' --throttle -o ./lab
+  ${ARANUM_PROG:-$(basename "$0")} --targets dev.txt -P 8 --jump bastion.corp -o ./dev
+  ${ARANUM_PROG:-$(basename "$0")} --targets prev.txt --resume -o ./prev    # continue an interrupted run
 
 Per-host status (in _summary.tsv / _meta.json):
   OK  AUTH_LOCKOUT  AUTH_FAIL  UNREACHABLE  TIMEOUT  HOST_TIMEOUT  REMOTE_ERR
@@ -175,6 +199,7 @@ while [ $# -gt 0 ]; do
         -P|--parallel)     PARALLEL="$2"; THROTTLE_EXPLICIT_PARALLEL=1; shift 2 ;;
         --throttle)        THROTTLE=1; shift ;;
         --with-posture)    WITH_POSTURE=1; shift ;;
+        --with-battery)    WITH_BATTERY=1; shift ;;
         --dry-run)         DRY_RUN=1; shift ;;
         --resume)          RESUME=1; shift ;;
         -h|--help)         usage; exit 0 ;;
@@ -192,6 +217,7 @@ fi
 [ -n "$AUTHORIZED_PAIRS" ] && [ ! -f "$AUTHORIZED_PAIRS" ] && { err "authorized-pairs file not found: $AUTHORIZED_PAIRS"; exit 2; }
 [ ! -r "$LINENUM" ] && { err "linenum-fast.sh missing or unreadable: $LINENUM"; exit 2; }
 [ "$WITH_POSTURE" = 1 ] && [ ! -r "$POSTURE" ] && { err "host-posture.sh missing or unreadable: $POSTURE"; exit 2; }
+[ "$WITH_BATTERY" = 1 ] && [ ! -r "$HARVEST" ] && { err "harvest.py missing or unreadable: $HARVEST"; exit 2; }
 have python3 || { err "python3 is required for safe metadata serialization"; exit 2; }
 
 # Resource-cap parallelism — protects local fd limits / process table at scale.
@@ -228,6 +254,7 @@ fi
 
 mkdir -p "$OUTDIR" || { err "cannot create output directory: $OUTDIR"; exit 2; }
 [ -d "$OUTDIR" ] || { err "output path is not a directory: $OUTDIR"; exit 2; }
+chmod 700 "$OUTDIR" || { err "cannot secure output directory: $OUTDIR"; exit 2; }
 
 # ssh-key-triage handoff normalization. Validate every JSONL row before any
 # endpoint consumer sees it, then encode free-form strings so xargs transports
@@ -306,16 +333,65 @@ run_log "linenum=$LINENUM ($(wc -l < "$LINENUM") lines)"
 # privesc body runs in a subshell with stdin closed, so bash reads the whole
 # block before running it: no command inside can consume the rest of the
 # stream, and an exit inside it cannot skip the posture collector after it.
+append_battery_segment() {
+    local script="$1" name
+    name="$(basename "$script" .sh)"
+    if [ ! -r "$script" ]; then
+        printf '[?] battery segment missing/unreadable; skipping: %s\n' "$script" >&2
+        run_log "battery-skip: missing=$script"
+        return 0
+    fi
+    printf '\n# >>> aranum battery segment: %s\n(\n' "$name"
+    case "$name" in
+        creds-hunt|key-harvest)
+            [ "$name" = creds-hunt ] && printf 'set -- --battery-safe\n' || printf 'set --\n'
+            printf 'exec 3>&2\nexport ARANUM_HARVEST_FD=3\nexport ARANUM_HARVEST_PREFIX="%s"\nexport ARANUM_SOURCE_HOST="${ARANUM_SOURCE_HOST:-$(hostname 2>/dev/null || printf unknown)}"\n' "$HARVEST_TAG"
+            ;;
+        password-scrape)
+            printf 'set -- --battery-safe --history --context --no-summary\nexec 3>&2\nexport ARANUM_HARVEST_FD=3\nexport ARANUM_HARVEST_PREFIX="%s"\nexport ARANUM_SOURCE_HOST="${ARANUM_SOURCE_HOST:-$(hostname 2>/dev/null || printf unknown)}"\n' "$HARVEST_TAG"
+            ;;
+    esac
+    cat -- "$script"
+    printf '\n) </dev/null\n# <<< aranum battery segment: %s\n' "$name"
+    run_log "battery-add: $name"
+}
+
 PAYLOAD="$LINENUM"
-if [ "$WITH_POSTURE" = 1 ]; then
+HARVEST_TAG=""
+if [ "$WITH_BATTERY" = 1 ]; then
+    HARVEST_TAG="ARANUM-HARVEST-$(python3 -c 'import secrets; print(secrets.token_hex(24))'):"
+fi
+if [ "$WITH_POSTURE" = 1 ] || [ "$WITH_BATTERY" = 1 ]; then
     PAYLOAD="$OUTDIR/_payload.sh"
     {
         printf '(\n'
         cat -- "$LINENUM"
         printf '\n) </dev/null\n'
-        cat -- "$POSTURE"
+        if [ "$WITH_POSTURE" = 1 ]; then
+            cat -- "$POSTURE"
+        fi
+        if [ "$WITH_BATTERY" = 1 ]; then
+            for battery_script in "${BATTERY_SCRIPTS[@]}"; do
+                append_battery_segment "$battery_script"
+            done
+        fi
+        # The composed payload's exit status must reflect that the posture/battery
+        # payload RAN to completion (code execution succeeded) — not any collector's
+        # own exit code. (Applies to both compositions; posture already exits 0, so
+        # this is the robust, consistent "ran to completion" contract.)
+        # Several standalone collectors signal findings through their exit status
+        # (e.g. password-scrape exits 1 when it scrapes any secret); as the last
+        # command in the payload that would otherwise become the whole payload's
+        # rc, which the SSH transport classifies REMOTE_ERR and sweep then treats
+        # as NOT owned (OWNED_OUTCOMES={"OK"}) — so a Linux host with any findable
+        # secret would never be owned under --propagate --with-battery. Findings
+        # live in the per-collector output and the harvest FD, never the rc, so
+        # force a clean completion status. A genuine mid-payload crash still leaves
+        # a non-zero rc because this line is never reached. See REVIEW-020 follow-up.
+        printf '\nexit 0\n'
     } > "$PAYLOAD" || { err "cannot write payload: $PAYLOAD"; exit 2; }
-    run_log "with-posture: payload=$PAYLOAD ($(wc -l < "$PAYLOAD") lines)"
+    [ "$WITH_POSTURE" = 1 ] && run_log "with-posture: payload=$PAYLOAD ($(wc -l < "$PAYLOAD") lines)"
+    [ "$WITH_BATTERY" = 1 ] && run_log "with-battery: payload=$PAYLOAD ($(wc -l < "$PAYLOAD") lines)"
 fi
 
 # Copy the input list to the output dir for audit
@@ -461,6 +537,7 @@ obj = {
     "host": host,
     "user": user,
     "port": int(port),
+    "transport": "ssh",
     "rc": int(rc),
     "status": status,
     "fail_reason": fail_reason,
@@ -586,6 +663,14 @@ if [ "$RESUME" = 1 ]; then
     done < "$ENDPOINTS_TSV"
 fi
 
+# Split tagged producer records out of the separately captured SSH stderr
+# channel. The tag separates and contains records; it is not a trust signal,
+# because a hostile target can read and reproduce its remote payload.
+extract_harvest_stream() {
+    local source="$1" destination="$2" source_host="$3"
+    python3 "$HARVEST" split "$source" "$destination" "$HARVEST_TAG" "$source_host"
+}
+
 # ---------- per-host execution ----------
 run_one_host() {
     local spec="$1"
@@ -599,6 +684,7 @@ run_one_host() {
     local endpoint_id="${artifact_id:-$(endpoint_key "$user" "$host" "$port")}"
     local hdir="$OUTDIR/$endpoint_id"
     mkdir -p "$hdir"
+    chmod 700 "$hdir" || { err "cannot secure host output directory: $hdir"; return 1; }
 
     if [ "$RESUME" = 1 ] && [ -e "$hdir/.done" ]; then
         run_log "resume-skip: $user@$host:$port identity=$endpoint_id (prior rc=0)"
@@ -657,6 +743,25 @@ run_one_host() {
         break
     done
 
+    if [ "$WITH_BATTERY" = 1 ]; then
+        extract_harvest_stream "$hdir/linenum.err" "$hdir/_harvest.jsonl" "$host" || {
+            err "failed to capture harvest stream for $user@$host:$port"
+            run_log "harvest-drop: extraction failed for $user@$host:$port"
+            # Fail closed: never preserve raw producer-channel bytes after a
+            # splitter failure. The operator-side log above records the event.
+            rm -f -- "$hdir/linenum.err" || {
+                run_log "harvest-drop-error: cannot clear $hdir/linenum.err"
+                return 1
+            }
+            if [ -e "$hdir/_harvest.jsonl" ] || [ -L "$hdir/_harvest.jsonl" ]; then
+                rm -f -- "$hdir/_harvest.jsonl" || {
+                    run_log "harvest-drop-error: cannot clear $hdir/_harvest.jsonl"
+                    return 1
+                }
+            fi
+        }
+    fi
+
     t1=$(date +%s); elapsed=$((t1 - t0))
     run_log "end: $user@$host:$port rc=$rc status=$status elapsed=${elapsed}s attempts=$attempt"
 
@@ -687,11 +792,12 @@ run_one_host() {
 # Subshell exports — xargs spawns one bash per host, so functions + state must
 # travel through env. The EXTRA_SSH_OPTS array is persisted to $SSH_EXTRA_FILE
 # above and read on demand inside ssh_base_args.
-export -f run_one_host parse_spec safe_component endpoint_key ssh_base_args auth_mode classify_status write_meta_json run_log
+export -f run_one_host parse_spec safe_component endpoint_key ssh_base_args auth_mode classify_status write_meta_json run_log extract_harvest_stream
 export -f have log hit miss err
-export RUN_LOG OUTDIR LINENUM PAYLOAD RESUME DRY_RUN SSH_USER SSH_KEY SSH_PASS SSH_PORT
+export RUN_LOG OUTDIR LINENUM PAYLOAD HARVEST HARVEST_TAG RESUME DRY_RUN SSH_USER SSH_KEY SSH_PASS SSH_PORT
 export CONNECT_TIMEOUT KNOWN_HOSTS SSH_EXTRA_FILE ENUM_THROTTLE ENUM_THROTTLE_DELAY
 export RETRIES RETRY_BACKOFF HOST_TIMEOUT
+export WITH_BATTERY
 
 # ---------- preflight (ADR-006 D1a-3) ----------
 # Auth-probe the first non-comment host before burning the whole list. On
@@ -749,6 +855,15 @@ fi
 dispatch_rc=0
 grep -vE '^\s*(#|$)' "$DISPATCH_TARGETS" | xargs -d '\n' -I{} -P"$PARALLEL" \
     bash -c 'run_one_host "$@"' _ {} || dispatch_rc=$?
+
+# Direct --with-battery invocation owns containment too; callers do not need to
+# be sweep/local-enum for evidence storage and redaction to happen before exit.
+if [ "$WITH_BATTERY" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+    if ! python3 "$HARVEST" promote "$OUTDIR"; then
+        err "credential evidence storage/redaction failed"
+        exit 1
+    fi
+fi
 
 # ---------- post-run summary ----------
 ok=0; fail=0; skip=0

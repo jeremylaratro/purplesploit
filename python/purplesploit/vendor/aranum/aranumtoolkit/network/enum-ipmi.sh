@@ -21,7 +21,7 @@ if have nmap; then
     log "nmap ipmi-version + ipmi-cipher-zero + ipmi-brute"
     nmap -Pn $(nmap_bound_args) -sU -p623 \
          --script 'ipmi-version,ipmi-cipher-zero,ipmi-brute' \
-         -iL <(echo "$IPS") -oA "$OUT/nmap-ipmi" >/dev/null 2>&1 || true
+         -iL "$(nmap_target_file "$OUT" "$IPS")" -oA "$OUT/nmap-ipmi" >/dev/null 2>&1 || true
 
     # Parse cipher-zero hits — these are CRITICAL
     if [ -f "$OUT/nmap-ipmi.nmap" ]; then

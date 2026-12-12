@@ -44,14 +44,17 @@ while read -r target; do
     # ---------- _all_dbs / _users / _config (admin-only normally) ----------
     for ep in _all_dbs _users/_all_docs _config _membership _node/_local/_config; do
         safe=$(echo "$ep" | sed 's|/|_|g')
-        code=$(curl -ksI "${AUTH[@]}" --connect-timeout 5 --max-time 10 \
-                    -o /dev/null -w '%{http_code}' "$base/$ep" 2>/dev/null)
+        # GET, not HEAD: CouchDB list/config endpoints (_all_dbs, _config, …) may
+        # return non-200 for HEAD while GET succeeds, so a HEAD status-gate would
+        # miss the admin-party UNAUTH finding. One GET captures the status + body.
+        code=$(curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 \
+                    -o "$out_dir/${safe}.json" -w '%{http_code}' "$base/$ep" 2>/dev/null)
         if [ "$code" = "200" ]; then
-            curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 \
-                "$base/$ep" > "$out_dir/${safe}.json" 2>/dev/null || true
             if [ -z "${ENUM_USER:-}" ]; then
                 hit "UNAUTH $base/$ep returned 200 (admin party mode = pre-1.x or CVE-2017-12635 admin-create succeeded)"
             fi
+        else
+            rm -f "$out_dir/${safe}.json"
         fi
     done
 

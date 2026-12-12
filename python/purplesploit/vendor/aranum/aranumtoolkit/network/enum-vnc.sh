@@ -16,7 +16,7 @@ if have nmap; then
     log "nmap vnc-info + vnc-title + realvnc-auth-bypass"
     nmap -Pn -p5800,5900,5901,5902 \
          --script 'vnc-info,vnc-title,realvnc-auth-bypass' \
-         -iL <(echo "$IPS") -oA "$OUT/nmap-vnc" >/dev/null 2>&1 || true
+         -iL "$(nmap_target_file "$OUT" "$IPS")" -oA "$OUT/nmap-vnc" >/dev/null 2>&1 || true
 
     # realvnc-auth-bypass = CVE-2006-2369 — surface separately
     if [ -f "$OUT/nmap-vnc.nmap" ] && grep -q 'realvnc-auth-bypass' "$OUT/nmap-vnc.nmap"; then

@@ -72,7 +72,7 @@ BULK_WINDOWS="$(_resolve_tool bulk-enum-windows.py "$SCRIPT_DIR/bulk-enum-window
 
 usage() {
     cat <<EOF
-Usage: $0 (--targets FILE | --nmap FILE | --nxc FILE|-) --output DIR [options]
+Usage: ${ARANUM_PROG:-$(basename "$0")} (--targets FILE | --nmap FILE | --nxc FILE|-) --output DIR [options]
 
 Input (exactly one; --nxc - or a bare pipe reads stdin):
   --targets FILE     host / user@host / host:port / user@host:port per line
@@ -94,9 +94,9 @@ used for this script's own ambiguous-banner auth probe):
   -h, --help
 
 Examples:
-  $0 --targets hosts.txt -o ./triage -u jay -k ~/.ssh/id_ed25519
-  $0 --nmap scan.xml -o ./triage --dry-run
-  nxc ssh targets.txt -u a -p b | $0 -o ./triage -u a --pass b
+  ${ARANUM_PROG:-$(basename "$0")} --targets hosts.txt -o ./triage -u jay -k ~/.ssh/id_ed25519
+  ${ARANUM_PROG:-$(basename "$0")} --nmap scan.xml -o ./triage --dry-run
+  nxc ssh targets.txt -u a -p b | ${ARANUM_PROG:-$(basename "$0")} -o ./triage -u a --pass b
 EOF
 }
 

@@ -552,7 +552,7 @@ def write_outputs(outdir: Path, doc: dict) -> None:
 # ================================================================== cli
 def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        prog="ssh-key-triage.py",
+        prog=os.environ.get("ARANUM_PROG") or "ssh-key-triage.py",
         description="Inventory unknown SSH keys and matrix-probe them "
         "(publickey-only, non-destructive) against authorized hosts.",
     )

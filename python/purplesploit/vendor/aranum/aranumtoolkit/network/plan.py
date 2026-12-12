@@ -557,7 +557,10 @@ def _build_guidance(
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Build an operator plan from nmap output.")
+    p = argparse.ArgumentParser(
+        prog=os.environ.get("ARANUM_PROG") or "plan.py",
+        description="Build an operator plan from nmap output.",
+    )
     p.add_argument("input", nargs="?", help="Nmap output file (.xml/.gnmap/.nmap)")
     p.add_argument("-i", "--input", dest="input_opt", help="Nmap output file (.xml/.gnmap/.nmap)")
     p.add_argument("--output", "-o", default="plan-out", help="Directory for plan.json / queue.jsonl / guidance.json")
@@ -579,12 +582,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--service-metadata",
         default=str(SERVICE_METADATA_PATH),
-        help=f"Path to service metadata JSON (default: {SERVICE_METADATA_PATH})",
+        help="Path to service metadata JSON "
+             "(default: aranumtoolkit/network/service-metadata.json)",
     )
     p.add_argument(
         "--engagement-profiles",
         default=str(ENGAGEMENT_PROFILE_PATH),
-        help=f"Path to engagement profile JSON (default: {ENGAGEMENT_PROFILE_PATH})",
+        help="Path to engagement profile JSON "
+             "(default: aranumtoolkit/network/engagement-profiles.json)",
     )
 
     args = p.parse_args(argv)

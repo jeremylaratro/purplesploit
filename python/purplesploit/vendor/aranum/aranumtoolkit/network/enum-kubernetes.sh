@@ -57,13 +57,35 @@ while read -r target; do
     esac
 
     base="${scheme}://${h}:${port}"
+    # Track whether a 401 response carried a kubernetes-apiserver-shaped body.
+    # A secure-by-default apiserver (RBAC blocks system:anonymous) answers
+    # /version with HTTP 401 and a `kind:Status, apiVersion:v1, reason:Unauthorized`
+    # body — that is itself a definitive fingerprint, even though it is not
+    # an anonymous-access finding. Record a service-detection hit for it.
+    kube_401_detected=0
     for ep in "${endpoints[@]}"; do
         safe=$(echo "$ep" | sed 's|[/?&=]|_|g')
-        code=$(curl -ksI "${AUTH[@]}" --connect-timeout 5 --max-time 10 \
-                    -o /dev/null -w '%{http_code}' "$base/$ep" 2>/dev/null)
-        [ "$code" = "000" ] && continue
-        curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 "$base/$ep" \
-            > "$out_dir/${safe}.json" 2>/dev/null || true
+        # GET, not HEAD: the kube-apiserver / kubelet REST APIs return 405 (or 401)
+        # for HEAD, so a HEAD status-gate would miss the anonymous-access findings
+        # below (code never equals 200). One GET captures the status and the body.
+        code=$(curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 \
+                    -o "$out_dir/${safe}.json" -w '%{http_code}' "$base/$ep" 2>/dev/null)
+
+        # Kubernetes apiserver fingerprint even on 401: body is a Status
+        # object with "kind":"Status", "apiVersion":"v1" and a 401 code.
+        # k3s pretty-prints with whitespace ("kind": "Status"); match both.
+        if [ "$code" = "401" ] \
+           && grep -qE '"kind" *: *"Status"' "$out_dir/${safe}.json" 2>/dev/null \
+           && grep -qE '"apiVersion" *: *"v1"' "$out_dir/${safe}.json" 2>/dev/null; then
+            kube_401_detected=1
+        fi
+
+        # Findings below require an exact :200; drop every other response body so a
+        # non-200 artifact is not left behind.
+        if [ "$code" != "200" ]; then
+            rm -f "$out_dir/${safe}.json"
+            continue
+        fi
 
         case "$port:$code" in
             "8080:200")
@@ -78,6 +100,13 @@ while read -r target; do
                 hit "deprecated read-only kubelet $base/$ep returned 200" ;;
         esac
     done
+
+    # Emit a service-detection hit when 401 fingerprinted the apiserver but
+    # no 200-level anonymous-access finding fired. A secure-by-default
+    # cluster is still worth reporting as a reached apiserver.
+    if [ "$kube_401_detected" = "1" ] && [ "$port" = "6443" ]; then
+        hit "Kubernetes apiserver detected: $base — auth required (HTTP 401 Status body)"
+    fi
 
     # Quick version banner
     if [ -s "$out_dir/version.json" ] && grep -q '"gitVersion"' "$out_dir/version.json" 2>/dev/null; then

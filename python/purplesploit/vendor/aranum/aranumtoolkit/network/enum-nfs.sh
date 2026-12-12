@@ -34,7 +34,7 @@ fi
 if have nmap; then
     log "nmap rpcinfo / nfs-showmount / nfs-ls"
     nmap -Pn $(nmap_bound_args) -p111,2049 --script 'rpcinfo,nfs-showmount,nfs-ls,nfs-statfs' \
-        -iL <(echo "$IPS") -oA "$OUT/nmap-nfs" >/dev/null 2>&1 || true
+        -iL "$(nmap_target_file "$OUT" "$IPS")" -oA "$OUT/nmap-nfs" >/dev/null 2>&1 || true
 fi
 
 # Hint for exploitation

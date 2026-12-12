@@ -42,12 +42,17 @@ PLAN_ONLY=0
 PHASE_FILTER=""
 QUEUE_FILE=""
 SKIP_LOW_PRIORITY=""
+# PLAN-004 Workstream B — interactive run-status UX.
+# INTERACTIVE enables the /dev/tty reader (Enter → status, s → skip
+# current task). STATUS_WRITE_ALWAYS forces the status file on even
+# when interactive mode is off (programmatic consumers / telemetry).
+INTERACTIVE=0
 # E4 — opt-in aggressive UDP services accumulator (space-separated)
 AGGRESSIVE_ENABLED=""
 
 usage() {
     cat <<EOF
-Usage: $0 -i <nmap-output> [-o <outdir>] [options]
+Usage: ${ARANUM_PROG:-$(basename "$0")} -i <nmap-output> [-o <outdir>] [options]
 
 Required:
   -i, --input         nmap output file (.xml | .gnmap | .nmap)
@@ -99,6 +104,16 @@ Tuning:
                       its exact endpoint, phase, protocol, risk, and priority
   --skip-low-priority N
                       with --profile/--phase/--queue, skip planner items below N
+  --interactive       enable keyboard status/skip UX during a live run
+                      (requires a controlling TTY). While dispatching:
+                        <Enter>  — print the current task to stderr
+                        s        — skip current task on next transition
+                        q        — stop the reader (dispatch continues)
+                        h        — print the keybinding help
+                      Writes a machine-readable snapshot to
+                      <output>/.aranum-status.json after every task
+                      transition — pair with your own watcher by
+                      exporting STATUS_WRITE_ALWAYS=1 instead.
 
 Opt-in aggressive probes (E4 — disabled by default):
   --ike               enable enum-ike.sh (UDP 500 — IKEv1 main-mode probe).
@@ -123,11 +138,11 @@ Opt-in aggressive probes (E4 — disabled by default):
   -h, --help          show this help
 
 Examples:
-  $0 -i scan.xml -o /tmp/enum -u 'CORP\\jay' -p 'Hunter2!' -d CORP.LOCAL --dc-ip 10.0.0.1
-  $0 -i scan.gnmap --only smb,winrm
-  $0 -i scan.xml -u jay -H aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0
-  $0 -i scan.xml --ike --radius         (enable IKE + RADIUS aggressive probes)
-  $0 -i scan.xml --aggressive           (enable all three aggressive UDP probes)
+  ${ARANUM_PROG:-$(basename "$0")} -i scan.xml -o /tmp/enum -u 'CORP\\jay' -p 'Hunter2!' -d CORP.LOCAL --dc-ip 10.0.0.1
+  ${ARANUM_PROG:-$(basename "$0")} -i scan.gnmap --only smb,winrm
+  ${ARANUM_PROG:-$(basename "$0")} -i scan.xml -u jay -H aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0
+  ${ARANUM_PROG:-$(basename "$0")} -i scan.xml --ike --radius         (enable IKE + RADIUS aggressive probes)
+  ${ARANUM_PROG:-$(basename "$0")} -i scan.xml --aggressive           (enable all three aggressive UDP probes)
 
 Env knobs (pass-through to dispatchers):
   NO_NUCLEI=1           skip nuclei in http/unknown dispatchers
@@ -167,6 +182,7 @@ while [ $# -gt 0 ]; do
         --plan-only)    PLAN_ONLY=1; shift ;;
         --queue)        QUEUE_FILE="$2"; shift 2 ;;
         --skip-low-priority) SKIP_LOW_PRIORITY="$2"; shift 2 ;;
+        --interactive)  INTERACTIVE=1; shift ;;
         --ike)          AGGRESSIVE_ENABLED="$AGGRESSIVE_ENABLED ike"; shift ;;
         --slp)          AGGRESSIVE_ENABLED="$AGGRESSIVE_ENABLED slp"; shift ;;
         --radius)       AGGRESSIVE_ENABLED="$AGGRESSIVE_ENABLED radius"; shift ;;
@@ -230,9 +246,21 @@ PY
 ) || { echo "cannot build invocation metadata" >&2; exit 2; }
 python3 "$SCRIPT_DIR/manifest.py" stage-begin "$OUTDIR" run --mint --run-id "$RUN_ID" \
     --invocation-json "$INVOCATION_JSON" --account-label "$ACCOUNT_LABEL"
-trap 'rc=$?; python3 "$SCRIPT_DIR/manifest.py" stage-end "$OUTDIR" run "$rc"; exit $rc' EXIT
+trap 'rc=$?; python3 "$SCRIPT_DIR/manifest.py" stage-end "$OUTDIR" run "$rc"; status_stop_tty_reader 2>/dev/null || true; exit $rc' EXIT
 RUN_STATE_DIR="$OUTDIR/.run-state-$RUN_ID"
 mkdir -p "$RUN_STATE_DIR" || { echo "cannot create run-state directory" >&2; exit 2; }
+
+# PLAN-004 Workstream B — status writer + optional /dev/tty reader.
+# Sourcing is cheap and the helpers are no-ops when STATUS_INTERACTIVE
+# and STATUS_WRITE_ALWAYS are both 0, so the default run path is
+# unaffected.
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/_lib_status.sh" 2>/dev/null || true
+STATUS_INTERACTIVE="${INTERACTIVE:-0}"
+export STATUS_INTERACTIVE
+status_init "$OUTDIR"
+status_write_event run-begin run_id="$RUN_ID"
+status_start_tty_reader
 
 record_service_result() {
     local service="$1" status="$2" rc="$3" reason="$4"
@@ -632,9 +660,24 @@ run_queue_dispatcher() {
             continue
         }
 
+        # PLAN-004 B — interactive skip check runs BEFORE we spend any
+        # time on the task. The sentinel is set by the /dev/tty reader
+        # when the operator presses 's'; we consume it and mark this
+        # task skipped, preserving task-queue determinism.
+        if status_skip_requested; then
+            echo "[*] Task: $task_id — SKIPPED (operator skip-current)"
+            run_log "task-skip-interactive: $task_id target=$target_label"
+            record_task_result "$key" "$task_id" "$svc" "skipped" 0 "operator skip-current"
+            skipped_count=$((skipped_count + 1))
+            continue
+        fi
         echo "[*] Task: $task_id ($target_label $protocol phase=$phase risk=$risk priority=$priority)"
         run_log "task-dispatch-begin: $task_id target=$target_label protocol=$protocol phase=$phase risk=$risk priority=$priority"
         local t0; t0=$(date +%s)
+        status_write_event task-begin \
+            service="$svc" task_id="$task_id" target="$target_label" \
+            phase="$phase" protocol="$protocol" risk="$risk" \
+            priority="$priority" started="$(date -Iseconds 2>/dev/null)"
         bash "$script" --targets "$task_targets" --output "$task_out" \
             --task-id "$task_id" --task-service "$svc" --task-phase "$phase" \
             --task-protocol "$protocol" --task-risk "$risk" \
@@ -644,6 +687,9 @@ run_queue_dispatcher() {
         local t1; t1=$(date +%s)
         local elapsed=$((t1 - t0))
         run_log "task-dispatch-end: $task_id rc=$rc elapsed=${elapsed}s"
+        status_write_event task-end \
+            service="$svc" task_id="$task_id" target="$target_label" \
+            phase="$phase" rc="$rc" elapsed="${elapsed}s"
         if [ "$rc" -eq 0 ]; then
             local done_tmp="$task_done.tmp.$$"
             echo "$(date -Iseconds)  task=$task_id  rc=0  elapsed=${elapsed}s" > "$done_tmp" \

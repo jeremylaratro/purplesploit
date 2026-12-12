@@ -29,28 +29,49 @@ while read -r target; do
     for scheme in http https; do
         base="${scheme}://${h}:${port}"
         # ---------- version ----------
-        code=$(curl -ksI --connect-timeout 5 --max-time 10 \
-                    -o /dev/null -w '%{http_code}' "$base/version" 2>/dev/null)
-        [ "$code" = "000" ] && continue
+        # GET, not HEAD: etcd's HTTP gateway returns 405 for HEAD on /version
+        # (confirmed live: HEAD=405/GET=200), so a HEAD status-gate would skip the
+        # whole probe — including the v2-keys unauth-read CRITICAL below — on a
+        # reachable cluster. One GET captures the status and the body.
+        code=$(curl -ks --connect-timeout 5 --max-time 10 \
+                    -o "$out_dir/version_${scheme}.json" -w '%{http_code}' \
+                    "$base/version" 2>/dev/null)
+        if [ "$code" = "000" ] || [ "$code" != "200" ]; then
+            rm -f "$out_dir/version_${scheme}.json"
+            continue
+        fi
         if [ "$code" = "200" ]; then
-            curl -ks --connect-timeout 5 --max-time 10 "$base/version" \
-                > "$out_dir/version_${scheme}.json" 2>/dev/null || true
-
-            # ---------- v2 keys (legacy etcd v2 API) ----------
-            curl -ks --connect-timeout 5 --max-time 15 \
-                "$base/v2/keys/?recursive=true" \
-                > "$out_dir/v2_keys_${scheme}.json" 2>/dev/null || true
-            if [ -s "$out_dir/v2_keys_${scheme}.json" ] \
+            # ---------- v2 keys (legacy etcd v2 API; disabled by default in 3.5+,
+            # removed in 3.6) ----------
+            # Capture the status: a cluster with v2 off answers /v2/keys with HTTP
+            # 404 "404 page not found" — a non-empty body with no auth phrase — so
+            # gating only on "non-empty && not unauthorized" reports a false
+            # CRITICAL. Require 200 AND the etcd v2 JSON envelope ("action"/"node")
+            # before claiming an unauth read. (REVIEW-020 follow-up.)
+            v2code=$(curl -ks --connect-timeout 5 --max-time 15 \
+                        -o "$out_dir/v2_keys_${scheme}.json" -w '%{http_code}' \
+                        "$base/v2/keys/?recursive=true" 2>/dev/null)
+            if [ "$v2code" = "200" ] \
+               && grep -q '"action"[[:space:]]*:' "$out_dir/v2_keys_${scheme}.json" 2>/dev/null \
+               && grep -q '"node"[[:space:]]*:' "$out_dir/v2_keys_${scheme}.json" 2>/dev/null \
                && ! grep -qi 'unauthorized\|requires authentication' "$out_dir/v2_keys_${scheme}.json"; then
                 err "CRITICAL: $base/v2/keys/?recursive=true returned data — etcd v2 unauth read"
+            else
+                rm -f "$out_dir/v2_keys_${scheme}.json"
             fi
 
             # ---------- v3 endpoint discovery (post-3.0 grpc-gateway) ----------
-            # /version + /metrics work over HTTP/1.1; full v3 needs gRPC.
-            curl -ks --connect-timeout 5 --max-time 10 "$base/metrics" \
-                > "$out_dir/metrics_${scheme}.txt" 2>/dev/null || true
-            if grep -q 'etcd_' "$out_dir/metrics_${scheme}.txt" 2>/dev/null; then
+            # /version + /metrics work over HTTP/1.1; full v3 needs gRPC. Require a
+            # 200 and the Prometheus etcd_ metric prefix so a non-200/other body is
+            # neither graded nor left as a scannable artifact.
+            mcode=$(curl -ks --connect-timeout 5 --max-time 10 \
+                        -o "$out_dir/metrics_${scheme}.txt" -w '%{http_code}' \
+                        "$base/metrics" 2>/dev/null)
+            if [ "$mcode" = "200" ] \
+               && grep -q '^etcd_' "$out_dir/metrics_${scheme}.txt" 2>/dev/null; then
                 err "CRITICAL: $base/metrics exposes etcd internals without auth"
+            else
+                rm -f "$out_dir/metrics_${scheme}.txt"
             fi
         fi
     done

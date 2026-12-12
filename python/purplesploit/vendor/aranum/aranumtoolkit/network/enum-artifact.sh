@@ -56,13 +56,29 @@ while read -r target; do
             fi
         fi
 
-        # Nexus 3: service/rest/v1/status returns JSON with version/edition,
-        # and X-Siesta-FaultId is a Nexus REST fingerprint on failures.
+        # Nexus 3: service/rest/v1/status returns JSON with version/edition
+        # when the Nexus REST API is reachable (historical behavior through
+        # Nexus 3.6x). Newer Nexus releases (observed on 3.99.2) return
+        # HTTP 200 with Content-Length: 0 on that endpoint when the
+        # anonymous role has been pared back — the JSON body check then
+        # never fires, even though the service is a live Nexus. Fall back
+        # to the Server-header banner, which Nexus emits on every
+        # response regardless of auth state and endpoint: `Server:
+        # Nexus/3.99.2-01 (COMMUNITY)`. The JSON check still wins when
+        # it can, because it gives us the edition in addition to the
+        # version.
+        nexus_hit_emitted=0
         fetch "$base/service/rest/v1/status" "$OUT/$ip/nexus_${safe}.headers" "$OUT/$ip/nexus_${safe}.json"
         if grep -q '"version"' "$OUT/$ip/nexus_${safe}.json" 2>/dev/null \
            && grep -q '"edition"' "$OUT/$ip/nexus_${safe}.json" 2>/dev/null; then
             version=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$OUT/$ip/nexus_${safe}.json" | head -1 | cut -d'"' -f4)
             hit "Artifact Sonatype Nexus detected: $base — version=${version:-?}"
+            nexus_hit_emitted=1
+        fi
+        if [ "$nexus_hit_emitted" = "0" ] \
+           && grep -qiE '^Server: *Nexus/' "$OUT/$ip/nexus_${safe}.headers" 2>/dev/null; then
+            banner=$(grep -iE '^Server:' "$OUT/$ip/nexus_${safe}.headers" | head -1 | sed 's/\r$//; s/^[Ss]erver: *//')
+            hit "Artifact Sonatype Nexus detected: $base — server-banner=\"$banner\""
         fi
 
         # Artifactory: /artifactory/api/system/version is the stable read-only

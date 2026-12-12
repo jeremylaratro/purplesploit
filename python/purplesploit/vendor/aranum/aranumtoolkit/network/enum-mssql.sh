@@ -12,7 +12,7 @@ IPS=$(ips_only "$TARGETS")
 if have nmap; then
     log "nmap ms-sql-info + ms-sql-empty-password"
     nmap -Pn $(nmap_bound_args) -p1433 --script 'ms-sql-info,ms-sql-empty-password,ms-sql-ntlm-info' \
-         -iL <(echo "$IPS") -oA "$OUT/nmap-mssql" >/dev/null 2>&1 || true
+         -iL "$(nmap_target_file "$OUT" "$IPS")" -oA "$OUT/nmap-mssql" >/dev/null 2>&1 || true
 fi
 
 # UDP 1434 SQL Server Browser — reveals named/dynamic-port instances that a
