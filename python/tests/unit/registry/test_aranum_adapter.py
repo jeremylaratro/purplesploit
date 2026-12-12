@@ -16,6 +16,7 @@ import dataclasses
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,6 +35,38 @@ from ._helpers import make_framework
 SENTINEL_PRIVESC = "S3NTINEL-PRIVESC-ev1dence-LEAKME"   # inside an aranum hit line
 NXC_AUTH_PW = "SUP3r-nxc-auth-LEAKME"                   # inside nxc's own [+] banner
 NET_PASSWORD = "N3tEnum-P@ss-LEAKME"                    # network-enum -p secret
+
+
+class _TwoStageOkRunner:
+    """Stands in for ``SubprocessRunner`` for the live default-runner path: records
+    every stage command in ``captured['cmds']`` and, on the report stage, writes a
+    ``findings.json`` into the ``-o`` dir so the two-stage success path (enum ->
+    report -> findings.json verified) completes. Both stages return rc 0."""
+
+    def __init__(self, captured, *, enum_rc=0, report_rc=0, enum=None, report=None,
+                 write_findings=True):
+        self._cap = captured
+        self._enum_rc, self._report_rc = enum_rc, report_rc
+        self._enum, self._report = enum, report
+        self._write = write_findings
+
+    def run(self, cmd, **kwargs):
+        cmd = list(cmd)
+        self._cap.setdefault("cmds", []).append(cmd)
+        is_report = any("report.py" in str(c) for c in cmd) or "report" in cmd
+        if is_report:
+            if self._report is not None:
+                return self._report
+            if self._write:
+                out = Path(cmd[-1])
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "findings.json").write_text("[]")
+            return SimpleNamespace(returncode=self._report_rc, missing_tool=False,
+                                   timed_out=False, error=None, stdout="", stderr="")
+        if self._enum is not None:
+            return self._enum
+        return SimpleNamespace(returncode=self._enum_rc, missing_tool=False,
+                               timed_out=False, error=None, stdout="", stderr="")
 
 
 # ------------------------------------------------------------------ fixture output
@@ -603,6 +636,33 @@ def test_network_enum_findings_by_reference(tmp_path):
     assert captured["argv"][0:2] == ["aranum", "run"]
 
 
+def test_network_enum_runs_live_with_default_runner(tmp_path, monkeypatch):
+    # No aranum_runner injected (the stock CLI/TUI/web case): network-enum must now
+    # RUN via the default vendored-orchestrator runner (ran:true), not return a stub.
+    captured = {}
+
+    monkeypatch.setattr(aranum_adapter, "SubprocessRunner",
+                        lambda *a, **k: _TwoStageOkRunner(captured))
+    monkeypatch.setattr(aranum_adapter.shutil, "which", lambda name: None)  # no installed CLI
+
+    reg = CapabilityRegistry()
+    reg.register(AranumNetworkEnumProvider())
+    rt = Runtime(output_dir=tmp_path)                 # <-- NO aranum_runner
+    result = reg.prepare("aranum/network-enum", rt,
+                         {"nmap_input": "scan.xml", "output_dir": str(tmp_path)},
+                         {"password": NET_PASSWORD}).submit({})
+    assert result.status == "complete" and result.public["ran"] is True
+    enum_cmd = captured["cmds"][0]
+    # drove the VENDORED orchestrator: bash <...auto-enum.sh> -i scan.xml ...
+    assert enum_cmd[0] == "bash" and enum_cmd[1].endswith("auto-enum.sh")
+    assert "-i" in enum_cmd and "scan.xml" in enum_cmd
+    # the report STAGE ran too (findings.json is produced by report.py, not auto-enum)
+    assert any("report.py" in str(c) for c in captured["cmds"][1])
+    assert Path(result.public["findings_ref"]).is_file()
+    # the -p password reached the real argv but never the public envelope
+    assert NET_PASSWORD not in _public_blob(result)
+
+
 def test_network_enum_missing_orchestrator_is_inconclusive(tmp_path, monkeypatch):
     monkeypatch.setattr(aranum_adapter._vendor, "resource_exists", lambda *p: False)
     reg = CapabilityRegistry()
@@ -612,6 +672,64 @@ def test_network_enum_missing_orchestrator_is_inconclusive(tmp_path, monkeypatch
                          {"nmap_input": "s.xml"}).submit({})
     assert result.status == "inconclusive"
     assert result.public["error_code"] == "aranum_orchestrator_unavailable"
+
+
+# ========================================== manifest-driven generated dispatcher capabilities
+def test_generated_dispatcher_capabilities_match_manifest(tmp_path):
+    import json as _json
+    from purplesploit.registry.adapters.aranum import _generated_dispatcher_providers, _vendor
+    manifest = _json.loads(Path(_vendor.resource(
+        "aranumtoolkit", "network", "dispatchers.json")).read_text())
+    expected = {d["name"] for d in manifest["dispatchers"]}
+    provs = _generated_dispatcher_providers()
+    ids = {p.id for p in provs}
+    # one generated capability per dispatcher, id aranum/enum/<name>
+    assert ids == {f"aranum/enum/{n}" for n in expected}
+    assert len(provs) == len(expected)
+
+
+def test_generated_spec_carries_service_metadata():
+    from purplesploit.registry.adapters.aranum import _generated_dispatcher_providers
+    smb = next(p for p in _generated_dispatcher_providers() if p.id == "aranum/enum/smb")
+    m = smb.describe().metadata
+    assert m["service"] == "smb" and m["dispatcher"] == "enum-smb.sh"
+    assert m["read_only"] is True and m["mutating"] is False
+    assert "risk" in m and "requires_auth" in m and "requires_opt_in" in m
+    assert m["generated_from"] == "dispatchers.json+service-metadata.json"
+
+
+def test_generated_capability_runs_scoped_to_one_service(tmp_path, monkeypatch):
+    # A generated capability must actually RUN, scoped to its service via --only.
+    from purplesploit.registry.adapters import aranum as aranum_adapter
+    captured = {}
+
+    monkeypatch.setattr(aranum_adapter, "SubprocessRunner",
+                        lambda *a, **k: _TwoStageOkRunner(captured))
+    monkeypatch.setattr(aranum_adapter.shutil, "which", lambda name: None)
+
+    reg = CapabilityRegistry()
+    for p in aranum_adapter._generated_dispatcher_providers():
+        reg.register(p)
+    result = reg.prepare("aranum/enum/redis", Runtime(output_dir=tmp_path),
+                         {"nmap_input": "scan.xml", "output_dir": str(tmp_path)}).submit({})
+    assert result.status == "complete" and result.public["ran"] is True
+    enum_cmd = captured["cmds"][0]
+    assert "--only" in enum_cmd and "redis" in enum_cmd
+
+
+def test_generation_is_forgiving_on_bad_manifest(monkeypatch):
+    from purplesploit.registry.adapters import aranum as aranum_adapter
+    monkeypatch.setattr(aranum_adapter._vendor, "resource", lambda *p: "/does/not/exist.json")
+    assert aranum_adapter._generated_dispatcher_providers() == []
+
+
+def test_register_aranum_includes_generated(tmp_path):
+    from purplesploit.registry.loader import register_aranum
+    reg = CapabilityRegistry()
+    n = register_aranum(reg)
+    enum_ids = [i for i in reg.ids() if i.startswith("aranum/enum/")]
+    assert n == 2 + len(enum_ids) and len(enum_ids) >= 80
+    assert "aranum/network-enum" in reg and "aranum/privesc-enum" in reg
 
 
 # ==================================================================== wiring
@@ -636,3 +754,181 @@ def test_privesc_secret_param_default_suppressed(tmp_path):
     assert "s3cr3t-pw" not in blob and "aad3b" not in blob
     pw = next(p for p in prepared.schema() if p.name == "password")
     assert pw.secret is True and pw.default is None and pw.resolved is True
+
+
+# ============================ round-1 HIGH #1: failed run must not report "complete"
+def _run_default_network_enum(tmp_path, monkeypatch, runner_obj):
+    monkeypatch.setattr(aranum_adapter, "SubprocessRunner", lambda *a, **k: runner_obj)
+    monkeypatch.setattr(aranum_adapter.shutil, "which", lambda name: None)
+    reg = CapabilityRegistry()
+    reg.register(AranumNetworkEnumProvider())
+    return reg.prepare("aranum/network-enum", Runtime(output_dir=tmp_path),
+                       {"nmap_input": "scan.xml", "output_dir": str(tmp_path)},
+                       {"password": NET_PASSWORD}).submit({})
+
+
+def test_default_runner_nonzero_enum_is_error_not_complete(tmp_path, monkeypatch):
+    # enum exits with a hard-fail code (2, not the tolerated 0/4) -> error, not complete.
+    cap = {}
+    runner = _TwoStageOkRunner(cap, enum_rc=2)
+    result = _run_default_network_enum(tmp_path, monkeypatch, runner)
+    assert result.status == "error" and result.public["ran"] is True
+    # the specific coded reason surfaces (ProviderError is a RegistryError, passed
+    # through provider_guard unchanged) -- a static, secret-free constant.
+    assert result.public["error_code"] == "aranum_enum_failed"
+    # it never reached the report stage
+    assert not any("report.py" in str(c) for cmd in cap.get("cmds", []) for c in cmd)
+    assert NET_PASSWORD not in _public_blob(result)
+
+
+def test_default_runner_enum_exit4_is_incomplete_not_complete(tmp_path, monkeypatch):
+    # exit 4 == >=1 dispatcher failed (for a single --only run, THE requested service).
+    # It ran and findings are preserved by reference, but we must NOT claim "complete"
+    # (round-2 HIGH A). It is also not a hard error -- it is "incomplete".
+    cap = {}
+    result = _run_default_network_enum(tmp_path, monkeypatch, _TwoStageOkRunner(cap, enum_rc=4))
+    assert result.status == "incomplete" and result.public["ran"] is True
+    assert Path(result.public["findings_ref"]).is_file()   # findings still referenced
+
+
+def test_default_runner_report_nonzero_is_incomplete(tmp_path, monkeypatch):
+    # enum fully OK (0) but report returns a tolerated-but-nonzero code (1) -> partial.
+    cap = {}
+    result = _run_default_network_enum(tmp_path, monkeypatch, _TwoStageOkRunner(cap, report_rc=1))
+    assert result.status == "incomplete" and result.public["ran"] is True
+
+
+def test_default_runner_timeout_is_error_not_complete(tmp_path, monkeypatch):
+    cap = {}
+    timed = SimpleNamespace(returncode=None, missing_tool=False, timed_out=True,
+                            error=None, stdout="", stderr="")
+    runner = _TwoStageOkRunner(cap, enum=timed)
+    result = _run_default_network_enum(tmp_path, monkeypatch, runner)
+    assert result.status == "error" and result.public["ran"] is True
+
+
+def test_default_runner_launch_error_is_error_not_complete(tmp_path, monkeypatch):
+    cap = {}
+    launch = SimpleNamespace(returncode=None, missing_tool=False, timed_out=False,
+                             error="bash: permission denied", stdout="", stderr="")
+    runner = _TwoStageOkRunner(cap, enum=launch)
+    result = _run_default_network_enum(tmp_path, monkeypatch, runner)
+    assert result.status == "error" and result.public["ran"] is True
+
+
+# ========================== round-1 HIGH #3: findings_ref must point at a real file
+def test_default_runner_report_failure_is_error(tmp_path, monkeypatch):
+    # enum OK, but the report stage hard-fails (rc 2) -> no findings.json -> error.
+    cap = {}
+    bad_report = SimpleNamespace(returncode=2, missing_tool=False, timed_out=False,
+                                 error=None, stdout="", stderr="")
+    runner = _TwoStageOkRunner(cap, report=bad_report)
+    result = _run_default_network_enum(tmp_path, monkeypatch, runner)
+    assert result.status == "error" and result.public["ran"] is True
+
+
+def test_default_runner_missing_findings_json_is_error(tmp_path, monkeypatch):
+    # both stages "succeed" but findings.json was never written -> not a false complete.
+    cap = {}
+    runner = _TwoStageOkRunner(cap, write_findings=False)
+    result = _run_default_network_enum(tmp_path, monkeypatch, runner)
+    assert result.status == "error" and result.public["ran"] is True
+
+
+def test_default_runner_success_produces_findings_file(tmp_path, monkeypatch):
+    cap = {}
+    result = _run_default_network_enum(tmp_path, monkeypatch, _TwoStageOkRunner(cap))
+    assert result.status == "complete"
+    assert Path(result.public["findings_ref"]).is_file()
+    # ran both stages: enum then report
+    assert any("auto-enum.sh" in str(c) for c in cap["cmds"][0])
+    assert any("report.py" in str(c) for c in cap["cmds"][1])
+
+
+# ====================== round-1 HIGH #2: malformed manifest must not break registry
+def _point_manifests(monkeypatch, tmp_path, dispatchers_obj, services_obj):
+    dj = tmp_path / "dispatchers.json"
+    sm = tmp_path / "service-metadata.json"
+    dj.write_text(json.dumps(dispatchers_obj))
+    sm.write_text(json.dumps(services_obj))
+
+    def _resource(*parts):
+        if parts and parts[-1] == "dispatchers.json":
+            return str(dj)
+        if parts and parts[-1] == "service-metadata.json":
+            return str(sm)
+        return None
+
+    monkeypatch.setattr(aranum_adapter._vendor, "resource", _resource)
+
+
+def test_generation_tolerates_null_dispatchers(tmp_path, monkeypatch):
+    # {"dispatchers": null} must not TypeError on iteration -> yields [].
+    _point_manifests(monkeypatch, tmp_path, {"dispatchers": None}, {"services": {}})
+    assert aranum_adapter._generated_dispatcher_providers() == []
+
+
+def test_generation_tolerates_null_services(tmp_path, monkeypatch):
+    # {"services": null} must not AttributeError on .get(name) -> still generates.
+    _point_manifests(monkeypatch, tmp_path,
+                     {"dispatchers": [{"name": "smb", "script": "enum-smb.sh"}]},
+                     {"services": None, "defaults": None})
+    provs = aranum_adapter._generated_dispatcher_providers()
+    assert [p.id for p in provs] == ["aranum/enum/smb"]
+    # and it still describes without a crash
+    assert provs[0].describe().metadata["service"] == "smb"
+
+
+def test_generation_dedups_int_and_str_name_collision(tmp_path, monkeypatch):
+    # name 7 (int) and "7" (str) both map to id aranum/enum/7: keep one, and the whole
+    # generated set must register with NO DuplicateCapability.
+    _point_manifests(monkeypatch, tmp_path,
+                     {"dispatchers": [{"name": 7}, {"name": "7"}, {"name": "smb"}]},
+                     {"services": {}})
+    provs = aranum_adapter._generated_dispatcher_providers()
+    ids = [p.id for p in provs]
+    assert ids.count("aranum/enum/7") == 1
+    assert set(ids) == {"aranum/enum/7", "aranum/enum/smb"}
+    reg = CapabilityRegistry()
+    for p in provs:
+        reg.register(p)        # must not raise DuplicateCapability
+    assert "aranum/enum/7" in reg and "aranum/enum/smb" in reg
+
+
+def test_generation_skips_nonlist_dispatchers(tmp_path, monkeypatch):
+    _point_manifests(monkeypatch, tmp_path, {"dispatchers": {"not": "a list"}}, {"services": {}})
+    assert aranum_adapter._generated_dispatcher_providers() == []
+
+
+# ---- round-2 HIGH B: malformed per-service metadata must not crash describe() ----
+def test_generated_describe_tolerates_nondict_service_meta():
+    from purplesploit.registry.adapters.aranum import GeneratedAranumDispatcherProvider
+    # services["smb"] == 7 (int, not a dict): must not TypeError in describe().
+    p = GeneratedAranumDispatcherProvider("smb", {"name": "smb"}, 7, {})
+    spec = p.describe()                                   # must not raise
+    assert spec.metadata["service"] == "smb"
+    assert spec.metadata["phases"] == () and spec.metadata["tool_family"] == ()
+
+
+def test_generated_describe_tolerates_null_phases_and_tool_family():
+    from purplesploit.registry.adapters.aranum import GeneratedAranumDispatcherProvider
+    p = GeneratedAranumDispatcherProvider(
+        "smb", {"name": "smb", "tool_family": None}, {"phases": None}, None)
+    spec = p.describe()                                   # must not raise
+    assert spec.metadata["phases"] == () and spec.metadata["tool_family"] == ()
+
+
+def test_generation_malformed_metadata_does_not_break_describe_all(tmp_path, monkeypatch):
+    # The whole generated catalog must survive a malformed per-service metadata value:
+    # describe_all() wraps each describe() in provider_guard, so one raising provider
+    # would abort the entire catalog with ProviderError("describe_failed").
+    _point_manifests(monkeypatch, tmp_path,
+                     {"dispatchers": [{"name": "smb", "script": "enum-smb.sh"},
+                                      {"name": "redis", "script": "enum-redis.sh"}]},
+                     {"services": {"smb": 7, "redis": {"phases": None}}})
+    reg = CapabilityRegistry()
+    for p in aranum_adapter._generated_dispatcher_providers():
+        reg.register(p)
+    specs = reg.describe_all()                            # must not raise
+    ids = {s.id for s in specs}
+    assert "aranum/enum/smb" in ids and "aranum/enum/redis" in ids

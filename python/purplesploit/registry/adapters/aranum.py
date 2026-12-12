@@ -68,6 +68,109 @@ from ..spec import (CapabilityProvider, CapabilitySpec, PreparedCapability,
                     JobResult, Runtime, make_job_result, provider_guard,
                     ProviderError, record_diagnostic)
 from ...vendor import aranum as _vendor
+from ...validation.executors.base import SubprocessRunner
+
+
+# auto-enum.sh exits 4 when some dispatchers failed but output was still produced
+# (aranum's own chain treats 0 and 4 as success -- aranum.py `_run_report_chain`);
+# report.py exits 1 as a tolerated non-fatal (2 == unreadable out_dir -> hard fail).
+_ARANUM_ENUM_OK_CODES = (0, 4)
+_ARANUM_REPORT_OK_CODES = (0, 1)
+
+
+def _argv_output_dir(argv: list) -> Optional[str]:
+    """Return the ``-o``/``--output`` value from an ``aranum run`` argv (the dir the
+    report stage writes ``findings.json`` into), or ``None`` if absent."""
+    for i, tok in enumerate(argv):
+        if tok in ("-o", "--output") and i + 1 < len(argv):
+            return argv[i + 1]
+    return None
+
+
+def _raise_on_stage_failure(result, stage: str, ok_codes, *, unrunnable: str) -> None:
+    """Map a non-success ``SubprocessRunner`` result for one pipeline stage to a
+    coded :class:`ProviderError` so the capability folds to an *error* envelope
+    rather than a false ``complete`` (round-1 HIGH #1). A missing interpreter,
+    a launch/OSError, a timeout, or a non-OK exit code are all failures -- only an
+    OK exit returns normally."""
+    if getattr(result, "missing_tool", False):
+        raise ProviderError(unrunnable)            # interpreter absent -> never ran
+    if getattr(result, "error", None):
+        raise ProviderError(f"aranum_{stage}_launch_error")
+    if getattr(result, "timed_out", False):
+        raise ProviderError(f"aranum_{stage}_timeout")
+    if getattr(result, "returncode", None) not in ok_codes:
+        raise ProviderError(f"aranum_{stage}_failed")
+
+
+def _default_aranum_runner(argv: list) -> dict:
+    """Default network-enum runner used when no ``runtime.aranum_runner`` is injected
+    (i.e. on the stock CLI/TUI/web surfaces), so enumeration actually RUNS instead of
+    returning a ``ran:false`` stub.
+
+    ``argv`` is ``["aranum", "run", "-i", ...]``. ``aranum run`` is literally
+    ``bash auto-enum.sh ...`` upstream -- which produces the raw enum tree only, NOT
+    the advertised ``findings.json`` (``report.py`` does, upstream lines 971-974). So
+    this runner drives BOTH stages against the ``-o`` dir -- the **vendored**
+    orchestrator + reporter (self-contained; uses the vendored aranum version), or the
+    installed ``aranum`` CLI when present for full fidelity -- and verifies
+    ``findings.json`` exists before returning, so the capability never advertises a
+    ``findings_ref`` that does not exist (round-1 HIGH #3).
+
+    Returns a SECRET-SAFE summary only (stage return codes / which path ran -- never
+    stdout/stderr, which can carry enumerated secrets); the caller keeps it private.
+    Any failure -- missing interpreter, launch error, timeout, a non-OK enum/report
+    exit, or an absent ``findings.json`` -- raises ``ProviderError`` so the capability
+    folds to a coded *error* result rather than a false ``complete`` (round-1 HIGH #1).
+    """
+    exe = shutil.which("aranum")
+    if exe:
+        enum_cmd = [exe] + list(argv[1:])
+    else:
+        auto = _vendor.resource("aranumtoolkit", "network", "auto-enum.sh")
+        if not auto:
+            raise ProviderError("aranum_orchestrator_unavailable")
+        enum_cmd = ["bash", str(auto)] + list(argv[2:])
+
+    runner = SubprocessRunner(default_timeout=900)
+    enum = runner.run(enum_cmd, timeout=900)
+    _raise_on_stage_failure(enum, "enum", _ARANUM_ENUM_OK_CODES,
+                            unrunnable="aranum_orchestrator_unrunnable")
+
+    # The enum stage produces only the raw tree; run the report stage to synthesize
+    # the advertised findings.json in the SAME -o dir the public findings_ref names.
+    out_dir = _argv_output_dir(argv)
+    if not out_dir:
+        raise ProviderError("aranum_output_dir_unknown")
+    if exe:
+        report_cmd = [exe, "report", str(out_dir)]
+    else:
+        rep = _vendor.resource("aranumtoolkit", "network", "report.py")
+        if not rep:
+            raise ProviderError("aranum_reporter_unavailable")
+        report_cmd = [sys.executable, str(rep), str(out_dir)]
+    report = runner.run(report_cmd, timeout=900)
+    _raise_on_stage_failure(report, "report", _ARANUM_REPORT_OK_CODES,
+                            unrunnable="aranum_reporter_unrunnable")
+
+    if not (Path(out_dir) / "findings.json").is_file():
+        # Both stages reported success but the advertised artifact is absent -> do not
+        # claim complete with a dangling findings_ref.
+        raise ProviderError("aranum_findings_missing")
+
+    # "complete" is claimed ONLY when BOTH stages exit 0 (every dispatcher ran and a
+    # full report was produced). A tolerated-but-nonzero code -- enum 4 (>=1 dispatcher
+    # failed; for a single-service --only run that is the one requested service) or a
+    # nonzero-but-accepted report code -- is a PARTIAL run: it ran and findings are
+    # preserved by reference, but we must not over-claim completion (round-2 HIGH A).
+    enum_rc = getattr(enum, "returncode", None)
+    report_rc = getattr(report, "returncode", None)
+    return {
+        "enum_returncode": enum_rc,
+        "report_returncode": report_rc,
+        "incomplete": (enum_rc != 0) or (report_rc != 0),
+        "via": "installed-cli" if exe else "vendored-orchestrator",
+    }
 
 
 # ====================================================================== closures
@@ -610,6 +713,10 @@ class AranumNetworkEnumProvider(CapabilityProvider):
     whole runner result + the argv (with any password) stay private.
     """
 
+    # None on the orchestrator (runs all dispatchers); set by generated per-dispatcher
+    # subclasses to scope the orchestrator to one service via auto-enum.sh --only.
+    only_service: Optional[str] = None
+
     @property
     def id(self) -> str:
         return "aranum/network-enum"
@@ -647,7 +754,9 @@ class AranumNetworkEnumProvider(CapabilityProvider):
             pre = prebound.get(p.name)
             public_default = None if p.secret else (pre if pre is not None else p.default)
             bound.append(replace(p, default=public_default, resolved=pre is not None))
-        runner = runtime.aranum_runner
+        # Default to driving the vendored orchestrator when no runner is injected, so
+        # network-enum actually executes on the stock surfaces (was a ran:false stub).
+        runner = runtime.aranum_runner or _default_aranum_runner
 
         def execute(provided: dict) -> JobResult:
             values = {p.name: (prebound.get(p.name) if prebound.get(p.name) is not None
@@ -681,13 +790,23 @@ class AranumNetworkEnumProvider(CapabilityProvider):
             run_argv += ["-u", str(values["username"])]
         if values.get("password") is not None:
             run_argv += ["-p", str(values["password"])]  # PRIVATE argv only
+        # Generated per-dispatcher capabilities scope the orchestrator to one service
+        # via auto-enum.sh's --only; the base orchestrator capability runs all.
+        if getattr(self, "only_service", None):
+            run_argv += ["--only", str(self.only_service)]
 
         private: dict = {"argv": run_argv}
         if runner is not None:
             try:
                 with provider_guard("aranum_runner_error"):
                     private["runner_result"] = runner(run_argv)
-                status, ran = "complete", True
+                # A runner may signal a partial run (e.g. enum exit 4: some/all
+                # dispatchers failed but output was produced). Honor it so we never
+                # over-claim completion; injected runners that don't set the flag keep
+                # the prior "complete" contract. Findings are still referenced.
+                rr = private.get("runner_result")
+                incomplete = isinstance(rr, dict) and bool(rr.get("incomplete"))
+                status, ran = ("incomplete" if incomplete else "complete"), True
             except ProviderError as exc:
                 private["diagnostic_id"] = exc.diagnostic_id
                 return make_job_result(
@@ -706,6 +825,130 @@ class AranumNetworkEnumProvider(CapabilityProvider):
             "result_shape": "findings_by_reference",
         }
         return make_job_result(self.id, "aranum", status, public=public, private=private)
+
+
+# ============================================= manifest-driven per-dispatcher capabilities
+_DISPATCHERS_MANIFEST = ("aranumtoolkit", "network", "dispatchers.json")
+_SERVICE_METADATA = ("aranumtoolkit", "network", "service-metadata.json")
+
+
+class GeneratedAranumDispatcherProvider(AranumNetworkEnumProvider):
+    """One enum capability per aranum dispatcher, GENERATED from the vendored
+    ``dispatchers.json`` + ``service-metadata.json`` manifest aranum publishes.
+
+    This is the parity-automation lever (ADR 11DEC2026): a new aranum dispatcher
+    appears as ``aranum/enum/<service>`` with no purplesploit code change. Execution
+    reuses the orchestrator scoped to this one service (auto-enum.sh ``--only``), so
+    the generated capability actually RUNS, read-only, like network-enum.
+    """
+
+    def __init__(self, name: str, record: dict, svc_meta: dict, defaults: dict):
+        self._name = str(name)
+        # Coerce with isinstance, NOT ``x or {}``: a non-dict truthy value (e.g. the
+        # metadata ``services["smb"] = 7``) would pass ``or {}`` unchanged and then
+        # TypeError later in describe() (``key in 7``), aborting the whole catalog
+        # via describe_all's provider_guard (round-2 HIGH B).
+        self._record = record if isinstance(record, dict) else {}
+        self._svc = svc_meta if isinstance(svc_meta, dict) else {}
+        self._defaults = defaults if isinstance(defaults, dict) else {}
+        self.only_service = self._name
+
+    @property
+    def id(self) -> str:
+        return f"aranum/enum/{self._name}"
+
+    def _meta_value(self, key, fallback=None):
+        if key in self._svc:
+            return self._svc[key]
+        if key in self._defaults:
+            return self._defaults[key]
+        return fallback
+
+    def describe(self) -> CapabilitySpec:
+        requires_auth = bool(self._record.get("uses_credentials",
+                                              self._defaults.get("requires_auth", False)))
+        requires_opt_in = bool(self._meta_value("requires_opt_in", False))
+        risk = self._meta_value("risk", "info")
+        manual = bool(self._meta_value("manual", False))
+        # Guard the iterable fields: a present-but-null/non-list value (e.g.
+        # ``"phases": null`` or ``"tool_family": 7``) must not raise and abort the
+        # whole catalog (round-2 HIGH B).
+        tf_raw = self._record.get("tool_family", ())
+        tool_family = tuple(tf_raw) if isinstance(tf_raw, (list, tuple)) else ()
+        phases_raw = self._svc.get("phases", ())
+        phases = (tuple(p.get("id") for p in phases_raw if isinstance(p, dict))
+                  if isinstance(phases_raw, (list, tuple)) else ())
+        return CapabilitySpec(
+            id=self.id,
+            name=f"aranum enum: {self._name}",
+            category="enumeration",
+            surface_kind="aranum",
+            execution_mode="background",
+            description=f"Read-only aranum enumeration of {self._name} "
+                        f"(scoped auto-enum --only {self._name}).",
+            cred_requirements=(),
+            coarse_params=(),
+            metadata={
+                "read_only": True, "mutating": False, "destructive": False,
+                "service": self._name,
+                "dispatcher": self._record.get("script"),
+                "tool_family": tool_family,
+                "risk": risk,
+                "requires_auth": requires_auth,
+                "requires_opt_in": requires_opt_in,
+                "manual": manual,
+                "phases": phases,
+                "generated_from": "dispatchers.json+service-metadata.json",
+                "result_shape": "findings_by_reference",
+            },
+        )
+
+
+def _generated_dispatcher_providers() -> list[GeneratedAranumDispatcherProvider]:
+    """Build one provider per dispatcher from the vendored manifest. Forgiving: an
+    unreadable/malformed/absent manifest yields ``[]`` (never raises), so a bad
+    manifest degrades to the orchestrated network-enum capability rather than
+    breaking registry construction."""
+    try:
+        dj_path = _vendor.resource(*_DISPATCHERS_MANIFEST)
+        dispatchers = json.loads(Path(dj_path).read_text(encoding="utf-8")).get("dispatchers", [])
+    except Exception:
+        return []
+    # A present-but-null/non-list "dispatchers" (e.g. {"dispatchers": null}) must not
+    # blow up iteration below -- degrade to the orchestrated capability (HIGH #2).
+    if not isinstance(dispatchers, list):
+        return []
+    try:
+        sm_path = _vendor.resource(*_SERVICE_METADATA)
+        sm = json.loads(Path(sm_path).read_text(encoding="utf-8"))
+        services = sm.get("services", {}) if isinstance(sm, dict) else {}
+        defaults = sm.get("defaults", {}) if isinstance(sm, dict) else {}
+    except Exception:
+        services, defaults = {}, {}
+    # A present-but-null "services"/"defaults" would AttributeError on .get below.
+    if not isinstance(services, dict):
+        services = {}
+    if not isinstance(defaults, dict):
+        defaults = {}
+    out, seen = [], set()
+    for rec in dispatchers:
+        try:
+            if not isinstance(rec, dict):
+                continue
+            raw = rec.get("name")
+            if raw is None:
+                continue
+            # Coerce to str BEFORE dedup so name 7 (int) and "7" (str) collapse to one
+            # id ("aranum/enum/7") instead of two that collide at register() time.
+            name = str(raw).strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            out.append(GeneratedAranumDispatcherProvider(
+                name, rec, services.get(name, {}), defaults))
+        except Exception:
+            continue    # one bad record never drops the rest
+    return out
 
 
 # ====================================================================== privesc-enum
