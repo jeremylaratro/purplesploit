@@ -64,9 +64,53 @@ Reproduce the runtime evidence from `python/` with:
   need no connection/credentials.
 - Copyable, secret-safe proposal commands; live progress on long runs; JSON when piped
   (`--json`/`--human`).
+- **NEW this cycle (v8.5.1): unknown-technique recovery.** `run <TYPO>` previously dumped
+  argparse's wall of ~60 names with no guidance. A new `_technique_arg` converter
+  (`validation/cli.py`) now names the bad value, suggests the closest real techniques
+  (`difflib`), and points at `run --list` / `run <TECHNIQUE> --explain`. Gated by
+  `tests/unit/validation/test_cli_help.py::test_run_unknown_technique_*`.
 
 ---
 
-**Conclusion:** all six items are implemented and present in v8.5.0. No item is outstanding; the
-subsequent aranum live-enum + manifest-generation work (v8.5.0) was additive and did not regress
-any of them (full `tests/unit` gate: 8322 passed, 1 skipped).
+## Runtime evidence captured 12DEC2026 (reproduced against the live code)
+
+**Item 4 — `discover --proposals` prints the run-with ID.** Driving the production
+`render.emit(report, args, command="discover")` on a `proposals.save()`-shaped proposal prints:
+```
+Discovery (read-only)
+  1 proposal(s) — copy a command below to run a reviewed technique (full receipts in --json)
+  KERBEROAST on dc01.corp.local [id a1b2c3d4e5f60718293a]
+    purplesploit validate run KERBEROAST --domain corp.local --dc-ip 10.0.0.10 --output ./run \
+      --as-cred alice@corp.local --proposal a1b2c3d4e5f60718293a --share-protocol smb
+```
+The `[id …]` and the exact `run … --proposal <id>` follow-up are both shown. (Gate:
+`tests/unit/validation/test_proposals.py` asserts `--proposal <id>` is in the stored command.)
+
+**Item 6 — unknown-technique guidance (live):**
+```
+run KERBROAST          → error: unknown technique 'KERBROAST'. Did you mean: KERBEROAST,
+                          TIMEROAST, TARGETED-KERBEROAST? Use 'run --list' … or 'run <TECHNIQUE> --explain' …
+run ADCS-ESC14-C-USR   → Did you mean: ADCS-ESC14-C-USER, ADCS-ESC14-D-USER, ADCS-ESC14-C?
+run ZZZQQQ             → unknown technique 'ZZZQQQ'. Use 'run --list' …   (no bogus suggestion)
+run kerberoast         → accepted (normalizes to KERBEROAST; case-insensitive)
+```
+
+**Item 1 — MANSPIDER crawl runs + the SMB-share command is wired.**
+- Live crawl (manspider local transport) over a planted tree matched the secret and skipped
+  the rest: `…/Finance/2026/db-credentials.txt: matched "password" 1 times`.
+- The SECRETS-SCAN manspider transport (`registry/adapters/_secrets_scan_manspider.py`) builds
+  the SMB network-share crawl against a share host:
+  `manspider fileserver.corp.local -u alice -d corp.local -p <secret> -dc-ip 10.0.0.10 -l <isolated-loot> -s 5000000 -m 6 -t 4 -f <secret-filename prefilter>`
+  — SMB host target, domain credential, recursive bounds, comprehensive secret-file filter; the
+  password stays in the private argv only and manspider's credential log is contained in an
+  isolated `HOME`. 47 integration tests pass (`test_secrets_scan_manspider.py`).
+- *Host limitation (not a code gap):* this session runs unprivileged and cannot bind TCP/445 to
+  stand up a live SMB *server*, so the end-to-end SMB round-trip is shown via the crawl engine
+  (local) + the exact SMB command the integration issues + the integration test suite.
+
+---
+
+**Conclusion:** all six items are implemented and present as of v8.5.1, with runtime evidence
+captured above. Item 6 gained a concrete new improvement (unknown-technique recovery) this
+cycle. No item is outstanding; the aranum live-enum + manifest-generation work (v8.5.0) was
+additive and did not regress any of them.

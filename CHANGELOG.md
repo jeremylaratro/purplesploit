@@ -5,6 +5,16 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.5.1] - 2026-12-12
+
+### Changed
+- **Clear, recoverable error when `validate run` is given an unknown technique.** Previously a
+  typo (e.g. `KERBROAST`, or `ADCS-ESC14-C-USR`) fell to argparse's default dump of all ~60
+  technique names with no guidance. Now the error names the bad value, offers the closest real
+  techniques ("Did you mean: KERBEROAST, TARGETED-KERBEROAST?"), and points at `run --list`
+  (full catalog) and `run <TECHNIQUE> --explain` (one technique's parameters) — both of which
+  need no connection or credentials. Technique names remain case-insensitive.
+
 ## [8.5.0] - 2026-12-12
 
 ### Added

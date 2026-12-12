@@ -53,6 +53,26 @@ tip: add --json to any command for the raw receipt (the default when piped);
      see `purplesploit-cli validate <command> --help` for a command's options.
 """
 
+def _technique_arg(value: str) -> str:
+    """Validate the ``run`` TECHNIQUE positional with an operator-friendly error.
+
+    Techniques are case-insensitive (``kerberoast`` -> ``KERBEROAST``). An unknown
+    value previously fell to argparse's default ``invalid choice`` dump of all ~60
+    names with no guidance. Instead, name the bad value, offer the closest matches
+    (typo recovery across long names like ``ADCS-ESC14-C-USER``), and point at the
+    teaching commands -- no connection or credentials needed to use them."""
+    name = str(value).upper()
+    if name in IMPLEMENTED:
+        return name
+    import difflib
+    close = difflib.get_close_matches(name, sorted(IMPLEMENTED), n=3, cutoff=0.5)
+    hint = f" Did you mean: {', '.join(close)}?" if close else ""
+    raise argparse.ArgumentTypeError(
+        f"unknown technique '{value}'.{hint} "
+        f"Use 'run --list' for the full catalog, or 'run <TECHNIQUE> --explain' "
+        f"for one technique's parameters.")
+
+
 def _add_format_flags(p: argparse.ArgumentParser) -> None:
     """Add --json / --human output overrides. Default (auto) is human on a TTY,
     JSON when piped -- so scripts and tests (non-TTY) get unchanged JSON."""
@@ -662,7 +682,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("pipeline", parents=[shared], help="enumerate and validate findings")
     run = commands.add_parser("run", parents=[shared], help="dispatch one technique",
                               formatter_class=argparse.RawDescriptionHelpFormatter)
-    run.add_argument("technique", choices=sorted(IMPLEMENTED), type=str.upper,
+    run.add_argument("technique", type=_technique_arg,
                      metavar="TECHNIQUE", help="technique to validate; use run --list for the catalog")
     run.add_argument("--list", action=TechniqueHelpAction, nargs=0,
                      help="list techniques by family and purpose; no connection or credentials needed")

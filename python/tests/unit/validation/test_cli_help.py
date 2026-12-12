@@ -158,3 +158,46 @@ def test_prerequisite_and_conflict_help(capsys):
     autopwn = _help(['autopwn', '--help-all'], capsys)
     assert 'typed risk' in autopwn and '--proof-only conflicts with --retain-access' in autopwn
     assert 'requires --execute' in autopwn
+
+
+# ---- UX: unknown-technique guidance (did-you-mean + catalog pointer) ----
+def _run_err(args, capsys):
+    """Run the validate CLI expecting an argparse error (exit 2); return stderr.
+    Technique validation happens during parse_args, before any engagement build,
+    so this never touches the network or credentials."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args)
+    assert exc.value.code == 2
+    return capsys.readouterr().err
+
+
+_BASE = ['--domain', 'x', '--dc-ip', '1.2.3.4', '--user', 'u', '--output', '/tmp/psx-unused']
+
+
+def test_run_unknown_technique_suggests_closest_and_points_to_catalog(capsys):
+    err = _run_err(['run', 'KERBROAST', *_BASE], capsys)
+    assert "unknown technique 'KERBROAST'" in err      # names the bad value verbatim
+    assert 'KERBEROAST' in err                         # closest real technique suggested
+    assert 'Did you mean' in err
+    assert 'run --list' in err and '--explain' in err  # points at the teaching commands
+    # and NOT the old 60-name argparse wall
+    assert 'invalid choice' not in err
+
+
+def test_run_unknown_long_name_typo_suggests_user_variant(capsys):
+    # typos in the long ADCS names are exactly where a plain choices dump is useless
+    err = _run_err(['run', 'ADCS-ESC14-C-USR', *_BASE], capsys)
+    assert 'ADCS-ESC14-C-USER' in err
+
+
+def test_run_gibberish_technique_has_no_bogus_suggestion(capsys):
+    err = _run_err(['run', 'ZZZQQQ', *_BASE], capsys)
+    assert "unknown technique 'ZZZQQQ'" in err
+    assert 'Did you mean' not in err                   # no close match -> no misleading hint
+    assert 'run --list' in err
+
+
+def test_run_technique_is_case_insensitive():
+    # a valid lowercase technique normalizes to the canonical name, not rejected
+    ns = cli.build_parser().parse_args(['run', 'kerberoast', *_BASE])
+    assert ns.technique == 'KERBEROAST'
