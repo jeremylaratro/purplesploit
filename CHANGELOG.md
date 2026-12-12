@@ -5,6 +5,16 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.5.0] - 2026-12-12
+
+### Added
+- **aranum enumeration now RUNS on the stock surfaces (live enum).** `aranum/network-enum` previously returned a `ran:false` stub on the CLI/TUI/web console because no runner was injected; it now falls back to a default runner that drives the **vendored** aranum orchestrator (or the installed `aranum` CLI when present). The runner executes both stages — `auto-enum.sh` (raw enumeration) **then** `report.py` — and verifies the advertised `findings.json` exists before reporting completion, so `findings_ref` always points at a real artifact. The `-p` password stays in the private argv only; the public envelope is still coded status + the registry-owned findings path.
+- **Manifest-driven enum capability generation (automatic aranum parity).** One registry capability per aranum dispatcher (`aranum/enum/<service>`, ~81) is generated from the vendored `dispatchers.json` + `service-metadata.json`, mapping service metadata (risk, requires_opt_in, requires_auth, dispatcher, phases) into the capability spec. Each generated capability runs read-only, scoped to its one service via `auto-enum.sh --only`. A new aranum dispatcher now appears in purplesploit with no code change; a malformed/absent manifest degrades to the orchestrated `network-enum` capability rather than breaking registry construction. Implements the full model in `docs/adr/ADR-ARANUM-PURPLESPLOIT-SEPARATION-11DEC2026.md`.
+
+### Fixed
+- **Live enum no longer reports a false `complete`.** The default runner now converts a non-OK enum/report exit code (enum tolerates `0`/`4`; report tolerates `0`/`1`), a timeout, a launch error, or an absent `findings.json` into a coded `error` envelope (`ran:true`) instead of claiming `complete`. (Cross-family review finding.)
+- **Malformed aranum manifest can no longer break registry construction.** Capability generation validates manifest shapes (a present-but-`null` `dispatchers`/`services`/`defaults` no longer raises), coerces dispatcher names to strings before de-duplication (so `7` and `"7"` collapse to one capability id instead of colliding at registration), and skips a bad record without dropping the rest. (Cross-family review finding.)
+
 ## [8.4.0] - 2026-12-11
 
 ### Changed

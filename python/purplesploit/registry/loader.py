@@ -14,7 +14,8 @@ from .adapters.executor_adapter import ExecutorCapabilityAdapter
 from .adapters.module_adapter import ModuleCapabilityAdapter
 from .adapters.aranum_spike import AranumEnumCapabilityAdapter
 from .adapters.aranum import (AranumNetworkEnumProvider,
-                              AranumPrivescEnumProvider)
+                              AranumPrivescEnumProvider,
+                              _generated_dispatcher_providers)
 from .adapters.secrets_scan import SecretsScanProvider
 from .adapters.fleet_privesc import FleetPrivescProvider
 
@@ -92,13 +93,19 @@ def register_aranum_spike(registry: CapabilityRegistry) -> int:
 def register_aranum(registry: CapabilityRegistry) -> int:
     """Register the REAL, secret-safe vendored-aranum capabilities (S5).
 
-    Two 'aranum' surface_kind capabilities: the network-enum orchestrator
-    (findings-by-reference) and the single-host read-only privesc enumeration
-    over nxc ssh/winrm. This supersedes the throwaway ``register_aranum_spike``.
+    The orchestrated network-enum (findings-by-reference) + single-host read-only
+    privesc enumeration, PLUS one generated capability per aranum dispatcher
+    (``aranum/enum/<service>``) synthesized from the vendored dispatchers.json +
+    service-metadata.json manifest, so enum parity tracks aranum automatically
+    (ADR 11DEC2026). This supersedes the throwaway ``register_aranum_spike``.
     """
     registry.register(AranumNetworkEnumProvider())
     registry.register(AranumPrivescEnumProvider())
-    return 2
+    count = 2
+    for provider in _generated_dispatcher_providers():
+        registry.register(provider)
+        count += 1
+    return count
 
 
 def register_secrets_scan(registry: CapabilityRegistry) -> int:
