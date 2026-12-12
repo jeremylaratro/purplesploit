@@ -95,18 +95,33 @@ run ZZZQQQ             → unknown technique 'ZZZQQQ'. Use 'run --list' …   (n
 run kerberoast         → accepted (normalizes to KERBEROAST; case-insensitive)
 ```
 
-**Item 1 — MANSPIDER crawl runs + the SMB-share command is wired.**
-- Live crawl (manspider local transport) over a planted tree matched the secret and skipped
-  the rest: `…/Finance/2026/db-credentials.txt: matched "password" 1 times`.
-- The SECRETS-SCAN manspider transport (`registry/adapters/_secrets_scan_manspider.py`) builds
-  the SMB network-share crawl against a share host:
-  `manspider fileserver.corp.local -u alice -d corp.local -p <secret> -dc-ip 10.0.0.10 -l <isolated-loot> -s 5000000 -m 6 -t 4 -f <secret-filename prefilter>`
-  — SMB host target, domain credential, recursive bounds, comprehensive secret-file filter; the
-  password stays in the private argv only and manspider's credential log is contained in an
+**Item 1 — MANSPIDER crawl runs against a LIVE SMB share (full round-trip).**
+Stood up a real impacket `SimpleSMBServer` on `0.0.0.0:445` inside a rootless user+net namespace
+(`unshare -Ur -n`; uid 0 in-ns, loopback up, 445 bindable) serving a temp dir as share
+`SECRETS`, then ran the crawl against `127.0.0.1`:
+- **Raw manspider over SMB:**
+  ```
+  [+] 127.0.0.1: Successful login as "pstest"
+  [+] 127.0.0.1\SECRETS\Finance\2026\db-credentials.txt: matched "password" 1 times
+  [+] Finished spidering 127.0.0.1
+  loot: …/loot/127.0.0.1_SECRETS_Finance_2026_dbcredentials.txt   (downloaded)
+  ```
+  manspider authenticated over SMB, walked the UNC path, matched the planted secret, and
+  downloaded the file.
+- **The purplesploit SECRETS-SCAN manspider transport (end-to-end)** against the same live share
+  (`_secrets_scan_manspider.run(...)` with a real `SubprocessRunner`):
+  ```
+  status : complete
+  findings: 3   by_category: {'suggestive_name': 2, 'password_assignment': 1}
+  files_scanned: 2  files_fetched: 2  hits: ['loc:…','loc:…'] (coded, opaque)
+  loot_ref: loot:…   partial: False
+  ```
+  purplesploit's own code crawled the SMB share, fetched files, and detected 3 secret findings
+  (the `db_password=` assignment + suggestive filenames). The password is **not** in the public
+  envelope; it stays in the private argv and manspider's credential log is contained in an
   isolated `HOME`. 47 integration tests pass (`test_secrets_scan_manspider.py`).
-- *Host limitation (not a code gap):* this session runs unprivileged and cannot bind TCP/445 to
-  stand up a live SMB *server*, so the end-to-end SMB round-trip is shown via the crawl engine
-  (local) + the exact SMB command the integration issues + the integration test suite.
+- The SMB-share crawl argv the transport issues:
+  `manspider <host> -u <user> -d <domain> -p/-H <secret> -dc-ip <ip> -l <isolated-loot> -s <size> -m <depth> -t <threads> -f <secret-filename prefilter>`.
 
 ---
 
