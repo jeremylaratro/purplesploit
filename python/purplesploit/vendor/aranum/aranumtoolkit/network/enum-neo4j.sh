@@ -68,8 +68,12 @@ while read -r target; do
                 hit "Neo4j DEFAULT CRED (neo4j/neo4j) WORKED: $ip:$port"
             fi
         else
-            printf 'ENUM_NEO4J_DEFAULT_CRED unset — default-cred attempt skipped\n' \
-                > "$OUT/$ip/default_cred_skipped.txt"
+            # Informational skip note. Emit via log() (a [HH:MM:SS]-prefixed line
+            # the report classifier suppresses) rather than a scanned .txt file —
+            # the phrase "default-cred" in a body artifact would otherwise match the
+            # generic default-cred HIGH rule and surface a false finding for a check
+            # that was deliberately NOT run. (REVIEW-020 follow-up.)
+            log "neo4j default-cred attempt skipped on $ip:$port (set ENUM_NEO4J_DEFAULT_CRED=1 to enable)"
         fi
     fi
 

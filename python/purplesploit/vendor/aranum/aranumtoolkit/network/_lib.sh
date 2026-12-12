@@ -199,17 +199,31 @@ miss() { printf "%s[-]%s %s\n" "$_ARANUM_YELLOW" "$_ARANUM_RESET" "$*"; }
 err()  { printf "%s[!]%s %s\n" "$_ARANUM_RED" "$_ARANUM_RESET" "$*"; }
 crit() { printf "%s[!!]%s %s\n" "$_ARANUM_RED" "$_ARANUM_RESET" "$*"; }
 
-# split  ip:port  or  [v6]:port  -> echoes "<ip> <port>"
+# split  ip:port  or  [v6]:port  -> echoes "<ip> <port>".  A bare ip with
+# no ":port" suffix emits "<ip> " (empty port), NOT "<ip> <ip>" — the
+# earlier form fed the IP back as a port to tools like rsync --port=<IP>
+# and made every wide-open daemon look like a syntax error.
 split_ipport() {
     local t="$1"
     if [[ "$t" == \[*\]:* ]]; then
         # [2001:db8::1]:22 -> 2001:db8::1 22
         local ip="${t#[}"
         ip="${ip%%]:*}"
-        echo "$ip" "${t##*]:}"
-    else
+        local tail_="${t##*]:}"
+        if [[ "$tail_" =~ ^[0-9]+$ ]]; then
+            echo "$ip" "$tail_"
+        else
+            # [v6]:<non-numeric> — reject the suffix so the dispatcher's
+            # default port kicks in, matching the bare-IP branch.
+            echo "$ip" ""
+        fi
+    elif [[ "$t" == *:* && "${t##*:}" =~ ^[0-9]+$ ]]; then
         # 10.0.0.1:22 -> 10.0.0.1 22
         echo "${t%:*}" "${t##*:}"
+    else
+        # bare IP or non-numeric suffix — emit empty port so the caller
+        # can supply the dispatcher's default.
+        echo "$t" ""
     fi
 }
 
@@ -375,3 +389,24 @@ if [ "${ENUM_THROTTLE:-0}" = 1 ]; then
     # shellcheck disable=SC2034  # sourced dispatchers consume this shared array.
     THROTTLE_NMAP_ARGS=(-T2)
 fi
+
+# nmap_target_file <out_dir> <newline-separated-ips>
+# Write the IP list to a stable file under <out_dir> and print the file's
+# absolute path on stdout so the caller can pass it to `nmap -iL`.
+# Replacement for the `-iL <(echo "$IPS")` process-substitution idiom —
+# that leaked bash's `/dev/fd/<N>` FD path into every `.nmap`/`.gnmap`
+# header (`# Nmap ... as: nmap ... -iL /dev/fd/63 -oA ...`), which told
+# the operator nothing about which hosts were actually scanned. The new
+# path lands in the output tree, so re-reading an evidence bundle later
+# shows the real target list every dispatcher ran against. Kept basename
+# fixed so a dispatcher that invokes nmap more than once reuses the
+# same file (the last writer wins, same semantics as the prior
+# single-use process substitution).
+nmap_target_file() {
+    local out="${1:-}" ips="${2:-}"
+    [ -n "$out" ] || { printf '%s\n' "/dev/null" ; return 1; }
+    mkdir -p "$out" 2>/dev/null || true
+    local f="$out/_nmap-targets.txt"
+    printf '%s\n' "$ips" > "$f"
+    printf '%s' "$f"
+}

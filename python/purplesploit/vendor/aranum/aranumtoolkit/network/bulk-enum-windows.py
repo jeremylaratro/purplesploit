@@ -23,6 +23,8 @@ knows the other:
                            time-limited LDAP against the host's own DC). Never implied.
     --use-smb-admin        REQUIRED explicit consent to use the smb transport at all
                            (admin-only; see ADR-003 D2 / ADR-006 SMB caveat below).
+    --winrm-stage          Explicit consent for over-budget WinRM payloads to use a
+                           random transient target temp file, removed in finally.
     -o, --output DIR       results dir
     -P, --parallel N       default 4, cap 16
     --throttle             gentle mode (-P 1 + inter-host delay)
@@ -39,8 +41,11 @@ with the Linux side: OK | AUTH_LOCKOUT | AUTH_FAIL | UNREACHABLE | REMOTE_ERR.
 TRANSPORTS
 ----------
 winrm (existing, ADR-003 D1): pywinrm session, ntlm/basic/kerberos/credssp,
-    5985/5986, --tls. `Invoke-Command`-equivalent keeps the script in the
-    remote process's memory — no on-disk artifact on the target.
+    5985/5986, --tls. Small scripts fit a single bounded command. The full
+    posture payload does not: it requires --winrm-stage, which exclusively
+    creates a random ``$env:TEMP\\aranum-<16hex>.ps1``, appends bounded base64
+    slices, executes it with ``powershell -File``, and removes it in a finally
+    block. This is a gated CLAUDE.md section 9 transient-write exception.
 
 ssh (NEW, ADR-006 D1c-1): Windows OpenSSH Server (port 22, override with
     --ssh-port). The PowerShell script is piped over ssh stdin to
@@ -68,7 +73,7 @@ smb (NEW, formalizes the old --use-smb-admin fallback, ADR-003 D2 /
     command output via a transient file written to the ADMIN$ share (and
     a temporary service/process is created via WMI/SCM) — this is visible
     to host-side EDR and leaves a forensic trace distinct from the
-    WinRM/SSH stdin-pipe transports. Treat --use-smb-admin as accepting
+    SSH stdin and small inline WinRM delivery. Treat --use-smb-admin as accepting
     that trade-off, not as "same OPSEC property, different protocol."
 
 WHAT THIS DOES NOT VALIDATE: see ADR-003's "What this ADR DOES NOT
@@ -98,6 +103,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -106,7 +112,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 # pywinrm is a hard dep at run-time but soft at import (so --help / --dry-run
 # work on hosts without pywinrm installed).
@@ -123,6 +129,21 @@ DEFAULT_SCRIPT = PROJECT_ROOT / "standalones" / "windows" / "Invoke-PrivEscEnum.
 POSTURE_SCRIPT = PROJECT_ROOT / "standalones" / "windows" / "Invoke-HostPosture.ps1"
 PARALLEL_CAP = 16
 TRANSPORT_NAMES = ("winrm", "ssh", "smb")
+# WinRS ultimately crosses cmd.exe on the supported targets, even when
+# skip_cmd_shell is requested. Keep every command below its ~8191-character
+# ceiling with margin for transport quoting. Staging slices are base64 text and
+# remain a multiple of four so every slice decodes independently.
+WINRM_COMMAND_BUDGET = 7500
+WINRM_STAGE_B64_SLICE_CHARS = 4000
+WINRM_STAGE_REQUIRED_MESSAGE = (
+    "full posture over winrm requires --winrm-stage "
+    "(writes+removes a transient target temp file)"
+)
+# WSMan operation timeouts are server-side receive keepalives, not a command
+# deadline.  Keep them short enough to re-poll promptly, while giving the HTTP
+# response longer than the WSMan operation itself to arrive.
+WINRM_OPERATION_TIMEOUT_SEC = 30
+WINRM_READ_TIMEOUT_SEC = 40
 AUTH_LOCKOUT_RE = re.compile(
     r"status_account_locked_out|account (?:is )?locked(?:.?out)?|0xc0000234|"
     r"data 775|the referenced account is currently locked out",
@@ -175,7 +196,9 @@ def parse_spec(spec: str, default_user: str, default_port: int) -> Optional[Targ
     user = default_user
     rest = spec
     if "@" in spec:
-        user, rest = spec.split("@", 1)
+        # Split at the target delimiter, not an earlier UPN delimiter.  A
+        # qualified target spec may be ``administrator@essos.local@host``.
+        user, rest = spec.rsplit("@", 1)
     # IPv6 bracketed: [::1]:port  OR  [::1]
     m = re.match(r"^\[([0-9a-fA-F:]+)\](?::(\d+))?$", rest)
     if m:
@@ -371,6 +394,12 @@ def _classify_winrm(rc: int, stderr: str) -> tuple[str, str]:
             or re.search(r"permission denied|logon_failure|invalid credentials|"
                          r"too many authentication failures", low)):
         return "AUTH_FAIL", "WinRM authentication rejected"
+    if exc_name == "WinRMOperationTimeoutError":
+        # Receive-operation timeouts are expected while a command is still
+        # running and are handled by _winrm_run's output polling loop.  If one
+        # ever escapes from another WSMan operation, it is still not evidence
+        # that the endpoint is unreachable.
+        return "REMOTE_ERR", "WinRM operation timed out outside output polling"
     if ("connection" in exc_name.lower() or "timeout" in exc_name.lower() or
             "winrmtransporterror" in exc_name.lower() or
             re.search(r"connection refused|no route to host|timed out|"
@@ -378,6 +407,12 @@ def _classify_winrm(rc: int, stderr: str) -> tuple[str, str]:
         return "UNREACHABLE", "WinRM endpoint unreachable"
     if rc == 127:
         return "UNREACHABLE", stderr or "pywinrm not installed"
+    # NOTE: rc 126 is overloaded — it is both the pre-connection over-budget
+    # refuse (--winrm-stage required, returned before any session) AND a possible
+    # remote script exit code; it is deliberately NOT special-cased to a reachable
+    # status here. Propagation ownership does not key on this: sweep only treats a
+    # clean OK as owned (OWNED_OUTCOMES), so a non-staged refuse never confers
+    # ownership regardless of how it classifies. See REVIEW-020.
     return "REMOTE_ERR", stderr or f"remote script exited rc={rc}"
 
 
@@ -390,6 +425,9 @@ def _classify_smb(rc: int, stderr: str) -> tuple[str, str]:
         # keep this honest if _smb_admin_run is ever called directly.
         return "UNREACHABLE", stderr or "impacket-wmiexec not on PATH"
     if rc == 126:
+        # Pre-connection size refuse (command too large for the SMB/WMI command
+        # line). Left as REMOTE_ERR: it never confers ownership because sweep only
+        # treats a clean OK as owned (OWNED_OUTCOMES). See REVIEW-020.
         return "REMOTE_ERR", stderr or "script too large for SMB/WMI command line"
     low = stderr.lower()
     if re.search(r"logon_failure|access_denied|authentication|login failure|"
@@ -402,13 +440,141 @@ def _classify_smb(rc: int, stderr: str) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------- transport implementations
+def _winrm_command_chars(command: str, arguments: tuple[str, ...]) -> int:
+    """Exact pywinrm join length for one WinRS command line."""
+    return len(" ".join((command, *arguments)))
+
+
+def _winrm_inline_command(script_text: str) -> tuple[str, tuple[str, ...]]:
+    encoded = base64.b64encode(script_text.encode("utf-16le")).decode("ascii")
+    return (
+        "powershell.exe",
+        ("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-EncodedCommand", encoded),
+    )
+
+
+def _winrm_requires_stage(script_text: str) -> bool:
+    command, arguments = _winrm_inline_command(script_text)
+    return _winrm_command_chars(command, arguments) > WINRM_COMMAND_BUDGET
+
+
+def _winrm_temp_filename() -> str:
+    """Return an operator-side randomized target filename (16 random hex chars)."""
+    return f"aranum-{secrets.token_hex(8)}.ps1"
+
+
+def _winrm_base64_slices(script_text: str) -> Iterator[str]:
+    encoded = base64.b64encode(script_text.encode("utf-8")).decode("ascii")
+    for offset in range(0, len(encoded), WINRM_STAGE_B64_SLICE_CHARS):
+        yield encoded[offset:offset + WINRM_STAGE_B64_SLICE_CHARS]
+
+
+def _winrm_control_args(command_text: str) -> tuple[str, ...]:
+    return ("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-Command", f'"{command_text}"')
+
+
+def _winrm_stage_commands(script_text: str, filename: str
+                          ) -> tuple[tuple[str, tuple[str, ...]],
+                                     list[tuple[str, tuple[str, ...]]],
+                                     tuple[str, tuple[str, ...]],
+                                     tuple[str, tuple[str, ...]]]:
+    """Build bounded create/append/execute/delete commands for one temp file."""
+    path_expr = f"(Join-Path $env:TEMP '{filename}')"
+    create_text = (
+        f"$p={path_expr};"
+        "$f=[IO.File]::Open($p,[IO.FileMode]::CreateNew,"
+        "[IO.FileAccess]::Write,[IO.FileShare]::None);$f.Dispose()"
+    )
+    create = ("powershell.exe", _winrm_control_args(create_text))
+    appends: list[tuple[str, tuple[str, ...]]] = []
+    for piece in _winrm_base64_slices(script_text):
+        append_text = (
+            f"$p={path_expr};$b=[Convert]::FromBase64String('{piece}');"
+            "$f=[IO.File]::Open($p,[IO.FileMode]::Append,"
+            "[IO.FileAccess]::Write,[IO.FileShare]::None);"
+            "try{$f.Write($b,0,$b.Length)}finally{$f.Dispose()}"
+        )
+        appends.append(("powershell.exe", _winrm_control_args(append_text)))
+    # cmd.exe expands %TEMP% while the explicit quotes preserve a temp path
+    # containing spaces. The randomized leaf never contains metacharacters.
+    execute = (
+        "powershell.exe",
+        ("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-File", f'"%TEMP%\\{filename}"'),
+    )
+    delete_text = (
+        f"$p={path_expr};Remove-Item -LiteralPath $p -Force "
+        "-ErrorAction SilentlyContinue;if(Test-Path -LiteralPath $p){exit 1}"
+    )
+    delete = ("powershell.exe", _winrm_control_args(delete_text))
+    for command, arguments in (create, *appends, execute, delete):
+        if _winrm_command_chars(command, arguments) > WINRM_COMMAND_BUDGET:
+            raise ValueError("internal WinRM staging command exceeds safe command budget")
+    return create, appends, execute, delete
+
+
+def _is_winrm_operation_timeout(exc: BaseException) -> bool:
+    exceptions = getattr(winrm, "exceptions", None)
+    timeout_class = getattr(exceptions, "WinRMOperationTimeoutError", None)
+    return ((isinstance(timeout_class, type) and isinstance(exc, timeout_class))
+            or type(exc).__name__ == "WinRMOperationTimeoutError")
+
+
+def _winrm_command_output(protocol: Protocol, shell_id: str,
+                          command_id: str) -> tuple[bytes, bytes, int]:
+    """V-6: operation timeouts are Receive keepalives, so re-poll."""
+    while True:
+        try:
+            return protocol.get_command_output(shell_id, command_id)
+        except Exception as exc:  # noqa: BLE001 - distinguish WSMan keepalive
+            if _is_winrm_operation_timeout(exc):
+                continue
+            raise
+
+
+def _winrm_issue_command(protocol: Protocol, shell_id: str, command: str,
+                         arguments: tuple[str, ...]) -> tuple[bytes, bytes, int]:
+    if _winrm_command_chars(command, arguments) > WINRM_COMMAND_BUDGET:
+        raise ValueError("WinRM command exceeds safe command budget")
+    command_id = protocol.run_command(shell_id, command, arguments)
+    try:
+        return _winrm_command_output(protocol, shell_id, command_id)
+    finally:
+        protocol.cleanup_command(shell_id, command_id)
+
+
+def _winrm_principal(user: str, *, domain: str = "",
+                     auth_scope: Optional[str] = None) -> str:
+    """Return the explicit NTLM principal pywinrm must authenticate.
+
+    Preserve a caller-supplied UPN or backslash principal.  Otherwise, an
+    explicitly declared domain qualifies the bare account as a UPN.  Explicit
+    local scope wins over a simultaneously present domain argument; this is a
+    WinRM-only mapping and deliberately does not alter the shared nxc/LDAP
+    auth-scope rules.
+    """
+    if "\\" in user or "@" in user:
+        return user
+    if user and domain and auth_scope != "local":
+        return f"{user}@{domain}"
+    return user
+
+
 def _winrm_run(target: Target, script_text: str, *, password: str, auth: str,
-               tls: bool, timeout: int, cert_validation: str = "ignore") -> tuple[int, str, str]:
+               tls: bool, timeout: int, cert_validation: str = "ignore",
+               domain: str = "", auth_scope: Optional[str] = None,
+               stage: bool = False) -> tuple[int, str, str]:
     """Send script_text as a PowerShell block over WinRM. Returns (rc, stdout, stderr).
 
-    pywinrm's Session.run_ps wraps the script in `powershell.exe -EncodedCommand
-    <base64-utf16-le>` which keeps the script in-memory on the target (no
-    disk write — matches the OPSEC property the ADR documents)."""
+    A small payload uses one bounded ``-EncodedCommand``. An over-budget
+    payload fails closed unless the operator explicitly authorized ``stage``;
+    that path writes a randomized transient temp file and removes it from a
+    finally block, including when output collection raises."""
+    requires_stage = _winrm_requires_stage(script_text)
+    if requires_stage and not stage:
+        return (126, "", WINRM_STAGE_REQUIRED_MESSAGE)
     if not HAS_PYWINRM:
         return (127, "", "pywinrm not installed (pip install pywinrm)")
     scheme = "https" if tls else "http"
@@ -419,19 +585,74 @@ def _winrm_run(target: Target, script_text: str, *, password: str, auth: str,
     endpoint = f"{scheme}://{host_in_url}:{target.port}/wsman"
     transport_kw = {"ntlm": "ntlm", "basic": "basic",
                     "kerberos": "kerberos", "credssp": "credssp"}[auth]
+    principal = (_winrm_principal(target.user, domain=domain, auth_scope=auth_scope)
+                 if auth == "ntlm" else target.user)
     try:
         session = winrm.Session(
             endpoint,
-            auth=(target.user, password),
+            auth=(principal, password),
             transport=transport_kw,
             server_cert_validation=cert_validation,
-            read_timeout_sec=timeout * 2,    # WinRM read should be ~2x connect
-            operation_timeout_sec=timeout,
+            read_timeout_sec=max(WINRM_READ_TIMEOUT_SEC, timeout * 2),
+            operation_timeout_sec=WINRM_OPERATION_TIMEOUT_SEC,
         )
-        r = session.run_ps(script_text)
-        return (r.status_code,
-                (r.std_out or b"").decode("utf-8", errors="replace"),
-                (r.std_err or b"").decode("utf-8", errors="replace"))
+        protocol: Protocol = session.protocol
+        shell_id = None
+        try:
+            shell_id = protocol.open_shell(codepage=65001)
+            if not requires_stage:
+                command, arguments = _winrm_inline_command(script_text)
+                stdout, stderr, rc = _winrm_issue_command(
+                    protocol, shell_id, command, arguments)
+            else:
+                filename = _winrm_temp_filename()
+                create, appends, execute, delete = _winrm_stage_commands(
+                    script_text, filename)
+                cleanup_warning = ""
+                try:
+                    create_out, create_err, create_rc = _winrm_issue_command(
+                        protocol, shell_id, *create)
+                    if create_rc != 0:
+                        detail = (create_err or create_out or b"stage create failed").decode(
+                            "utf-8", errors="replace")
+                        raise RuntimeError(f"WinRM stage create failed rc={create_rc}: {detail}")
+                    for append in appends:
+                        append_out, append_err, append_rc = _winrm_issue_command(
+                            protocol, shell_id, *append)
+                        if append_rc != 0:
+                            detail = (append_err or append_out or b"stage append failed").decode(
+                                "utf-8", errors="replace")
+                            raise RuntimeError(
+                                f"WinRM stage append failed rc={append_rc}: {detail}")
+                    stdout, stderr, rc = _winrm_issue_command(
+                        protocol, shell_id, *execute)
+                finally:
+                    # Section 9 exception: removal and Test-Path verification
+                    # are attempted even when execution/output polling raises.
+                    try:
+                        cleanup_out, cleanup_err, cleanup_rc = _winrm_issue_command(
+                            protocol, shell_id, *delete)
+                        if cleanup_rc != 0:
+                            detail = (cleanup_err or cleanup_out or b"deletion check failed")
+                            cleanup_warning = (
+                                "WinRM stage cleanup verification failed "
+                                f"rc={cleanup_rc}: "
+                                f"{detail.decode('utf-8', errors='replace')}"
+                            )
+                    except Exception as cleanup_exc:  # noqa: BLE001 - best effort
+                        cleanup_warning = (
+                            "WinRM stage cleanup verification raised "
+                            f"{type(cleanup_exc).__name__}: {cleanup_exc}"
+                        )
+                if cleanup_warning:
+                    warning_bytes = ("\n[!] " + cleanup_warning + "\n").encode("utf-8")
+                    stderr = (stderr or b"") + warning_bytes
+            return (rc,
+                    (stdout or b"").decode("utf-8", errors="replace"),
+                    (stderr or b"").decode("utf-8", errors="replace"))
+        finally:
+            if shell_id is not None:
+                protocol.close_shell(shell_id)
     except Exception as e:                   # noqa: BLE001  surface as winenum.err
         return (255, "", f"{type(e).__name__}: {e}")
 
@@ -448,7 +669,7 @@ def _smb_admin_run(target: Target, script_text: str, *, password: str,
     OUTPUT via a transient file written to the ADMIN$ share (and a
     temporary WMI/service-control-manager process), so this transport does
     NOT carry the full no-on-disk-artifact guarantee ADR-002 D1 documents
-    for the WinRM/SSH stdin-pipe transports. State this plainly to the
+    for SSH stdin and small inline WinRM delivery. State this plainly to the
     operator rather than implying parity — see the module docstring's SMB
     CAVEAT paragraph.
 
@@ -511,6 +732,8 @@ class TransportResult:
     status: str          # OK | AUTH_LOCKOUT | AUTH_FAIL | UNREACHABLE | REMOTE_ERR
     fail_reason: str = ""
     endpoint_port: Optional[int] = None
+    transport_note: str = ""
+    transient_target_file_used: bool = False
 
 
 class Transport:
@@ -545,15 +768,35 @@ class WinRMTransport(Transport):
         return "pywinrm not installed"
 
     def run(self, target: Target, script_text: str, args: argparse.Namespace) -> TransportResult:
+        scope = getattr(args, "auth_scope", None)
+        if scope not in {"local", "domain", "machine"}:
+            scope = "local" if getattr(args, "local_auth", False) is True else None
         rc, stdout, stderr = _winrm_run(
             target, script_text,
             password=args.password or "",
             auth=args.auth,
             tls=args.tls,
             timeout=args.connect_timeout,
+            domain=(getattr(args, "domain", "")
+                    if isinstance(getattr(args, "domain", ""), str) else ""),
+            auth_scope=scope,
+            stage=getattr(args, "winrm_stage", False) is True,
         )
         status, reason = _classify_winrm(rc, stderr)
-        return TransportResult(rc, stdout, stderr, status, reason)
+        needs_stage = _winrm_requires_stage(script_text)
+        staged = needs_stage and getattr(args, "winrm_stage", False) is True
+        if staged:
+            note = ("WinRM used a random transient target temp file; removal and "
+                    "deletion verification were attempted in finally.")
+        elif needs_stage:
+            note = "WinRM refused an over-budget payload; no target temp file was written."
+        else:
+            note = "WinRM selected bounded single-command delivery; no target temp file."
+        return TransportResult(
+            rc, stdout, stderr, status, reason,
+            transport_note=note,
+            transient_target_file_used=staged,
+        )
 
 
 class SSHTransport(Transport):
@@ -743,6 +986,8 @@ def run_one_host(target: Target, script_text: str, args: argparse.Namespace,
         "size_bytes": len(result.stdout.encode("utf-8")),
         "err_bytes":  len(result.stderr.encode("utf-8")),
         "transport": used_transport, "transports_attempted": attempts,
+        "transport_note": result.transport_note,
+        "transient_target_file_used": result.transient_target_file_used,
         "auth": args.auth,
         "tls": args.tls,
         "script": str(args.script),
@@ -775,6 +1020,7 @@ def _run_log(out_dir: Path, msg: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
+        prog=os.environ.get("ARANUM_PROG") or "bulk-enum-windows.py",
         description=__doc__.split("\n\n")[0],
         epilog=(
             "TRANSPORT-VALIDATION CAVEAT (ADR-003 / ADR-006):\n"
@@ -836,6 +1082,14 @@ def main() -> int:
                          "Delivers the script as an in-memory powershell -EncodedCommand; "
                          "fits smaller --scripts only (the default is too large for the WMI "
                          "cmdline — it then returns rc=126 + guidance).")
+    ap.add_argument("--winrm-stage", action="store_true",
+                    help="Explicit consent for WinRM payloads over the safe single-command "
+                         "budget: exclusively create a random script under the target's "
+                         "TEMP directory, append it in bounded base64 slices, run it via "
+                         "powershell -File, and always attempt removal + deletion "
+                         "verification in finally. This is a gated transient target-write "
+                         "exception under section 9. Without this flag the full posture "
+                         "payload fails closed.")
     ap.add_argument("-o", "--output", required=True, help="results dir")
     ap.add_argument("-P", "--parallel", type=int, default=4,
                     help=f"parallel workers (default 4, capped at {PARALLEL_CAP})")
@@ -936,6 +1190,7 @@ def main() -> int:
                      f"resume={args.resume}")
     _run_log(out_dir, f"user={args.user or '<bare>'} auth={args.auth} "
                      f"tls={args.tls} port={args.port} script={script_path.name} "
+                     f"winrm_stage={args.winrm_stage} "
                      f"transport_order={','.join(transport_order)} "
                      f"usable={','.join(usable_order) or '<none>'}")
 

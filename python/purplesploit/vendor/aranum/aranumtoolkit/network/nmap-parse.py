@@ -136,12 +136,20 @@ SERVICE_MAP = {
     "ftp":        ({21, 990},                   r"^(ftp|ftps)"),
     "smtp":       ({25, 465, 587, 2525},        r"^(smtp|smtps|submission)"),
     "snmp":       ({161, 162},                  r"^snmp"),
-    "dns":        ({53},                        r"^domain"),
+    "dns":        ({53},                        r"^domain(-s)?$"),
     "nfs":        ({2049, 111},                 r"^(nfs|rpcbind|portmap)"),
     "redis":      ({6379},                      r"^redis"),
     "mongo":      ({27017, 27018, 27019},       r"^mongo"),
     "elastic":    ({9200, 9300},                r"^elastic"),
     "telnet":     ({23, 992},                   r"^telnet"),
+    # IRC / IRCd family. 194 (IANA irc), 529 (irc-serv), 994 (ircs TLS),
+    # 6660-6669 (classic IRC range — nmap labels them plain `irc`), 6697
+    # (ircs-tls defacto), 7000/7001 (freenode/libera historical). Regex
+    # anchored to known labels to avoid absorbing IRC-prefixed vendor
+    # names (e.g. `ircd-ratbox` is explicit in the alternation).
+    "irc":        ({194, 529, 994, 6660, 6661, 6662, 6663, 6664, 6665,
+                    6666, 6667, 6668, 6669, 6697, 7000, 7001},
+                   r"^(irc|ircs|ircd|ircu|ircd-ratbox|ircd-hybrid|ngirc|ngircd|unrealircd|inspircd|charybdis)$"),
     "vnc":        ({5800, 5900, 5901, 5902},    r"^vnc"),
     "rsync":      ({873},                       r"^rsync"),
     "oracle":     ({1521, 1522, 1526},          r"^oracle"),
@@ -153,6 +161,47 @@ SERVICE_MAP = {
     "mqtt":       ({1883, 8883},                r"^mqtt"),
     "activemq":   ({61616, 8161, 5672, 61613}, r"^(activemq|stomp|amqp)"),
     "jmx":        ({1099, 9999, 9010, 11099},   r"^(java-rmi|jmx|jmxrmi)"),
+    # CORBA / GIOP / IIOP family. 2809 is the IANA corbaloc port; 683/684
+    # are the original IIOP + IIOP/SSL assignments; 535 (iiop), 1049/1050
+    # (Sun ORB + CORBA MgmtAgent); 3528/3529 (JBoss CORBA); 10500
+    # (JacORB default); 11111 (OmniORB). Note: port 11211 is memcached-
+    # owned above — intentionally NOT included here even though some
+    # OmniORB deployments collide. Regex matches the real nmap-services
+    # labels for iiop/corba-iiop variants only (anchored to avoid
+    # absorbing java-or-OTGfileshare etc.). The dispatcher confirms
+    # protocol via a GIOP magic-byte probe regardless of label.
+    "giop":       ({535, 683, 684, 1049, 1050, 2809, 2810,
+                    3528, 3529, 10500, 11111},
+                   r"^(iiop|corba-iiop|corba-iiop-ssl|nsiiops|giop)$"),
+    # XML-RPC over HTTP. Dedicated ports: 602 (xmlrpc-beep, nmap label),
+    # 8834 (nessus-xmlrpc). The HTTP/HTTPS ports owned by http/https
+    # don't need to be listed here — auto-enum routes a port to EVERY
+    # matching category, so the xmlrpc dispatcher can only fire on a
+    # host that nmap labeled xmlrpc OR on one of these two dedicated
+    # ports. The never-match regex `a^` is intentional for the ports-only
+    # case (xmlrpc never appears as a plain nmap service on 80/443;
+    # operators tag with --service xmlrpc when they want this path).
+    "xmlrpc":     ({602, 8834},
+                   r"^(xmlrpc|xmlrpc-beep|nessus-xmlrpc)$"),
+    # JSON-RPC: web endpoints (any HTTP/S port, dispatcher runs if nmap
+    # labeled jsonrpc OR if the port is a known chain RPC) + TCP
+    # chain-specific ports (Bitcoin, Ethereum geth/erigon, Solana,
+    # Polkadot/Substrate, Ethereum devp2p). devp2p (30303) isn't
+    # JSON-RPC itself but a devp2p node is a strong fingerprint for
+    # a 8545-exposed geth so we route both here.
+    "jsonrpc":    ({8332, 8333, 8545, 8546, 8899, 9933, 30303},
+                   r"^(jsonrpc|json-rpc|geth|erigon|bitcoin|solana)$"),
+    # ASTi Voisus comms platform (PLAN-004 A.6). LAB-UNTESTED — port
+    # set is derived from public documentation, not a live deployment.
+    # Routes port-only on 4000 (ACE Studio), 4040 (admin HTTP), and
+    # 4443 (admin HTTPS when deployed). The never-match regex `a^` is
+    # intentional: Voisus is proprietary and does not appear in
+    # nmap-services, so a service-name match is impossible and would
+    # only cause false-positives if we tried to anchor on sim-adjacent
+    # labels. Operator tags with `--service voisus` or `--port 4040` to
+    # force the dispatcher.
+    "voisus":     ({4000, 4040, 4443},
+                   r"a^"),
     # P1 services added in iteration C. Memcached (11211) is unauth by default
     # and frequently world-reachable. RabbitMQ mgmt (15672) ships with the
     # famous guest/guest default. CouchDB (5984/6984) has CVE-2017-12635 +
@@ -222,8 +271,25 @@ SERVICE_MAP = {
     "monitoring": ({10050, 10051, 5666, 8089},
                    r"^(zabbix|nrpe|nagios|splunk|splunkd)"),
     # I-H — backup infrastructure detection (Veeam REST, CommVault, NetBackup)
-    "backup":     ({9392, 8400, 81, 1556, 7778, 7779, 8543},
-                   r"^(veeam|commvault|netbackup|vnetd|pbx_exchange|bpcd|avamar|cohesity|rubrik)"),
+    "backup":     ({# Veeam B&R family
+                    2500, 6160, 6165, 9392, 9393, 9395, 9401,
+                    10001, 10002, 10003, 10004, 10005, 10006,
+                    # CommVault
+                    8400, 81,
+                    # Veritas NetBackup data-plane + control-plane
+                    1556, 13701, 13702, 13705, 13706, 13708, 13709,
+                    13710, 13713, 13720, 13721, 13722, 13724, 13782, 13783,
+                    # Bacula (director / file daemon / storage daemon)
+                    9101, 9102, 9103,
+                    # BackupExec Agent / NDMP (NDMP 10000 shared with
+                    # legacy Avamar-ish services — context from the
+                    # dispatcher probe disambiguates)
+                    6101, 6103, 6106, 10000,
+                    # Dell Avamar / PowerProtect legacy TCP
+                    7778, 7779,
+                    # Appliance REST APIs (Rubrik, Cohesity, PPDM, …)
+                    8543},
+                   r"^(veeam|commvault|netbackup|vnetd|pbx_exchange|bpcd|avamar|cohesity|rubrik|bacula-dir|bacula-fd|bacula-sd|backupexec|ndmp)$"),
     # Operator-centric expansion — artifact/container registries, platform
     # control planes, and storage fabrics. HTTP product detection catches
     # these on random ports; these categories prioritize common fixed ports.

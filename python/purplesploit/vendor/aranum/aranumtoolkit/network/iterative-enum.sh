@@ -33,7 +33,7 @@ CONNECT_TIMEOUT="${ENUM_CONNECT_TIMEOUT:-8}"
 
 usage() {
     cat <<EOF
-Usage: $0 [-i nmap.xml] [--enum-output DIR] [-o DIR] [options]
+Usage: ${ARANUM_PROG:-$(basename "$0")} [-i nmap.xml] [--enum-output DIR] [-o DIR] [options]
 
 Inputs:
   -i, --input FILE        nmap output (.xml/.gnmap/.nmap). If omitted, reads

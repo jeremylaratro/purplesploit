@@ -905,10 +905,41 @@ _DEFAULT_RULES_RAW: list = [
 # shells/log collectors drop the ESC byte and leave literal "[1;32m" fragments.
 _ANSI_RE = re.compile(r"(?:\x1b)?\[[0-9;]*m")
 
-# Structured evidence the finding walkers skip — machine-readable artifacts, not
-# finding text. Line-scanning them double-counts against sibling .txt and lets the
-# broad LOW banner rule match JSON keys.
-_SKIP_SCAN_SUFFIXES = {".json", ".xml", ".pem"}
+# Structured/raw evidence the finding walkers skip — machine-readable or raw
+# target-response artifacts, not finding text. Line-scanning them double-counts
+# against sibling .txt, lets the broad LOW banner rule match JSON keys, and — for
+# raw HTTP response artifacts — mines target-controlled bytes for severity
+# keywords and surfaces them as findings.
+#   .json/.xml/.pem — machine-readable structured bodies (e.g. the v0.35.3 service
+#     bodies saved as `.json` so an operator-named resource can't match a rule).
+#   .html/.headers/.body — RAW HTTP response artifacts dumped only as in-script
+#     corroboration for a grep: `source_*.html` (enum-http/https root HTML, used by
+#     the product-fingerprint regex), the `*_*.headers` response-header dumps, and
+#     the `*_*.body` response-body dumps written by enum-{http,https,storage,
+#     platform,artifact,backup}.sh. Every such file is consumed by an in-script
+#     `grep … && hit/crit`, so the real detection is re-emitted as a dispatcher
+#     STDOUT marker → `_dispatcher.log`; the raw file carries no finding of its own.
+#     Line-scanning them let a target-controlled body (e.g. a genuine iDRAC page
+#     whose text contains the word "CRITICAL", or a root page named with a severity
+#     keyword) surface as an unrelated finding regardless of what was detected.
+#     See REVIEW-020 follow-up (iDRAC body-scan blocker, re-review bzazbvkqd F1).
+_SKIP_SCAN_SUFFIXES = {".json", ".xml", ".pem", ".html", ".headers", ".body"}
+# Top-level `_*` files a walker must NOT line-scan for findings — runner metadata
+# and operator guidance, not detections, whose descriptive text can incidentally
+# match a severity rule and surface as a false finding:
+#   _nmap_commands.log — the dispatch runner's command journal (enum-unknown.sh
+#     `log_nmap_cmd`: "[<ISO>] baseline: timeout … nmap …"). See V-FINDING-3.
+#   _hints.txt — operator hints/follow-up GUIDANCE only. Dispatchers emit real
+#     findings to STDOUT via _lib.sh crit()/hit()/miss()/err() ([!!]/[+]/[-]/[!]
+#     markers), captured to `_dispatcher.log`; `_hints.txt` is written solely by
+#     `echo "Hint: …"` and "<service> follow-ups:" heredocs (~66 dispatchers),
+#     e.g. "* CORS reflection — see cors_*.txt; … critical", "* JWTs found …
+#     alg=none", "* CVE-2022-0543 … unauth RCE". On a benign/default service those
+#     describe what to CHECK, not what was FOUND, yet graded CRITICAL/HIGH (a false
+#     CRITICAL CORS on a default nginx; 17/21 findings in the docker dispatcher
+#     sweep). No dispatcher writes a crit()/hit() finding to _hints.txt.
+#     See REVIEW-020 follow-up (docker service-dispatcher validation).
+_SKIP_SCAN_NAMES = {"_nmap_commands.log", "_hints.txt"}
 
 
 def _clean_line(line: str) -> str:
@@ -972,6 +1003,12 @@ def _classify(line: str, rules: "list[Rule]") -> "Rule | None":
 _SUPPRESS_MARKERS: tuple = (
     re.compile(r"^\s*\[-\]\s"),                            # _lib.sh miss  → [-] ...
     re.compile(r"^\s*\[\d{2}:\d{2}:\d{2}\]\s"),            # _lib.sh log   → [HH:MM:SS] ...
+    # V-FINDING-3: the dispatch runner's ISO-8601 command journal
+    # (`_nmap_commands.log`) is excluded from finding-walking at the source
+    # (_SKIP_SCAN_NAMES), which is file-scoped and cannot suppress a real finding.
+    # A line-shape marker here was dropped: requiring a `<label>:` after the
+    # timestamp still over-suppressed a genuine unmarked finding whose text begins
+    # with a severity word (e.g. "[<ISO>] CRITICAL: ..."). See REVIEW-020.
     re.compile(r"^\S+\s+\S+\s+\d{1,5}\s+\S+\s+\[-\]\s"),   # NetExec       → PROTO host port name [-] ...
 )
 
@@ -1086,23 +1123,31 @@ def _classify_line(line: str, rules: "list[Rule]") -> "Rule | None":
 
 
 # NR-1: lines the walker line-scans must skip before classification — they are
-# structure, not findings. Exactly three shapes: a `#` comment line (ldapsearch
-# echoes `# filter: ...` / `# requesting: ...`), a blank line, and a BARE
-# dispatcher severity marker with nothing after it. The marker anchor ends at
-# `\s*$` so `[!] CRITICAL: real content` (which carries content after the
-# colon) is NOT noise. Applied at the walker call sites, never inside
+# structure, not findings. Four shapes: a `#` comment line (ldapsearch echoes
+# `# filter: ...` / `# requesting: ...`), a blank line, a BARE dispatcher severity
+# marker with nothing after it, and a `=== <label> ===` section divider echoed
+# into probe-output evidence. The marker anchor ends at `\s*$` so `[!] CRITICAL:
+# real content` (which carries content after the colon) is NOT noise. Applied at
+# the walker call sites, never inside
 # `_structured_finding`, so a structured promoter can still build a finding
 # whose evidence is a `#`-comment hint file.
 _NOISE_COMMENT_RE = re.compile(r"^\s*#")
 _NOISE_BARE_MARKER_RE = re.compile(
     r"^\s*\[!\]\s*(?:CRITICAL|HIGH|MEDIUM|LOW|INFO)\s*$", re.I)
+# Dispatcher section dividers echoed into probe-output evidence files, e.g.
+# enum-activemq.sh "=== unauth GET / ===" / "=== Jolokia /list ===". They label a
+# captured probe, not a detection, but the generic keyword rules match words like
+# "UNAUTH" inside the label. A "=== … ===" divider is never a finding — real
+# detections carry a [!!]/[+]/[-] marker. (REVIEW-020 follow-up.)
+_NOISE_SECTION_DIVIDER_RE = re.compile(r"^\s*={2,}\s.*\s={2,}\s*$")
 
 
 def _is_noise_line(line: str) -> bool:
     cleaned = _clean_line(line)
     return (not cleaned.strip()
             or _NOISE_COMMENT_RE.match(cleaned) is not None
-            or _NOISE_BARE_MARKER_RE.match(cleaned) is not None)
+            or _NOISE_BARE_MARKER_RE.match(cleaned) is not None
+            or _NOISE_SECTION_DIVIDER_RE.match(cleaned) is not None)
 
 
 def _load_rules(path: Path | None) -> "list[Rule]":
@@ -2596,6 +2641,8 @@ def walk_findings(out_dir: Path, rules, service_metadata: dict | None = None,
                 # the walker always claimed to do; the filter was missing.)
                 if fp.suffix.lower() in _SKIP_SCAN_SUFFIXES:
                     continue
+                if fp.name in _SKIP_SCAN_NAMES:
+                    continue
                 try:
                     text = fp.read_text(errors="replace")
                 except Exception:
@@ -2617,9 +2664,18 @@ def walk_findings(out_dir: Path, rules, service_metadata: dict | None = None,
                         protocol,
                         rule_id=matched.rule_id,
                     )
-        # Also scan top-level _dispatcher.log / _hints.txt / _findings.txt
+        # Also scan top-level dispatcher output (_dispatcher.log / _findings.txt).
+        # _hints.txt (operator hints/guidance) and _nmap_commands.log (command
+        # journal) are runner metadata, not detections, and are skipped via
+        # _SKIP_SCAN_NAMES.
         for top_fp in sorted(svc_dir.glob("_*")):
             if not top_fp.is_file():
+                continue
+            # Command/metadata journals (e.g. _nmap_commands.log) and structured
+            # artifacts are runner provenance, not finding text — their echoed
+            # commands can incidentally match a severity rule (V-FINDING-3).
+            if (top_fp.name in _SKIP_SCAN_NAMES
+                    or top_fp.suffix.lower() in _SKIP_SCAN_SUFFIXES):
                 continue
             try:
                 text = top_fp.read_text(errors="replace")
@@ -3201,7 +3257,7 @@ def _summary(findings: list[dict], out_dir: Path | None = None) -> dict:
     coverage_counts: dict[str, int] = defaultdict(int)
     for record in coverage:
         coverage_counts[str(record.get("status", "unassessed"))] += 1
-    return {
+    summary = {
         "hosts": sorted(hosts),
         "services": sorted(services),
         "hosts_assessed": sorted({c["host"] for c in coverage
@@ -3215,6 +3271,46 @@ def _summary(findings: list[dict], out_dir: Path | None = None) -> dict:
         "counts": dict(counts),
         "by_service": {s: dict(v) for s, v in by_service.items()},
     }
+    if out_dir is not None:
+        sweep = _load_sweep_summary(out_dir)
+        if sweep is not None:
+            summary["sweep"] = sweep
+    return summary
+
+
+def _load_sweep_summary(out_dir: Path) -> dict | None:
+    """Read the small recursion summary defensively for report rendering."""
+    path = out_dir / "sweep-summary.json"
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(value, dict) or value.get("schema") != "sweep-summary-1":
+        return None
+    if (not isinstance(value.get("waves"), int) or isinstance(value["waves"], bool)
+            or value["waves"] < 0):
+        return None
+    if (not isinstance(value.get("propagated_cred_count"), int)
+            or isinstance(value["propagated_cred_count"], bool)
+            or value["propagated_cred_count"] < 0):
+        return None
+    owned_per_wave = value.get("owned_per_wave")
+    halted = value.get("lockout_halted_accounts")
+    if not isinstance(owned_per_wave, list) or not isinstance(halted, list):
+        return None
+    for row in owned_per_wave:
+        if (not isinstance(row, dict) or not isinstance(row.get("wave"), int)
+                or not isinstance(row.get("hosts"), list)
+                or not all(isinstance(host, str) for host in row["hosts"])):
+            return None
+    for account in halted:
+        if (not isinstance(account, dict)
+                or not isinstance(account.get("auth_scope"), str)
+                or not isinstance(account.get("account"), str)):
+            return None
+    return value
 
 
 def _md_text(s: object) -> str:
@@ -3330,6 +3426,24 @@ def render_markdown(findings: list[dict], summary: dict, run_label: str,
         n = summary["counts"].get(sev, 0)
         out.append(f"  - {sev}: {n}")
     out.append("")
+
+    sweep = summary.get("sweep")
+    if isinstance(sweep, dict):
+        out.append("## Sweep recursion")
+        out.append("")
+        out.append(f"- **Waves completed**: {sweep.get('waves', 0)}")
+        out.append(
+            f"- **Credentials propagated**: {sweep.get('propagated_cred_count', 0)}"
+        )
+        out.append(
+            "- **Lockout-halted accounts**: "
+            f"{len(sweep.get('lockout_halted_accounts', []))}"
+        )
+        out.append("- **Newly owned hosts by wave**:")
+        for row in sweep.get("owned_per_wave", []):
+            hosts = ", ".join(redactor(str(host)) for host in row.get("hosts", [])) or "none"
+            out.append(f"  - wave {row.get('wave', '?')}: {hosts}")
+        out.append("")
 
     # Per-host verdict table — bulk-enum mode only. Shown BEFORE the
     # service breakdown because for bulk-enum the operator's first question
@@ -3597,7 +3711,11 @@ def collect(out_dir: Path, rules, service_metadata: "dict | None" = None,
         # any non-root top-level dir is still a service dir. "mixed" when both
         # kinds coexist, else "bulk-enum". per_host is the unified table filtered
         # to the bulk hosts (service findings have no bulk per-host verdict).
-        exclude = {r.name for r in roots}
+        # Propagation cells are an append-only audit tree.  Only their single
+        # owned-host copies under the marked OS roots are report evidence; if
+        # the raw cell tree were treated as a service directory, failed/retried
+        # cells would be double-ingested under a fake "propagation" service.
+        exclude = {r.name for r in roots} | {"propagation", "rediscovery"}
         service_dirs = [p for p in out_dir.iterdir()
                         if p.is_dir() and not p.is_symlink()
                         and p.name not in exclude
@@ -3642,7 +3760,8 @@ def collect(out_dir: Path, rules, service_metadata: "dict | None" = None,
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+    ap = argparse.ArgumentParser(prog=os.environ.get("ARANUM_PROG") or "report.py",
+                                 description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out_dir", help="auto-enum output directory (the one passed to -o)")
     ap.add_argument("--label", default="", help="run label (default: dir name)")
@@ -3742,6 +3861,8 @@ def main() -> int:
         redactor.set_known_hosts(list(summary.get("hosts", []))
                                  + _posture_identities(posture, quarantined)
                                  + [str(item.get("host", "")) for item in auth_outcomes]
+                                 + [str(host) for host in summary.get("sweep", {}).get(
+                                     "discovered", [])]
                                  + outcome_identities)
         for f in findings_json["findings"]:
             f["host"] = redactor(f["host"])
@@ -3773,6 +3894,17 @@ def main() -> int:
             findings_json["summary"][field] = [redactor(h) for h in summary.get(field, [])]
         for record in findings_json["summary"].get("coverage", []):
             record["host"] = redactor(str(record.get("host", "")))
+        sweep_summary = findings_json["summary"].get("sweep")
+        if isinstance(sweep_summary, dict):
+            for field in ("owned", "discovered", "rediscovery_rejected"):
+                sweep_summary[field] = [
+                    redactor(str(host)) for host in sweep_summary.get(field, [])
+                ]
+            for row in sweep_summary.get("owned_per_wave", []):
+                if isinstance(row, dict):
+                    row["hosts"] = [
+                        redactor(str(host)) for host in row.get("hosts", [])
+                    ]
         if per_host:
             findings_json["per_host"] = {redactor(h): v for h, v in findings_json["per_host"].items()}
     (out_dir / "findings.json").write_text(json.dumps(findings_json, indent=2))

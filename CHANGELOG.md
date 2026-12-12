@@ -5,6 +5,15 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.4.0] - 2026-12-11
+
+### Changed
+- **Re-vendored aranum 0.34.0 -> 0.36.0** (upstream `3a60a3c`) so purplesploit's `aranum/network-enum` runs aranum's current dispatcher set. Adds 5 new service dispatchers (**giop, irc, jsonrpc, voisus, xmlrpc**; 76 -> 81) plus the 0.35.x/0.36.0 detection improvements (Prometheus/JMX, Nexus, Cassandra 4.x, Kubernetes 401, Mongo client-less, MySQL 8.4) and new network modules. The read-only privesc subset is unchanged (SHA-pinned allowlist verified intact; the changed `creds-hunt.sh` and new `key-harvest.sh` are inert, not in the subset).
+
+### Added
+- **Dispatcher-manifest parity gate** (`tests/unit/registry/test_aranum_manifest_parity.py`) pins the vendored dispatcher set + `tool_version` + `VERSION`, so any future re-vendor that changes which aranum features purplesploit exposes is a visible, reviewed delta instead of silent drift.
+- **ADR: aranum/purplesploit separation of concerns** (`docs/adr/ADR-ARANUM-PURPLESPLOIT-SEPARATION-11DEC2026.md`) — recommends aranum = enumeration/detection engine, purplesploit = validation/foothold/proof + single console, with enum parity made **automatic by generating registry capabilities from aranum's published `dispatchers.json` + `service-metadata.json` manifest** (the manifest aranum already publishes "for purplesploit"). Roadmap: make the enum path actually run on stock surfaces, manifest-driven capability generation, and an exploit manifest for the foothold lane.
+
 ## [8.3.2] - 2026-12-09
 
 ### Security

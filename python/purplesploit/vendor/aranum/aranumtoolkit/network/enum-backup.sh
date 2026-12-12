@@ -164,8 +164,114 @@ while read -r target; do
             fi
             ;;
 
+        9101|9102|9103)
+            # ---------- Bacula (director / fd / sd) ----------
+            # Bacula's wire protocol is TLS-optional; the clear-text
+            # handshake is a short ASCII hello. Any Bacula daemon
+            # replies with either a greeting (`2000 OK Hello`) or an
+            # auth-required error that still identifies as Bacula.
+            have nc || { miss "nc missing — skipping bacula probe"; continue; }
+            bc_file="$OUT/$ip/bacula_${port}.txt"
+            printf 'Hello aranum calling\n' | timeout 5 nc -w4 "$ip" "$port" > "$bc_file" 2>&1 || true
+            # Role from port number (also leaks from the reply when present)
+            case "$port" in
+                9101) role="director" ;;
+                9102) role="file-daemon" ;;
+                9103) role="storage-daemon" ;;
+            esac
+            if grep -qiE 'bacula|hello|TLS=|not authorized|2000|Dir|Fd|Sd|"Who are you"' "$bc_file" 2>/dev/null; then
+                version=$(grep -oE 'bacula[- ]?[0-9]+\.[0-9]+(\.[0-9]+)?' "$bc_file" | head -1 || true)
+                hit "Bacula ${role} detected: $ip:$port${version:+ — $version}"
+            fi
+            ;;
+
+        6101|6103|6106)
+            # ---------- Symantec/Veritas BackupExec Agent ----------
+            # BE agent on these ports speaks a proprietary binary and
+            # often ignores blind connects. nmap-NSE is the authoritative
+            # banner probe; we fall back to a short nc banner grab.
+            be_file="$OUT/$ip/backupexec_${port}.txt"
+            if have nmap; then
+                nmap -Pn -sT -p "$port" --script banner \
+                    --max-retries 1 --host-timeout 15s \
+                    "$ip" -oN "$be_file" 2>/dev/null || true
+                if grep -qiE '(backupexec|backup-exec|^[0-9]+/tcp[[:space:]]+open[[:space:]]+(backupexec|synchronet-rtc|rets))' "$be_file" 2>/dev/null; then
+                    hit "Veritas BackupExec Agent detected: $ip:$port"
+                fi
+            elif have nc; then
+                timeout 5 nc -w4 "$ip" "$port" > "$be_file" 2>&1 < /dev/null || true
+                grep -qiE '(backupexec|BE Agent)' "$be_file" 2>/dev/null \
+                    && hit "Veritas BackupExec Agent detected: $ip:$port"
+            fi
+            ;;
+
+        10000)
+            # ---------- NDMP (BackupExec / legacy Avamar use this) ----------
+            # NDMP NOTIFY_CONNECTION_STATUS as the first client message
+            # elicits a NDMP_CONNECT_CLOSE or a version-matched NDMP
+            # banner. A reply byte 0x80/0xa0 identifies NDMP.
+            ndmp_file="$OUT/$ip/ndmp_${port}.bin"
+            # NDMP header: 24-byte NDMP_REPLY (big-endian u32 length +
+            # sequence + timestamp + msg type + reply seq + err). We
+            # send a minimal NDMP_CONNECT_OPEN (msg 0x0902): 24-byte
+            # header + body (u32 protocol_version = 4).
+            printf '\x00\x00\x00\x20\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\x02\x00\x00\x00\x00\x00\x00\x00\x04' \
+                | timeout 5 nc -w4 "$ip" "$port" | head -c 64 > "$ndmp_file" 2>&1 || true
+            if [ -s "$ndmp_file" ]; then
+                # NDMP reply should start with 0x00 0x00 0x00 0x20 (length 32)
+                # and have msg type 0x0802 (NDMP_CONNECT_CLOSE reply) or
+                # 0x0902 (NDMP_CONNECT_OPEN reply).
+                hex="$(xxd -p -c 32 "$ndmp_file" 2>/dev/null | head -c 64)"
+                if [ -n "${hex:-}" ]; then
+                    # An NDMP reply tends to have 0x0000... at the top;
+                    # we also look for ASCII identifiers (vendor strings
+                    # commonly follow in NDMP_CONFIG_* messages).
+                    if printf '%s' "$hex" | grep -qiE '^00000020' \
+                       || strings -n 6 "$ndmp_file" | grep -qiE 'NDMP|BackupExec|Symantec|Veritas'; then
+                        vendor="$(strings -n 6 "$ndmp_file" | grep -iE 'BackupExec|Symantec|Veritas|NetApp|EMC' | head -1 || true)"
+                        hit "NDMP service detected: $ip:$port${vendor:+ — vendor hint: $vendor}"
+                    fi
+                fi
+            fi
+            ;;
+
+        13701|13702|13705|13706|13708|13709|13710|13713|13720|13721|13722|13724|13782|13783)
+            # ---------- NetBackup data-plane / control-plane ----------
+            # Same approach as 1556: nmap banner probe is the oracle.
+            nb_file="$OUT/$ip/netbackup_${port}.txt"
+            if have nmap; then
+                nmap -Pn -sT -p "$port" --script banner \
+                    --max-retries 1 --host-timeout 15s \
+                    "$ip" -oN "$nb_file" 2>/dev/null || true
+                if grep -qE '^[0-9]+/tcp[[:space:]]+open[[:space:]]+(vnetd|pbx_exchange|bpcd|bpjava|vmd|ascd)' "$nb_file" 2>/dev/null; then
+                    svc=$(grep -oE '^[0-9]+/tcp[[:space:]]+open[[:space:]]+[a-z_]+' "$nb_file" | head -1 | awk '{print $3}')
+                    hit "Veritas NetBackup data-plane detected: $ip:$port — service=${svc:-?}"
+                fi
+            fi
+            ;;
+
+        2500|6160|6165|9393|9395|9401|10001|10002|10003|10004|10005|10006)
+            # ---------- Veeam B&R extended ports ----------
+            # These are REST/WAN-accel/Enterprise Manager variants;
+            # we TLS-probe each and classify by the Server header or
+            # a Veeam-labeled 401 response.
+            have curl || { miss "curl missing — skipping veeam-ext probe"; continue; }
+            vx_file="$OUT/$ip/veeam_${port}.txt"
+            # Try HTTPS first, HTTP as a fallback.
+            for sch in https http; do
+                curl -ks "${CURL_ARGS[@]}" --max-time 6 \
+                    -D "$vx_file.headers" \
+                    "${sch}://${ip}:${port}/" > "$vx_file.body" 2>/dev/null || true
+                if grep -qiE '^(server: veeam|x-restsvcsessionid|www-authenticate:.*veeam)' "$vx_file.headers" 2>/dev/null \
+                   || grep -qiE 'veeam|vbrVersion|patchLevel' "$vx_file.body" 2>/dev/null; then
+                    hit "Veeam B&R service detected: $ip:$port (${sch}) — supplementary port"
+                    break
+                fi
+            done
+            ;;
+
         *)
-            log "backup: unsupported port $ip:$port (expected 9392/8400/81/1556/7778/7779/8543)"
+            log "backup: unsupported port $ip:$port"
             ;;
     esac
 

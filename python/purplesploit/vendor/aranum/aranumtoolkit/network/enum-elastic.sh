@@ -49,40 +49,51 @@ while read -r url; do
     [ -n "${ENUM_USER:-}" ] && [ -n "${ENUM_PASS:-}" ] && AUTH=(-u "${ENUM_USER}:${ENUM_PASS}")
 
     # ---------- alive check + version ----------
-    code=$(curl -ksI "${AUTH[@]}" --connect-timeout 5 --max-time 10 \
-                -o /dev/null -w '%{http_code}' "$url/" 2>/dev/null)
-    [ "$code" = "000" ] && continue
-    curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 10 "$url/" \
-        > "$out_dir/root.json" 2>/dev/null || true
+    # Use GET (not HEAD): Elasticsearch returns 405 for HEAD on its JSON APIs
+    # (_cluster/*, _cat/*), so a HEAD status-gate misses an unauthenticated
+    # cluster entirely. One GET captures both the body and the real status code.
+    code=$(curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 10 \
+                -o "$out_dir/root.json" -w '%{http_code}' "$url/" 2>/dev/null)
+    [ "$code" = "000" ] && { rm -f "$out_dir/root.json"; continue; }
 
     # ---------- ES probes (9200ish endpoints) ----------
-    for path in "_cluster/health" "_cluster/state" "_cat/indices?v" \
-                "_cat/nodes?v" "_security/user" "_xpack/security"; do
-        safe_p=$(echo "$path" | sed 's|[/?&]|_|g')
+    # Response bodies are saved with a .json extension so the report walker treats
+    # them as machine-readable evidence (JSON/XML/PEM are suffix-excluded from
+    # line-scanning) and never grades their CONTENT. The bodies are operator-
+    # controlled data — a _cat/indices row for an index literally named
+    # "critical-logs"/"unauth-events" would otherwise match the generic
+    # CRITICAL/UNAUTH rules and surface a false finding. Request format=json from
+    # the _cat endpoints so the extension is accurate. The real UNAUTH detection is
+    # the hit() below (a marker on stdout -> _dispatcher.log), not the body file.
+    # See REVIEW-020 follow-up.
+    for path in "_cluster/health" "_cluster/state" "_cat/indices?format=json" \
+                "_cat/nodes?format=json" "_security/user" "_xpack/security"; do
+        safe_p=$(echo "$path" | sed 's|[/?&=]|_|g')
         full="$url/$path"
-        code=$(curl -ksI "${AUTH[@]}" --connect-timeout 5 --max-time 10 \
-                    -o /dev/null -w '%{http_code}' "$full" 2>/dev/null)
-        [ "$code" = "000" ] && continue
-        if [ "$code" = "200" ]; then
-            curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 "$full" \
-                > "$out_dir/${safe_p}.txt" 2>/dev/null || true
-            case "$path" in
-                "_cluster/state"|"_cat/indices?v")
-                    if [ -z "${ENUM_USER:-}" ]; then
-                        hit "UNAUTH ${url} -> ${path}"
-                    fi ;;
-            esac
+        code=$(curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 \
+                    -o "$out_dir/${safe_p}.json" -w '%{http_code}' "$full" 2>/dev/null)
+        if [ "$code" = "000" ] || [ "$code" != "200" ]; then
+            rm -f "$out_dir/${safe_p}.json"
+            continue
         fi
+        case "$path" in
+            "_cluster/state"|"_cat/indices?format=json")
+                if [ -z "${ENUM_USER:-}" ]; then
+                    hit "UNAUTH ${url} -> ${path}"
+                fi ;;
+        esac
     done
 
     # ---------- credential-grep _search ----------
     for q in "password" "passwd" "secret" "api_key" "token"; do
-        code=$(curl -ksI "${AUTH[@]}" --connect-timeout 5 --max-time 10 \
-                    -o /dev/null -w '%{http_code}' "$url/_search?q=$q*&size=5" 2>/dev/null)
+        code=$(curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 \
+                    -o "$out_dir/search_${q}.json" -w '%{http_code}' \
+                    "$url/_search?q=$q*&size=5" 2>/dev/null)
+        if [ "$code" != "200" ]; then
+            rm -f "$out_dir/search_${q}.json"
+            continue
+        fi
         if [ "$code" = "200" ]; then
-            curl -ks "${AUTH[@]}" --connect-timeout 5 --max-time 15 \
-                "$url/_search?q=$q*&size=5" \
-                > "$out_dir/search_${q}.json" 2>/dev/null || true
             hits=$(python3 -c "
 import json
 try:

@@ -39,12 +39,22 @@ while read -r target; do
     base="${scheme}://${h}:${port}"
 
     # ---------- /version + /info ----------
-    code=$(curl -ksI --connect-timeout 5 --max-time 10 \
-                -o /dev/null -w '%{http_code}' "$base/version" 2>/dev/null)
-    [ "$code" = "000" ] && continue
-
-    curl -ks --connect-timeout 5 --max-time 10 "$base/version" \
-        > "$out_dir/version.json" 2>/dev/null || true
+    # GET, not HEAD: the Docker Engine API returns 405 for HEAD on /version, so a
+    # HEAD status-gate would miss the UNAUTH-daemon CRITICAL below (code never
+    # equals 200). One GET captures the status code and the body.
+    code=$(curl -ks --connect-timeout 5 --max-time 10 \
+                -o "$out_dir/version.json" -w '%{http_code}' "$base/version" 2>/dev/null)
+    # Non-200 (or 000): not a reachable unauth Docker API — drop the error body and
+    # move on, so a non-Docker service's response is neither graded nor left behind.
+    # A 401/403 means a Docker API is present but auth-gated (TLS mutual-auth or
+    # socket-perm restricted) — worth an informational log, not a finding.
+    if [ "$code" != "200" ]; then
+        rm -f "$out_dir/version.json"
+        if [ "$code" = "401" ] || [ "$code" = "403" ]; then
+            log "  $base: API requires auth (HTTP $code) — TLS mutual-auth or socket-perm restricted"
+        fi
+        continue
+    fi
     curl -ks --connect-timeout 5 --max-time 10 "$base/info" \
         > "$out_dir/info.json" 2>/dev/null || true
     curl -ks --connect-timeout 5 --max-time 10 "$base/_ping" \
@@ -76,8 +86,6 @@ def cnt(f):
     except Exception: return '?'
 print(f\"containers={cnt('containers_json_all_1.json')} images={cnt('images_json.json')} networks={cnt('networks.json')} volumes={cnt('volumes.json')}\")
 " > "$out_dir/_summary.txt" 2>/dev/null || true
-    elif [ "$code" = "403" ] || [ "$code" = "401" ]; then
-        log "  $base: API requires auth (HTTP $code) — TLS mutual-auth or socket-perm restricted"
     fi
 done < "$TARGETS"
 

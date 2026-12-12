@@ -77,7 +77,7 @@ if have nmap; then
     ports=$(awk -F: '{print ($2==""?"6379":$2)}' "$TARGETS" 2>/dev/null | sort -u | paste -sd, -)
     IPS=$(ips_only "$TARGETS")
     # shellcheck disable=SC2086
-    nmap -Pn $(nmap_bound_args) -p"${ports:-6379}" --script redis-info -iL <(echo "$IPS") \
+    nmap -Pn $(nmap_bound_args) -p"${ports:-6379}" --script redis-info -iL "$(nmap_target_file "$OUT" "$IPS")" \
         -oA "$OUT/nmap-redis" >/dev/null 2>&1 || true
 fi
 

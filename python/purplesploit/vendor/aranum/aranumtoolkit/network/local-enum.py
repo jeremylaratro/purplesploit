@@ -26,7 +26,9 @@ failed to authenticate):
 EXEC CAVEAT (ADR-007 section 9): the exec methods write to the target through
 their own mechanism (output file on ADMIN$; a service + batch file; an uploaded
 service binary + service) and remove it themselves. They run only with BOTH
---win-exec <method> and --use-smb-admin. local/ssh/winrm write nothing.
+--win-exec <method> and --use-smb-admin. local/ssh write nothing. Over-budget
+WinRM payloads require --winrm-stage, which gates a random transient target
+temp script that is removed and deletion-checked in finally.
 
 Exit codes: 0 = run completed (per-host status is in each _meta.json);
             2 = usage / configuration error.
@@ -62,6 +64,8 @@ WIN_PRIVESC = PROJECT_ROOT / "standalones" / "windows" / "Invoke-PrivEscEnum.ps1
 WIN_POSTURE = PROJECT_ROOT / "standalones" / "windows" / "Invoke-HostPosture.ps1"
 MANIFEST_MODULE = HERE / "manifest.py"
 AUTH_SCOPE_MODULE = HERE / "auth_scope.py"
+HARVEST_MODULE = HERE / "harvest.py"
+LOCKOUT_MODULE = HERE / "lockout.py"
 
 BULK_ROOT_MARKER = "_aranum_bulk_root"
 PATHWAYS = ("local", "ssh", "winrm", "exec", "rdp", "vnc")
@@ -88,11 +92,6 @@ VIA_BY_PORT.update({p: "vnc" for p in range(5900, 5911)})
 NOT_WINDOWS_PRODUCT = re.compile(r"samba|xrdp|linux|ubuntu|debian|red ?hat|centos|"
                                  r"fedora|freebsd|openbsd|alpine|suse", re.I)
 HOST_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
-AUTH_LOCKOUT_RE = re.compile(
-    r"status_account_locked_out|account (?:is )?locked(?:.?out)?|0xc0000234|"
-    r"data 775|the referenced account is currently locked out",
-    re.I,
-)
 NT_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
@@ -146,6 +145,28 @@ def _load_auth_scope_module():
 
 
 AUTH_SCOPE = _load_auth_scope_module()
+
+
+def _load_lockout_module():
+    """Share the recursion accountant's lockout signal contract."""
+    spec = importlib.util.spec_from_file_location("aranum_lockout_local_enum", LOCKOUT_MODULE)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aranum_lockout_local_enum"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+AUTH_LOCKOUT_RE = _load_lockout_module().AUTH_LOCKOUT_RE
+
+
+def _load_harvest_module():
+    """Load the sibling harvester by path for direct/isolated execution."""
+    spec = importlib.util.spec_from_file_location("aranum_harvest_local_enum", HARVEST_MODULE)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not load harvester: {HARVEST_MODULE}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def username_form(user: str) -> str:
@@ -294,10 +315,27 @@ def infer_os(ports: set, products: list) -> str:
     Windows evidence when no product on the host names a non-Windows stack
     (Samba on 445, xrdp on 3389)."""
     text = " ".join(products)
-    if re.search(r"windows|microsoft", text, re.I):
+    # OS evidence is graded, strongest first, so a cross-platform APPLICATION
+    # banner never overturns an explicit OS banner (REVIEW-020):
+    #   1. the literal word "windows" is unambiguous Windows-OS evidence and wins
+    #      even beside a non-Windows app (e.g. "Microsoft Windows Server" + "Red
+    #      Hat JBoss EAP" is a Windows host running a Java app);
+    #   2. an explicit non-Windows OS/server banner (samba/xrdp/linux/ubuntu/red
+    #      hat/... — NOT_WINDOWS_PRODUCT) is the next-strongest signal; it outranks
+    #      both the generic "microsoft-ds" SMB service name AND a bare "microsoft"
+    #      APPLICATION banner, so a Linux host running Microsoft SQL/IIS (e.g.
+    #      "OpenSSH Ubuntu Linux" + "Microsoft SQL Server") is not promoted to
+    #      Windows;
+    #   3. only a bare "microsoft" with no OS banner at all (IIS/SQL, or the
+    #      microsoft-ds service name with no product) is taken as Windows;
+    #   4. then the port signal decides.
+    if re.search(r"windows", text, re.I):
         return "windows"
-    non_windows = bool(NOT_WINDOWS_PRODUCT.search(text))
-    if not non_windows and ports & WIN_SIGNAL_PORTS:
+    if NOT_WINDOWS_PRODUCT.search(text):
+        return "linux"
+    if re.search(r"microsoft", text, re.I):
+        return "windows"
+    if ports & WIN_SIGNAL_PORTS:
         return "windows"
     if 22 in ports:
         return "linux"
@@ -720,6 +758,25 @@ def plan_host(spec: HostSpec, cred: Cred, allowed: set, win_exec: Optional[str],
     hp = HostPlan(spec, cred)
     host_via = spec.via if spec.via is not None else set(PATHWAYS)
     osn = spec.os
+    # V-FINDING-1: a plain-IP target has os=unknown, whose ladder is ssh-only, so
+    # an explicit Windows-only --transport (winrm/exec, with ssh dropped) is never
+    # tried and the host is skipped as "no-pathway". When the operator has
+    # explicitly selected only Windows pathways, treat an unknown-OS host as
+    # windows so the selected transport runs. execute_plans has no runtime pathway
+    # fallback (it routes a host by its FIRST pathway), so the Windows transport
+    # must be the claiming pathway -- appending winrm after ssh would let a dead
+    # ssh pathway swallow the host. Scoped to the unambiguous case: ssh not
+    # selected AND winrm/exec selected (auto mode keeps ssh, so is unaffected).
+    os_assumed_windows = (
+        osn == "unknown" and "ssh" not in allowed and bool({"winrm", "exec"} & allowed)
+    )
+    if os_assumed_windows:
+        osn = "windows"
+        # Persist the promotion to the spec: execute_plans() otherwise re-resolves
+        # an os=unknown host by SSH banner and, on an unreadable banner (a WinRM/
+        # exec-only Windows host has no SSH), assumes linux and routes it to the
+        # linux engine -- silently overriding this explicit Windows-only transport.
+        spec.os = "windows"
     ladder = ["winrm", "ssh", "exec"] if osn == "windows" else ["ssh"]
     reasons = []
     for pw in ladder:
@@ -770,6 +827,8 @@ def plan_host(spec: HostSpec, cred: Cred, allowed: set, win_exec: Optional[str],
         note = f"user={cred.user} auth={cred.auth_label()}"
         if osn == "unknown":
             note += " os=resolve-by-ssh-banner"
+        elif os_assumed_windows:
+            note += " os=assumed-windows(explicit --transport)"
         hp.rows.append(PlanRow(spec.host, osn, pw, "full", engine, note))
     offered_desktop = sorted(host_via & set(DESKTOP))
     if not hp.pathways:
@@ -804,8 +863,14 @@ def _spec_line(user: str, host: str, port: Optional[int]) -> str:
     return f"{user}@{h}" + (f":{port}" if port else "")
 
 
+def _host_spec_line(host: str, port: Optional[int]) -> str:
+    """Serialize an engine target without combining credentials into it."""
+    h = f"[{host}]" if ":" in host else host
+    return h + (f":{port}" if port else "")
+
+
 def _collect_engine_dirs(engine_out: Path, root: Path, cred: Optional[Cred] = None,
-                         args=None) -> dict:
+                         args=None, transport: Optional[str] = None) -> dict:
     """Move every engine host dir that has _meta.json up into the OS root;
     return {(host, user): dest_dir}."""
     found = {}
@@ -825,6 +890,9 @@ def _collect_engine_dirs(engine_out: Path, root: Path, cred: Optional[Cred] = No
         if cred is not None and args is not None:
             meta["domain"] = cred.domain
             meta["invocation"] = invocation_for(cred, args)
+        if transport is not None:
+            meta["transport"] = transport
+        if (cred is not None and args is not None) or transport is not None:
             write_json_atomic(dest / "_meta.json", meta)
         found[(str(meta.get("host", "")), str(meta.get("user", "")))] = dest
     return found
@@ -849,6 +917,11 @@ def run_linux_engine(group: list, cred: Cred, out: Path, gid: int, args) -> dict
             "--with-posture", "-P", str(args.parallel),
             "--connect-timeout", str(args.connect_timeout),
             "--host-timeout", str(args.host_timeout)]
+    if getattr(args, "propagation_cell", False):
+        # A propagation reservation authorizes one wire authentication only.
+        argv += ["--no-preflight", "--retries", "1"]
+    if args.with_battery:
+        argv.append("--with-battery")
     if cred.key:
         argv += ["-k", cred.key]
     if cred.password:
@@ -858,7 +931,7 @@ def run_linux_engine(group: list, cred: Cred, out: Path, gid: int, args) -> dict
                                 stderr_path=work / "engine.err")
     if rc != 0:
         warn(f"bulk-enum-linux.sh exited rc={rc} (group g{gid}); see {work / 'engine.err'}")
-    return _collect_engine_dirs(eng_out, root, cred, args)
+    return _collect_engine_dirs(eng_out, root, cred, args, transport="ssh")
 
 
 def run_windows_engine(group: list, cred: Cred, transports: list, tls: bool,
@@ -878,10 +951,11 @@ def run_windows_engine(group: list, cred: Cred, transports: list, tls: bool,
         if (port is None and transports != ["ssh"] and hp.spec.winrm_port
                 and hp.spec.winrm_port != default_winrm):
             port = hp.spec.winrm_port
-        lines.append(_spec_line(user, hp.spec.host, port))
+        lines.append(_host_spec_line(hp.spec.host, port))
     tf.write_text("\n".join(lines) + "\n")
     eng_out = work / "out"
     argv = [sys.executable, str(WIN_ENGINE), "--targets", str(tf), "-o", str(eng_out),
+            "--user", user,
             "--transport", ",".join(transports), "--with-posture",
             "-P", str(args.parallel), "--connect-timeout", str(args.connect_timeout)]
     for extra in mapped["extra_args"]:
@@ -895,6 +969,8 @@ def run_windows_engine(group: list, cred: Cred, transports: list, tls: bool,
     argv += ["--invocation-json", json.dumps(invocation_for(cred, args), separators=(",", ":"))]
     if args.ad:
         argv.append("--ad")
+    if getattr(args, "winrm_stage", False) is True:
+        argv.append("--winrm-stage")
     if tls:
         argv.append("--tls")
     if cred.password:
@@ -1226,7 +1302,7 @@ def execute_plans(plans: list, out: Path, allowed: set, win_exec: Optional[str],
 # --------------------------------------------------------------------- CLI
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="local-enum.py",
+        prog=os.environ.get("ARANUM_PROG") or "local-enum.py",
         description=__doc__.split("\n\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Authorized testing only. See aranumtoolkit/docs/ADR-007-26OCT2026-"
@@ -1257,6 +1333,10 @@ def build_parser() -> argparse.ArgumentParser:
     sel.add_argument("--use-smb-admin", action="store_true",
                      help="explicit consent for the exec methods (they write to the target "
                           "via their own mechanism; see ADR-007 section 9). Required with exec.")
+    sel.add_argument("--winrm-stage", action="store_true",
+                     help="explicit consent for over-budget WinRM payloads to write a random "
+                          "transient target temp script; removed and deletion-checked in "
+                          "finally (ADR-007 section 9)")
     sel.add_argument("--tls", action="store_true", help="winrm over HTTPS:5986")
     sel.add_argument("--ad", action="store_true", help="also run read-only AD posture checks")
     sel.add_argument("--desktop-ok", action="store_true",
@@ -1272,7 +1352,10 @@ def build_parser() -> argparse.ArgumentParser:
     tun.add_argument("--linux-script", help="override the Linux privesc collector (self-scan)")
     tun.add_argument("--linux-posture-script", help="override the Linux posture collector (self-scan)")
     tun.add_argument("--windows-script", help="override the Windows privesc collector (self-scan)")
+    tun.add_argument("--with-battery", action="store_true",
+                     help="append the read-only Linux battery and harvest readable artifacts")
     tun.add_argument("--dry-run", action="store_true", help="print the PLAN rows, open nothing")
+    tun.add_argument("--propagation-cell", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("-o", "--output", required=True, help="results dir (bulk layout)")
     return ap
 
@@ -1349,7 +1432,11 @@ def main(argv: Optional[list] = None) -> int:
         return 2
 
     out = Path(args.output).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    # Process-local umask: every directory/file created during collection is
+    # private from its first write, before the post-run harvester reinforces it.
+    os.umask(0o077)
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out.chmod(0o700)
     run_id, minted = _stage_run_id(out)
     MANIFEST.stage_begin(out, "local", run_id, mint=minted,
                          invocation=invocation_for(default, args))
@@ -1370,6 +1457,9 @@ def main(argv: Optional[list] = None) -> int:
     if args.self_scan and "local" in allowed:
         run_self_scan(out, args, default)
     execute_plans(plans, out, allowed, args.win_exec, probe, args.tls, args)
+    if args.with_battery:
+        harvested = _load_harvest_module().harvest_tree(out)
+        log(f"credential harvest: {len(harvested)} untrusted evidence record(s)")
     log(f"local-enum complete -> {out}")
     MANIFEST.stage_end(out, "local", 0)
     return 0

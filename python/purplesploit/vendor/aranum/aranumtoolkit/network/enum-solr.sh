@@ -37,12 +37,12 @@ while read -r target; do
     # ---------- system info ----------
     curl -ks "${CURL_ARGS[@]}" --max-time 8 \
         "http://$ip:$port/solr/admin/info/system?wt=json" \
-        > "$OUT/$ip/system_${port}.txt" 2>&1 || true
+        > "$OUT/$ip/system_${port}.json" 2>&1 || true
 
     version=""
-    if grep -q '"solr-spec-version"' "$OUT/$ip/system_${port}.txt" 2>/dev/null; then
+    if grep -q '"solr-spec-version"' "$OUT/$ip/system_${port}.json" 2>/dev/null; then
         version=$(grep -oE '"solr-spec-version"\s*:\s*"[^"]*"' \
-            "$OUT/$ip/system_${port}.txt" | head -1 \
+            "$OUT/$ip/system_${port}.json" | head -1 \
             | grep -oE '"[^"]*"$' | tr -d '"')
         hit "Solr reachable: $ip:$port — $version"
     fi
@@ -50,11 +50,11 @@ while read -r target; do
     # ---------- cores ----------
     curl -ks "${CURL_ARGS[@]}" --max-time 8 \
         "http://$ip:$port/solr/admin/cores?wt=json" \
-        > "$OUT/$ip/cores_${port}.txt" 2>&1 || true
+        > "$OUT/$ip/cores_${port}.json" 2>&1 || true
 
-    if grep -q '"status"' "$OUT/$ip/cores_${port}.txt" 2>/dev/null; then
+    if grep -q '"status"' "$OUT/$ip/cores_${port}.json" 2>/dev/null; then
         core_count=$(grep -oE '"[a-zA-Z0-9_-]+"\s*:\s*\{' \
-            "$OUT/$ip/cores_${port}.txt" | grep -v '"status"\|"initFailures"' \
+            "$OUT/$ip/cores_${port}.json" | grep -v '"status"\|"initFailures"' \
             | wc -l | tr -d ' ')
         if [ "${core_count:-0}" -ge 1 ]; then
             hit "Solr cores exposed: $ip:$port — $core_count cores"

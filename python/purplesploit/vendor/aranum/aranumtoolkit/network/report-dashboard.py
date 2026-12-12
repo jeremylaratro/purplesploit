@@ -31,10 +31,43 @@ import argparse
 import html as _html
 import json
 import re
+import subprocess
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _dashboard_version() -> str:
+    """Return `v<X.Y.Z>[+<sha>]` for the footer. Reads VERSION at the
+    repo root; appends the short git SHA when available. Safe in any
+    checkout: an empty VERSION file yields `unknown`, a missing git
+    binary just drops the SHA. Never raises."""
+    version = "unknown"
+    try:
+        # aranumtoolkit/network/report-dashboard.py → repo root is parents[2]
+        repo_root = Path(__file__).resolve().parents[2]
+        vfile = repo_root / "VERSION"
+        if vfile.is_file():
+            version = vfile.read_text().strip() or "unknown"
+    except Exception:
+        pass
+    sha = ""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=2,
+        )
+        if r.returncode == 0:
+            sha = r.stdout.strip()
+    except Exception:
+        pass
+    return f"v{version}" + (f"+{sha}" if sha else "")
+
+
+def _generated_at() -> str:
+    """UTC timestamp for the footer / meta."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 # Reuse report.py — single source of truth for severity rules + walkers.
 _THIS_DIR = Path(__file__).resolve().parent
@@ -71,6 +104,13 @@ NAV_ITEMS = [
     ("Coverage",  "coverage.html"),
     ("Wiki",      "wiki.html"),
 ]
+
+# Set by main() when `--parent <path>` is passed on a child generation, so a
+# `← campaign index` link is prepended to the topnav on EVERY generated page.
+# None (default) = standalone dashboard, no back-link. See H-1 (audit
+# DASHBOARD-UX-AUDIT-11DEC2026.md): parent dashboard must be reachable from
+# every child page.
+_PARENT_INDEX_HREF: str | None = None
 
 # Default ports for services where the dispatcher doesn't encode the port in
 # its filenames AND the finding text doesn't always carry a port. Best-effort —
@@ -214,19 +254,50 @@ def safe_name(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(s)).strip("-") or "unknown"
 
 
+def _real_host(host) -> bool:
+    """True iff `host` is a usable endpoint key — i.e. it survives safe_name()'s
+    sanitiser as a non-empty filename component rather than collapsing to the
+    "unknown" fallback. This is the SINGLE predicate behind every host-keyed
+    guard: it rejects "", whitespace, AND punctuation-only names like "[]" /
+    "[ ]" / "()" that are non-blank as strings yet map to safe_name()=="unknown"
+    and would otherwise manufacture a host_unknown.html link with no matching
+    page. Mirrors safe_name's sanitiser so the two cannot drift. (dashboard
+    DEFECT 2.)"""
+    return bool(re.sub(r"[^A-Za-z0-9._-]+", "-", str(host or "")).strip("-"))
+
+
 def target_page(f: dict) -> str:
     """The page a finding's target links to. A domain-scope (AD posture) finding
-    is keyed by a domain, not a host, and has no host page: it links to that
-    domain's posture section on the AD page."""
-    host = str(f.get("host", ""))
+    is keyed by a domain, not a host, and links to that domain's posture section
+    on the AD page. A run-scope / unattributed finding (no usable host) has no
+    host page — it links to its severity page (always generated, and where it is
+    listed) instead of a non-existent host_unknown.html. (dashboard DEFECT 2.)
+
+    The `_real_host` check runs on the RAW value from `f.get("host")`, not on
+    `str(...)` of it, so non-string junk like `None` / `0` / `False` (which
+    `str()` turns into truthy filenames `"None"` / `"0"` / `"False"`) is routed
+    to the severity-page chip — matching the raw-value gating that `by_host`,
+    the services/hosts maps, inventory and posture normalisation apply."""
+    raw = f.get("host", "")
     if f.get("scope") == "domain":
-        return f"ad.html#domain-{safe_name(host)}"
-    return f"host_{safe_name(host)}.html"
+        return f"ad.html#domain-{safe_name(str(raw))}"
+    if not _real_host(raw):
+        return f"severity_{safe_name(f.get('severity') or 'info')}.html"
+    return f"host_{safe_name(str(raw))}.html"
 
 
 def target_link(f: dict, mono: bool = False) -> str:
-    """Scope-aware target cell: host link, or domain link + a "domain" label."""
-    host = str(f.get("host", ""))
+    """Scope-aware target cell: host link, a domain link + a "domain" label, or —
+    for a run-scope / unattributed finding (no usable host) — a labelled
+    "run-scope" chip linking to its severity page (never a blank anchor to
+    host_unknown.html). Mirrors `target_page`'s raw-value gating so `None` / `0`
+    / `False` host values cannot slip past as `"None"` / `"0"` / `"False"`.
+    (dashboard DEFECT 2.)"""
+    raw = f.get("host", "")
+    if f.get("scope") != "domain" and not _real_host(raw):
+        return (f'<a href="{e(target_page(f))}">'
+                f'<span class="chip chip-scope">run-scope</span></a>')
+    host = str(raw)
     text = f'<code class="mono">{e(host)}</code>' if mono else e(host)
     link = f'<a href="{e(target_page(f))}">{text}</a>'
     if f.get("scope") == "domain":
@@ -470,10 +541,17 @@ def _dc_hosts(inventory: list[dict]) -> list[str]:
 def _is_run_scope(f: dict) -> bool:
     """A finding the collector could not attribute to a known endpoint. Prefer
     the additive `scope` field (D1.3); fall back to the legacy `(dispatcher)`
-    host sentinel for a findings.json written before scope existed."""
+    host sentinel for a findings.json written before scope existed. A finding
+    with NO host at all is likewise unattributed — it must not seed a `("", svc)`
+    inventory row that then links to a non-existent host_unknown.html.
+    (dashboard DEFECT 2.)"""
     scope = f.get("scope")
-    if scope:
-        return scope == "run"
+    if scope == "domain":
+        return False
+    if scope == "run":
+        return True
+    if not _real_host(f.get("host")):
+        return True
     return f.get("host") == "(dispatcher)"
 
 
@@ -526,9 +604,13 @@ def build_index(out_dir: Path, bulk: bool, rules_path: Path | None) -> dict:
     by_service: dict[str, list[dict]] = defaultdict(list)
     by_severity: dict[str, list[dict]] = defaultdict(list)
     for f in findings:
-        # A domain-scope (AD posture) finding is keyed by domain, not a host:
-        # it must not create a host row or a host page.
-        if f.get("scope") != "domain":
+        # A domain-scope (AD posture) finding is keyed by domain, not a host, so
+        # it must not create a host row or a host page. A run-scope / unattributed
+        # finding carries no host (host == "") — it likewise must not create a
+        # blank-labelled host row, an empty anchor, or a malformed
+        # host_unknown.html page. Both still count in the service / severity /
+        # inbox / categories views built below. (dashboard DEFECT 2.)
+        if f.get("scope") != "domain" and _real_host(f.get("host")):
             by_host[f["host"]].append(f)
         by_service[f["service"]].append(f)
         by_severity[f["severity"]].append(f)
@@ -565,6 +647,16 @@ def build_index(out_dir: Path, bulk: bool, rules_path: Path | None) -> dict:
                     services_per_host[host].add(svc)
                     hosts_per_service[svc].add(host)
 
+    # CENTRAL GUARD: drop any blank/whitespace host key from the host-keyed
+    # structures (a service-dir name like "_80" normalises to ""). A blank host
+    # here would seed the all-hosts union that generates host pages and the hosts
+    # table, producing a host_unknown.html page + a blank-labelled row. Mirrors
+    # the inventory choke point, so no populate site can reintroduce it. (DEFECT 2.)
+    services_per_host = defaultdict(
+        set, {h: svcs for h, svcs in services_per_host.items() if _real_host(h)})
+    hosts_per_service = defaultdict(
+        set, {svc: {h for h in hosts if _real_host(h)} for svc, hosts in hosts_per_service.items()})
+
     events = read_run_log(out_dir)
     per_host_verdicts = collection.per_host or {}
     posture_hosts, domains = _normalize_posture(
@@ -593,7 +685,12 @@ def build_index(out_dir: Path, bulk: bool, rules_path: Path | None) -> dict:
                         ip = ip.lstrip("[")
                     else:
                         ip, _, port = line.rpartition(":")
-                    if port.isdigit():
+                    # Reject a target line with no host or an out-of-range port
+                    # (e.g. a bare ":80"): an empty host would seed a ("", svc)
+                    # inventory row that links to a non-existent host_unknown.html
+                    # while no host page is generated. (dashboard DEFECT 2 —
+                    # _targets_* inventory path.)
+                    if ip and port.isdigit() and 1 <= int(port) <= 65535:
                         ports_per_host_svc[(ip, svc)].add(int(port))
             except Exception:
                 pass
@@ -648,6 +745,14 @@ def build_index(out_dir: Path, bulk: bool, rules_path: Path | None) -> dict:
     # Each record bundles findings, evidence files, and severity rollup.
     inventory: list[dict] = []
     for (host, svc), ports in ports_per_host_svc.items():
+        # SINGLE CHOKE POINT: a blank/whitespace/empty host is not a real endpoint.
+        # Skip it rather than emit a ("", svc) inventory row that links to a
+        # non-existent host_unknown.html. This catches EVERY port source at once —
+        # target files (":80"), a service-dir name like "_80" (-> host ""), a
+        # bracketed blank "[ ]:443" (-> host " "), finding text, and default-port
+        # seeding — so no per-source guard can be forgotten. (dashboard DEFECT 2.)
+        if not _real_host(host):
+            continue
         host_svc_findings = [f for f in by_host.get(host, []) if f["service"] == svc]
         evidence_files: list[str] = []
         svc_dir = out_dir / svc
@@ -757,11 +862,18 @@ def build_index(out_dir: Path, bulk: bool, rules_path: Path | None) -> dict:
 
 
 # --------------------------------------------------------------- page chrome
-def render_navbar(active: str) -> str:
+def render_navbar(active: str, parent_href: str | None = None) -> str:
+    # H-1: when generated with `--parent <path>` (or by `render_parent_index`
+    # on the parent itself) a `← campaign index` back-link is prepended to the
+    # navlinks so every child page carries a visible link back to the parent.
+    # Precedence: explicit arg > module-level _PARENT_INDEX_HREF > none.
+    href = parent_href if parent_href is not None else _PARENT_INDEX_HREF
     items = []
-    for label, href in NAV_ITEMS:
+    if href:
+        items.append(f'<a class="nav-link nav-parent" href="{e(href)}">&larr; campaign index</a>')
+    for label, href_ in NAV_ITEMS:
         cls = "nav-link active" if label.lower() == active.lower() else "nav-link"
-        items.append(f'<a class="{cls}" href="{href}">{e(label)}</a>')
+        items.append(f'<a class="{cls}" href="{href_}">{e(label)}</a>')
     return f"""
 <header class="topnav">
   <div class="brand">
@@ -793,6 +905,8 @@ def render_page(title: str, body: str, active: str, breadcrumbs: list[tuple[str,
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="generator" content="aranum report-dashboard {_dashboard_version()}" />
+<meta name="exported-at" content="{_generated_at()}" />
 <title>{e(title)} — aranum</title>
 <link rel="stylesheet" href="assets/dashboard.css" />
 </head>
@@ -804,7 +918,7 @@ def render_page(title: str, body: str, active: str, breadcrumbs: list[tuple[str,
 {body}
 </main>
 <footer class="footer">
-  <span>aranum report-dashboard · generated by <code>aranumtoolkit/network/report-dashboard.py</code></span>
+  <span>aranum <code>{_dashboard_version()}</code> · report-dashboard · generated <code>{_generated_at()}</code></span>
 </footer>
 <script src="assets/dashboard.js"></script>
 </body>
@@ -829,10 +943,14 @@ def render_index(model: dict) -> str:
     by_service = model["by_service"]
     services_per_host = model["services_per_host"]
 
-    # Severity tiles
+    # Severity tiles — skip zero-count tiles on the index landing so the
+    # scoreboard shows what the operator actually has, not a row of zeros.
+    # Severity landing page still renders every bucket for completeness.
     tiles = []
     for sev in SEVERITY_ORDER:
         n = counts.get(sev, 0)
+        if n == 0:
+            continue
         tiles.append(f"""
         <a class="tile tile-{e(sev)}" href="severity_{e(sev)}.html">
           <div class="tile-count">{n}</div>
@@ -889,7 +1007,10 @@ def render_index(model: dict) -> str:
     # number matches the hosts.html row count, not just hosts with findings.
     n_hosts_with_findings = len(summary['hosts'])
     n_hosts_total = len(set(list(model["by_host"].keys()) + list(model["services_per_host"].keys())))
-    n_services = len(set(list(model["by_service"].keys()) + list(model["hosts_per_service"].keys())))
+    n_services = len(set(model["by_service"].keys())
+                     | set(model["hosts_per_service"].keys())
+                     | {svc for svcs in model["services_per_host"].values() for svc in svcs}
+                     | {r["service"] for r in model["inventory"] if r.get("service")})
     n_findings = len(findings)
     n_events = len(model['events'])
     n_ports = len(model["inventory"])
@@ -908,19 +1029,32 @@ def render_index(model: dict) -> str:
           <td>{severity_chip(r['max_severity'])}</td>
           <td class="num">{r['n_findings']}</td>
         </tr>""")
+    # Credentialed runs (winrm/ssh-key) populate no port inventory — the
+    # "0 ports probed" chip reads as a scan failure to the operator. Detect
+    # the pattern and swap in a neutral message.
+    _credentialed_run = (n_findings > 0 and n_ports == 0)
+    if _credentialed_run:
+        _ports_phrase = "no network port scan for this run (credentialed enum)"
+    else:
+        _ports_phrase = (
+            f"<strong>{n_ports}</strong> port{'s' if n_ports != 1 else ''} probed "
+            f"({n_ports_with_findings} with findings)"
+        )
+    _hosts_with_phrase = (
+        f" ({n_hosts_with_findings} with findings)"
+        if n_hosts_with_findings < n_hosts_total else ""
+    )
     body = f"""
 <section class="hero">
   <p class="hero-sub">
     <strong>{n_findings}</strong> finding{'s' if n_findings != 1 else ''} ·
-    <strong>{n_hosts_total}</strong> host{'s' if n_hosts_total != 1 else ''}
-    ({n_hosts_with_findings} with findings) ·
-    <strong>{n_ports}</strong> port{'s' if n_ports != 1 else ''} probed
-    ({n_ports_with_findings} with findings) ·
+    <strong>{n_hosts_total}</strong> host{'s' if n_hosts_total != 1 else ''}{_hosts_with_phrase} ·
+    {_ports_phrase} ·
     <strong>{n_services}</strong> service{'s' if n_services != 1 else ''}.
-    Source: <code class="mono">{e(model['out_dir'])}</code>.
+    Source: <code class="mono" title="{e(model['out_dir'])}">{e(Path(model['out_dir']).name or model['out_dir'])}</code>.
     Generated {e(model['generated_at'])}.
   </p>
-  <p class="hero-cta"><a href="inventory.html">→ open the inventory (master port table)</a></p>
+  {'<p class="hero-cta"><a href="inventory.html">→ open the inventory (master port table)</a></p>' if not _credentialed_run else ''}
 </section>
 
 <section class="tiles">
@@ -950,14 +1084,14 @@ def render_index(model: dict) -> str:
 </section>
 
 <section class="grid2">
-  <div class="card">
+  {'''<div class="card">
     <h2 class="card-title">Noisiest ports</h2>
     <p class="card-sub">Top (host, port, service) by finding count. <a href="inventory.html">→ full inventory</a>.</p>
     <table class="data">
       <thead><tr><th>Host</th><th class="num">Port</th><th>Service</th><th>Max sev</th><th class="num">Findings</th></tr></thead>
-      <tbody>{''.join(noisy_rows) if noisy_rows else '<tr><td colspan="5" class="muted">no ports with findings</td></tr>'}</tbody>
+      <tbody>''' + ''.join(noisy_rows) + '''</tbody>
     </table>
-  </div>
+  </div>''' if noisy_rows else ''}
 
   <div class="card">
     <h2 class="card-title">Recent findings</h2>
@@ -1501,18 +1635,52 @@ def render_severity_landing(model: dict) -> str:
 
 def render_severity_detail(model: dict, sev: str) -> str:
     fs = model["by_severity"].get(sev, [])
-    rows = []
-    for f in fs:
-        rows.append(f"""
+    # Split attributed vs run-scope/unattributed. The earlier page mixed
+    # both into one table, which made severity pages for a /24 network
+    # unreadable: dispatcher-authored run-scope diagnostics ("nuclei
+    # skipped — no alive hosts", unattributed scanner echoes) outnumbered
+    # the real per-host findings and the operator had to scroll past
+    # them to reach the signal. Now they're a collapsed-by-default
+    # sub-section below the attributed table.
+    attributed = [f for f in fs if not _is_run_scope(f)]
+    unattributed = [f for f in fs if _is_run_scope(f)]
+
+    def _row(f: dict) -> str:
+        return f"""
         <tr data-host="{e(f['host'])}" data-service="{e(f['service'])}">
           <td><code class="mono">{e(truncate(f['line'], 280))}</code></td>
           <td>{target_link(f)}</td>
           <td><a href="service_{e(safe_name(f['service']))}.html">{e(f['service'])}</a></td>
           <td><code class="mono small">{e(f['evidence_path'])}</code></td>
-        </tr>""")
+        </tr>"""
+
+    att_rows = "".join(_row(f) for f in attributed)
+    unatt_rows = "".join(_row(f) for f in unattributed)
+
+    unattributed_block = ""
+    if unattributed:
+        unattributed_block = f"""
+<section class="card">
+  <details>
+    <summary><strong>Unattributed · {len(unattributed)} run-scope finding{'s' if len(unattributed) != 1 else ''}</strong>
+      <span class="muted"> &mdash; dispatcher diagnostics / echoes with no host attribution; expand to review</span>
+    </summary>
+    <table class="data sortable filterable" style="margin-top:12px">
+      <thead><tr>
+        <th>Finding</th>
+        <th data-sort="text">Host</th>
+        <th data-sort="text">Service</th>
+        <th>Evidence</th>
+      </tr></thead>
+      <tbody>{unatt_rows}</tbody>
+    </table>
+  </details>
+</section>
+"""
+
     body = f"""
 <section class="hero">
-  <p class="hero-sub">{severity_chip(sev)} · {len(fs)} finding{'s' if len(fs) != 1 else ''}</p>
+  <p class="hero-sub">{severity_chip(sev)} · {len(attributed)} attributed finding{'s' if len(attributed) != 1 else ''}{f' · {len(unattributed)} unattributed' if unattributed else ''}</p>
 </section>
 
 <section class="card">
@@ -1523,9 +1691,10 @@ def render_severity_detail(model: dict, sev: str) -> str:
       <th data-sort="text">Service</th>
       <th>Evidence</th>
     </tr></thead>
-    <tbody>{''.join(rows) if rows else '<tr><td colspan="4" class="muted">no findings at this severity</td></tr>'}</tbody>
+    <tbody>{att_rows if att_rows else '<tr><td colspan="4" class="muted">no attributed findings at this severity</td></tr>'}</tbody>
   </table>
 </section>
+{unattributed_block}
 """
     return render_page(
         f"Severity · {sev.upper()}",
@@ -1711,7 +1880,7 @@ CSS_TEMPLATE = r"""
   --sev-critical: #f04747;
   --sev-high:     #f0883e;
   --sev-medium:   #e3b341;
-  --sev-low:      #2f81f7;
+  --sev-low:      #56a5a0;
   --sev-info:     #7d8590;
 
   --radius:       8px;
@@ -1758,11 +1927,22 @@ code { background: var(--code-bg); padding: 2px 5px; border-radius: 4px; border:
 .topnav {
   position: sticky; top: 0; z-index: 10;
   display: flex; align-items: center; gap: var(--gap-lg);
+  flex-wrap: wrap;
   padding: 12px 24px;
   background: rgba(13,17,23,0.85);
   backdrop-filter: saturate(120%) blur(8px);
   -webkit-backdrop-filter: saturate(120%) blur(8px);
   border-bottom: 1px solid var(--border);
+}
+@media (max-width: 1100px) {
+  .navlinks { flex-wrap: wrap; row-gap: 4px; }
+  .search { width: 160px; }
+}
+@media (max-width: 760px) {
+  .topnav { padding: 10px 16px; gap: 12px; }
+  .navlinks { order: 3; width: 100%; }
+  .navtools { order: 2; margin-left: auto; }
+  .search { width: 100%; max-width: 280px; }
 }
 [data-theme="light"] .topnav { background: rgba(255,255,255,0.92); }
 .brand { display: flex; align-items: baseline; gap: 8px; }
@@ -1777,6 +1957,21 @@ code { background: var(--code-bg); padding: 2px 5px; border-radius: 4px; border:
 }
 .nav-link:hover { color: var(--text); background: var(--bg-elev); text-decoration: none; }
 .nav-link.active { color: var(--text-strong); background: var(--bg-elev-2); }
+/* H-1: parent-dashboard back-link on children. Separated from the regular nav
+   items by a hairline so operators can tell "up one level" from "sibling page". */
+.nav-link.nav-parent {
+  color: var(--text); background: var(--bg-elev);
+  border: 1px solid var(--border); margin-right: 6px;
+}
+.nav-link.nav-parent:hover { color: var(--text-strong); background: var(--bg-elev-2); }
+/* H-1: parent-dashboard totals strip. */
+.totals {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  padding: 10px 14px; border-radius: var(--radius);
+}
+.totals-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.totals-meta  { color: var(--text-muted); font-size: 12.5px; margin-left: auto; }
 .navtools { display: flex; gap: 8px; align-items: center; }
 .search {
   background: var(--bg-elev); border: 1px solid var(--border);
@@ -1931,6 +2126,7 @@ details.kb-guide > summary { cursor: pointer; color: var(--accent, #6af); font-s
 .kb-refs { font-size: 0.82em; opacity: 0.8; margin-top: 6px; }
 .copybtn { cursor: pointer; border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text); border-radius: 4px; padding: 1px 6px; font-size: 0.9em; line-height: 1.2; }
 .copybtn.copied { color: var(--sev-low); border-color: var(--sev-low); }
+.copybtn.copyfail { color: var(--sev-high); border-color: var(--sev-high); }
 .chip-scope { background: var(--bg-elev-2); color: var(--text-dim); border: 1px solid var(--border); font-size: 0.75em; }
 .chip-svc, .chip-host {
   background: var(--bg-elev-2); color: var(--text); border: 1px solid var(--border);
@@ -2150,7 +2346,13 @@ JS_TEMPLATE = r"""
   const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4, none: 5 };
   document.querySelectorAll("table.sortable").forEach(table => {
     const ths = table.querySelectorAll("thead th[data-sort]");
-    ths.forEach((th, colIdx) => {
+    ths.forEach(th => {
+      // Use the header's ACTUAL column position (its index among ALL header
+      // cells), not its index among the data-sort headers: a non-sortable <th>
+      // sitting before a sortable one would otherwise shift every body-cell
+      // lookup, so the header reordered a DIFFERENT column than its label while
+      // still toggling asc/desc (a silent wrong-result). (dashboard DEFECT 1.)
+      const colIdx = Array.prototype.indexOf.call(th.parentNode.children, th);
       th.addEventListener("click", () => {
         const mode = th.getAttribute("data-sort");
         const asc = !th.classList.contains("asc");
@@ -2159,7 +2361,11 @@ JS_TEMPLATE = r"""
         const tbody = table.querySelector("tbody");
         // Build sort units: if a row has class "hostrow", pair it with its
         // immediately-following "hostdetail" sibling.
-        const allRows = Array.from(tbody.querySelectorAll("tr"));
+        // Direct child rows ONLY — NOT tbody.querySelectorAll("tr"), which also
+        // descends into each host's nested port table (rendered inside the
+        // hostdetail row) and would reparent those nested rows as stray top-level
+        // host rows, corrupting the table. (dashboard DEFECT 3.)
+        const allRows = Array.from(tbody.children).filter(r => r.tagName === "TR");
         const units = [];
         for (let i = 0; i < allRows.length; i++) {
           const r = allRows[i];
@@ -2267,7 +2473,20 @@ JS_TEMPLATE = r"""
       const old = btn.textContent;
       btn.textContent = "✓"; btn.classList.add("copied");
       setTimeout(() => { btn.textContent = old; btn.classList.remove("copied"); }, 1200);
-    } catch (err) { /* clipboard blocked — no-op */ }
+    } catch (err) {
+      // Clipboard blocked (e.g. a non-secure http:// context where neither the
+      // async Clipboard API nor execCommand is permitted). Never leave the
+      // button a silent no-op: flash a visible failure state + a hint so the
+      // operator knows to select the command manually. (dashboard polish.)
+      const old = btn.textContent;
+      const prevTitle = btn.getAttribute("title") || "";
+      btn.textContent = "⚠"; btn.classList.add("copyfail");
+      btn.setAttribute("title", "copy blocked — select the command and copy manually");
+      setTimeout(() => {
+        btn.textContent = old; btn.classList.remove("copyfail");
+        if (prevTitle) { btn.setAttribute("title", prevTitle); } else { btn.removeAttribute("title"); }
+      }, 1600);
+    }
   });
 })();
 """
@@ -2486,7 +2705,7 @@ def render_ad(model: dict) -> str:
             rows.append(f"""
             <tr>
               <td>{severity_chip(str(f.get('severity', '')))}</td>
-              <td><a href="host_{e(safe_name(host))}.html"><code class="mono">{e(host)}</code></a></td>
+              <td>{target_link(f, mono=True)}</td>
               <td>{dom_html}</td>
               <td><code class="mono">{e(truncate(clean_line(str(f.get('line', ''))), 200))}</code>{guide}</td>
             </tr>""")
@@ -2611,6 +2830,12 @@ def _normalize_posture(hosts, domains) -> "tuple[dict, dict]":
     nh = {}
     for h, rec in (hosts.items() if isinstance(hosts, dict) else []):
         if not isinstance(rec, dict):
+            continue
+        # Drop a blank/whitespace host key at the posture model boundary — the
+        # posture page links host_{safe_name(host)}.html, and safe_name("") maps
+        # to "unknown", i.e. a non-existent host_unknown.html page. (DEFECT 2 —
+        # posture is a separate host population from by_host/inventory.)
+        if not _real_host(h):
             continue
         nh[str(h)] = {
             "os": str(rec.get("os", "")), "source": str(rec.get("source", "")),
@@ -2868,16 +3093,224 @@ def render_run_health_panel(model: dict) -> str:
 </section>"""
 
 
+# --------------------------------------------------------------- parent index (H-1)
+def _load_child_source(child_dir: Path) -> dict | None:
+    """Read a child dashboard's ``data.json`` and return a compact source descriptor
+    for the parent index row, or ``None`` if the directory is not a child dashboard
+    (no ``index.html`` + ``data.json`` generated by this tool).
+
+    Shape::
+
+        {
+          "name":      "goad-enum-essos",
+          "href":      "goad-enum-essos/index.html",
+          "counts":    {"critical": 7, "high": 80, "medium": 23, "low": 3, "info": 0},
+          "total":     113,
+          "n_hosts":   2,
+          "n_services":4,
+          "generated_at": "2026-12-11T..",
+        }
+
+    Missing / malformed ``data.json`` entries degrade gracefully to zeros rather than
+    crashing the whole parent render — a single stale child never blocks a sweep.
+    """
+    idx = child_dir / "index.html"
+    dj = child_dir / "data.json"
+    if not idx.is_file() or not dj.is_file():
+        return None
+    try:
+        data = json.loads(dj.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        data = {}
+    summary = (data.get("summary") or {}) if isinstance(data, dict) else {}
+    counts_raw = summary.get("counts") or {}
+    counts = {sev: int(counts_raw.get(sev, 0) or 0) for sev in SEVERITY_ORDER}
+    total = sum(counts.values())
+    return {
+        "name":         child_dir.name,
+        "href":         f"{child_dir.name}/index.html",
+        "counts":       counts,
+        "total":        total,
+        "n_hosts":      int(summary.get("n_hosts", 0) or 0),
+        "n_services":   int(summary.get("n_services", 0) or 0),
+        "generated_at": data.get("generated_at", "") if isinstance(data, dict) else "",
+    }
+
+
+def discover_parent_sources(parent_dir: Path) -> list[dict]:
+    """Scan ``parent_dir`` for sibling subdirectories that are generated child
+    dashboards (have an ``index.html`` AND a ``data.json``). The ``assets/`` dir and
+    anything hidden is skipped. Sorted by total findings descending so the heaviest
+    sources sit at the top of the parent table — mirroring the hand-authored
+    campaign index's reading order."""
+    sources: list[dict] = []
+    for child in sorted(parent_dir.iterdir()):
+        if not child.is_dir() or child.name.startswith(".") or child.name == "assets":
+            continue
+        src = _load_child_source(child)
+        if src is not None:
+            sources.append(src)
+    sources.sort(key=lambda s: s["total"], reverse=True)
+    return sources
+
+
+def render_parent_index(sources: list[dict], campaign_title: str = "campaign") -> str:
+    """Render the parent dashboard's ``index.html``. Reuses CSS_TEMPLATE and
+    ``render_navbar`` so the parent inherits every child's chrome (``data-theme``,
+    ``.topnav``, ``.chip-*``, footer, version/generator meta). H-1 fix.
+
+    ``sources`` is the output of ``discover_parent_sources``. Each row links to the
+    child's ``index.html`` and the child's per-severity pages for a direct jump
+    into the heaviest buckets, matching the hand-authored campaign index UX."""
+    n_sources = len(sources)
+    totals = {sev: sum(s["counts"].get(sev, 0) for s in sources) for sev in SEVERITY_ORDER}
+    grand_total = sum(totals.values())
+    total_hosts = sum(s["n_hosts"] for s in sources)
+    total_services = sum(s["n_services"] for s in sources)
+
+    title = f"aranum {campaign_title} · {n_sources} source{'s' if n_sources != 1 else ''} · {grand_total} findings"
+
+    # Per-source table rows.
+    def _sev_chip(sev: str, n: int, href: str) -> str:
+        if n <= 0:
+            return '<span class="muted">0</span>'
+        return f'<a href="{e(href)}"><span class="chip chip-{sev}">{n}</span></a>'
+
+    rows_html = []
+    for s in sources:
+        c = s["counts"]
+        name = s["name"]
+        rows_html.append(f"""
+      <tr>
+        <td><a href="{e(s['href'])}"><strong>{e(name)}</strong></a></td>
+        <td class="num">{_sev_chip('critical', c['critical'], f'{name}/severity_critical.html')}</td>
+        <td class="num">{_sev_chip('high',     c['high'],     f'{name}/severity_high.html')}</td>
+        <td class="num">{_sev_chip('medium',   c['medium'],   f'{name}/severity_medium.html')}</td>
+        <td class="num">{_sev_chip('low',      c['low'],      f'{name}/severity_low.html')}</td>
+        <td class="num">{_sev_chip('info',     c['info'],     f'{name}/severity_info.html')}</td>
+        <td class="num"><strong>{s['total']}</strong></td>
+        <td class="num">{s['n_hosts']}</td>
+        <td class="num">{s['n_services']}</td>
+        <td><a href="{e(s['href'])}">Open &rarr;</a></td>
+      </tr>""")
+    body = f"""
+<section class="card">
+  <h2 class="card-title">Campaign totals <span class="chip chip-info">{n_sources} source{'s' if n_sources != 1 else ''}</span></h2>
+  <p class="card-sub">Aggregated across every child dashboard in this directory. Each row links to its own
+  full dashboard (hosts, services, severity, inventory, categories, MITRE coverage).</p>
+  <div class="totals">
+    <strong>{grand_total} total findings</strong>
+    <span class="totals-chips">
+      <span class="chip chip-critical">{totals['critical']} critical</span>
+      <span class="chip chip-high">{totals['high']} high</span>
+      <span class="chip chip-medium">{totals['medium']} medium</span>
+      <span class="chip chip-low">{totals['low']} low</span>
+      <span class="chip chip-info">{totals['info']} info</span>
+    </span>
+    <span class="totals-meta"><code>{total_hosts}</code> hosts · <code>{total_services}</code> services</span>
+  </div>
+</section>
+<section class="card">
+  <h2 class="card-title">Sources</h2>
+  <table class="data sortable">
+    <thead>
+      <tr>
+        <th data-sort="string">Source</th>
+        <th data-sort="num" class="num">CRIT</th>
+        <th data-sort="num" class="num">HIGH</th>
+        <th data-sort="num" class="num">MED</th>
+        <th data-sort="num" class="num">LOW</th>
+        <th data-sort="num" class="num">INFO</th>
+        <th data-sort="num" class="num">Total</th>
+        <th data-sort="num" class="num">Hosts</th>
+        <th data-sort="num" class="num">Services</th>
+        <th>Dashboard</th>
+      </tr>
+    </thead>
+    <tbody>{''.join(rows_html)}</tbody>
+  </table>
+</section>"""
+    return render_page(title, body, "Dashboard")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Generate a multi-page HTML dashboard from an aranum $OUTDIR.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("outdir", type=Path, help="aranum output directory (the --output of auto-enum.sh).")
-    ap.add_argument("--output", required=True, type=Path, help="Destination directory for the dashboard.")
+    ap.add_argument("outdir", type=Path, nargs="?", default=None,
+                    help="aranum output directory (the --output of auto-enum.sh). "
+                         "Omit when using --parent-of.")
+    ap.add_argument("--output", required=False, type=Path, default=None,
+                    help="Destination directory for the dashboard (child mode). "
+                         "Ignored in --parent-of mode (parent is written next to the children).")
     ap.add_argument("--bulk", action="store_true", help="Treat OUTDIR as a bulk-enum-standalones/linux/-windows tree.")
     ap.add_argument("--rules", type=Path, default=None, help="Optional --rules FILE passed to report.py (one JSON-line per rule).")
+    ap.add_argument("--parent", type=str, default=None,
+                    help="H-1: when generating a CHILD dashboard, prepend a `← campaign index` "
+                         "back-link pointing at this path (typically `../index.html`).")
+    ap.add_argument("--parent-of", type=Path, default=None,
+                    help="H-1: parent-dashboard mode. Scan this directory for sibling child "
+                         "dashboards and emit `<dir>/index.html` cross-linking them. Reuses "
+                         "the shared CSS/topnav/footer so the parent matches the children.")
     args = ap.parse_args()
+
+    # H-1: parent-dashboard mode. Scans sibling subdirs for generated child
+    # dashboards and emits one parent index that cross-links them.
+    if args.parent_of is not None:
+        parent_dir = args.parent_of
+        if not parent_dir.is_dir():
+            print(f"error: --parent-of directory does not exist: {parent_dir}", file=sys.stderr)
+            return 2
+        sources = discover_parent_sources(parent_dir)
+        if not sources:
+            print(f"error: no generated child dashboards found under {parent_dir}", file=sys.stderr)
+            print("       (expected sibling subdirs each with index.html + data.json)", file=sys.stderr)
+            return 2
+        # Reuse the shared assets if an assets/ dir doesn't already exist here
+        # (keeps the parent self-contained even if a child dir is later removed).
+        assets_dir = parent_dir / "assets"
+        assets_dir.mkdir(exist_ok=True)
+        css_path = assets_dir / "dashboard.css"
+        if not css_path.is_file():
+            css_path.write_text(CSS_TEMPLATE, encoding="utf-8")
+        js_path = assets_dir / "dashboard.js"
+        if not js_path.is_file():
+            js_path.write_text(JS_TEMPLATE, encoding="utf-8")
+        campaign_title = parent_dir.parent.name or "campaign"
+        html_out = render_parent_index(sources, campaign_title=campaign_title)
+        # --output may override the default location so callers can generate a
+        # new parent alongside a hand-authored one without overwriting it.
+        if args.output is not None:
+            out_path = args.output
+            if out_path.is_dir() or (not out_path.suffix and not out_path.exists()):
+                out_path.mkdir(parents=True, exist_ok=True)
+                out_path = out_path / "index.html"
+            else:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            out_path = parent_dir / "index.html"
+        out_path.write_text(html_out, encoding="utf-8")
+        total = sum(s["total"] for s in sources)
+        print(f"parent-dashboard: wrote {out_path.name} with {len(sources)} source(s), "
+              f"{total} findings to {out_path.parent}", file=sys.stderr)
+        print(f"  open:  file://{out_path.resolve()}", file=sys.stderr)
+        return 0
+
+    # Child mode (default).
+    if args.outdir is None:
+        print("error: outdir is required unless --parent-of is passed", file=sys.stderr)
+        return 2
+    if args.output is None:
+        print("error: --output is required in child mode", file=sys.stderr)
+        return 2
+
+    # H-1: thread the optional parent back-link through render_navbar via a
+    # module-level flag so every page we generate gets the `← campaign index`
+    # link without plumbing an argument through every render_* call.
+    if args.parent:
+        global _PARENT_INDEX_HREF
+        _PARENT_INDEX_HREF = args.parent
 
     if not args.outdir.is_dir():
         print(f"error: outdir does not exist or is not a directory: {args.outdir}", file=sys.stderr)
@@ -2906,12 +3339,31 @@ def main() -> int:
     pages.append(("timeline.html", render_timeline(model)))
     pages.append(("coverage.html", render_coverage(model)))
 
+    # Generate a detail page for EVERY host any page can link. Besides by_host /
+    # services_per_host / posture, the INVENTORY is an authoritative link source:
+    # inventory.html, data.json and the index link host_<ip>.html for every open
+    # port — including a host known ONLY from a _targets_* line (no finding, no
+    # service dir). Union inventory hosts in so those links resolve instead of
+    # 404ing (the host-side of V-FINDING-5; inventory is _real_host-guarded, so no
+    # blank host is reintroduced). (dashboard DEFECT 4.)
     all_hosts = sorted(set(list(model["by_host"].keys()) + list(model["services_per_host"].keys())
-                           + list(model["posture"].keys())))
+                           + list(model["posture"].keys())
+                           + [r["host"] for r in model["inventory"]]))
     for host in all_hosts:
         pages.append((f"host_{safe_name(host)}.html", render_host_detail(model, host)))
 
-    all_services = sorted(set(list(model["by_service"].keys()) + list(model["hosts_per_service"].keys())))
+    # V-FINDING-5: generate a detail page for EVERY service that any page can
+    # link. The authoritative link source is the inventory (every open-port
+    # (host,port,service) record) — host port×service tables, inventory.html and
+    # hosts.html link service_<svc>.html from inventory rows for services that
+    # have no findings, no evidence dir, and no services_per_host entry (e.g. an
+    # open kerberos/rdp/winrm/mssql port that was never enumerated). Union the
+    # inventory services in so those links resolve instead of 404ing.
+    all_services = sorted(
+        set(model["by_service"].keys())
+        | set(model["hosts_per_service"].keys())
+        | {svc for svcs in model["services_per_host"].values() for svc in svcs}
+        | {r["service"] for r in model["inventory"] if r.get("service")})
     for svc in all_services:
         pages.append((f"service_{safe_name(svc)}.html", render_service_detail(model, svc)))
 

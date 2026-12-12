@@ -24,11 +24,21 @@ while read -r target; do
     if have curl; then
         for scheme in http https; do
             base="${scheme}://${h}:${port}"
-            code=$(curl -ksI --connect-timeout 5 --max-time 10 \
-                        -o /dev/null -w '%{http_code}' "$base/varz" 2>/dev/null)
-            [ "$code" = "000" ] && continue
+            # GET, not HEAD: the NATS monitoring endpoints answer GET only and
+            # return 405 for HEAD, so a HEAD status-gate would miss the INFO/banner
+            # findings below. One GET captures the status and the body.
+            code=$(curl -ks --connect-timeout 5 --max-time 10 \
+                        -o "$out_dir/varz_${scheme}.json" -w '%{http_code}' \
+                        "$base/varz" 2>/dev/null)
+            if [ "$code" != "200" ]; then
+                rm -f "$out_dir/varz_${scheme}.json"
+                continue
+            fi
             if [ "$code" = "200" ]; then
-                for ep in varz connz routez subsz; do
+                # /varz already captured above by the status GET; only fetch the
+                # other monitoring endpoints (re-fetching /varz here would clobber
+                # the confirmed-200 body with a transient failure).
+                for ep in connz routez subsz; do
                     curl -ks --connect-timeout 5 --max-time 10 "$base/$ep" \
                         > "$out_dir/${ep}_${scheme}.json" 2>/dev/null || true
                 done
@@ -45,7 +55,7 @@ while read -r target; do
 
     # 4222 client port — raw INFO banner (JSON) on connect (stdlib socket, no publish).
     if [ "$port" = "4222" ] && have python3; then
-        python3 - "$ip" "$port" > "$out_dir/info_banner.txt" 2>/dev/null <<'PY' || true
+        python3 - "$ip" "$port" > "$out_dir/info_banner.json" 2>/dev/null <<'PY' || true
 import socket, sys
 ip, port = sys.argv[1], int(sys.argv[2])
 try:
@@ -57,9 +67,9 @@ try:
 except Exception:
     pass
 PY
-        if grep -qi '^INFO ' "$out_dir/info_banner.txt" 2>/dev/null; then
+        if grep -qi '^INFO ' "$out_dir/info_banner.json" 2>/dev/null; then
             hit "NATS INFO banner on $h:$port"
-            grep -qi '"auth_required":[[:space:]]*false' "$out_dir/info_banner.txt" \
+            grep -qi '"auth_required":[[:space:]]*false' "$out_dir/info_banner.json" \
                 && err "CRITICAL: NATS auth_required=false on $h:$port — anonymous access"
         fi
     fi
