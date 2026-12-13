@@ -5,6 +5,11 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.6.0] - 2026-12-13
+
+### Added
+- **Active Directory analysis engine — ingestion layer (S1).** One canonical AD attack graph built from four sources: BloodHound (CE/legacy), **ldapdomaindump**, **bloodyAD** (`--json` objects or `--bh` BloodHound zip), and **aranum network-enum** as the host/service overlay. A canonical SID/FQDN identity index joins the same machine across sources (so aranum host facts — SMB signing, LDAP/LDAPS, ADCS web enrollment/ESC8, MSSQL, Kerberos, WebClient/coercion — attach to the BloodHound/ldapdomaindump computer instead of a duplicate). UAC-derived escalation flags (AS-REP, unconstrained/constrained delegation), SPN presence, and the extended BloodHound edge taxonomy (`EdgeType`) are carried. All ingested values pass a secret allowlist + recursive redaction, and a final redaction net covers serialization (no LAPS/gMSA/hash/key material reaches the graph, web, or logs). Reachable via `purplesploit-cli ad-ingest`. Facts carry source + confidence; missing data is `unknown`, never "safe". Implements the peer-reviewed design in `docs/plans/PLAN-AD-ANALYSIS-ENGINE-DESIGN-13DEC2026.md`.
+
 ## [8.5.1] - 2026-12-12
 
 ### Changed

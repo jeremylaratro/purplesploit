@@ -63,6 +63,30 @@ class EdgeType(Enum):
     RUNS_ON = "runs_on"                  # Workload/container → node/runtime
     USES_IMAGE = "uses_image"            # Workload/container → image
     ROUTES_TO = "routes_to"              # Route/ingress → service/workload
+    # --- Active Directory escalation edges (BloodHound CE valid_edges taxonomy) ---
+    # Distinct from the generic ACL_RIGHT so S2's transition catalog can reason over
+    # each with its own prerequisites/effect. Structural edges (MEMBER_OF, CONTAINS,
+    # GP_LINK, HAS_SID_HISTORY) propagate entitlement at zero exploit cost.
+    GP_LINK = "gp_link"                  # GPO → OU/domain (policy application scope)
+    HAS_SID_HISTORY = "has_sid_history"  # Principal → principal (SID history carries rights)
+    OWNS_OBJECT = "owns_object"          # Principal → AD object (owner ⇒ can write DACL)
+    WRITE_SPN = "write_spn"              # Principal → user (set SPN ⇒ targeted kerberoast)
+    ADD_SELF = "add_self"                # Principal → group (add only the acting identity)
+    READ_LAPS_PASSWORD = "read_laps_password"      # Principal → computer (local-admin pw)
+    READ_GMSA_PASSWORD = "read_gmsa_password"      # Principal → gMSA (managed pw)
+    DUMP_SMSA_PASSWORD = "dump_smsa_password"      # Principal → sMSA
+    ADMIN_TO_HOST = "admin_to_host"      # Principal → computer (local admin; host access)
+    CAN_RDP = "can_rdp"                  # Principal → computer (RDP)
+    CAN_PSREMOTE = "can_psremote"        # Principal → computer (WinRM)
+    EXECUTE_DCOM = "execute_dcom"        # Principal → computer (DCOM)
+    SQL_ADMIN = "sql_admin"              # Principal → computer (MSSQL sysadmin)
+    ALLOWED_TO_ACT = "allowed_to_act"            # Principal → computer (RBCD already configured)
+    ADD_ALLOWED_TO_ACT = "add_allowed_to_act"    # Principal → computer (can configure RBCD)
+    ALLOWED_TO_DELEGATE = "allowed_to_delegate"  # Principal → computer (constrained delegation)
+    DC_SYNC = "dc_sync"                  # Principal → domain (derived: GetChanges ∧ GetChangesAll)
+    ADCS_ENROLL = "adcs_enroll"          # Principal → cert template (enrollment right)
+    PUBLISHED_TO = "published_to"        # Cert template → CA (template published on CA)
+    COERCE_TO = "coerce_to"              # Principal/listener → computer (coercion reachability)
 
 
 class NodeStatus(Enum):

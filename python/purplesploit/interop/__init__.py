@@ -9,6 +9,12 @@ from importlib import import_module
 
 _EXPORTS = {
     "aranum": ("AranumBundle", "import_aranum_bundle", "seed_auto_enum"),
+    "ad_ingest": ("ingest_ad",),
+    "ad_identity": ("IdentityIndex", "active_nodes"),
+    "ad_redaction": ("redact", "is_secret_key"),
+    "aranum_overlay": ("overlay_aranum",),
+    "ldapdomaindump": ("import_ldapdomaindump",),
+    "bloodyad": ("import_bloodyad",),
     "attack_formats": (
         "AttackImportResult", "export_graph_csv", "export_graph_json",
         "export_navigator_layer", "export_stix_bundle", "import_graph_csv",
