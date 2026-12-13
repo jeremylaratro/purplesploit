@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PurpleSploit — AD Playbooks</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=8.7.0">
+  <style>
+    .wrap{display:grid;grid-template-columns:300px 1fr;gap:var(--spacing-md)}
+    .side,.main{border:1px solid var(--border-color);border-radius:var(--radius-sm);padding:var(--spacing-sm)}
+    .pb{border:1px solid var(--border-color);border-radius:var(--radius-sm);padding:7px;margin:5px 0;cursor:pointer;font-size:.82rem}
+    .pb:hover,.pb.sel{border-color:var(--primary-color);background:var(--bg-tertiary)}
+    .step{display:grid;grid-template-columns:28px 1fr 1fr 90px 70px;gap:6px;align-items:center;margin:4px 0;font-size:.8rem}
+    .step input{width:100%;background:var(--bg-color);border:1px solid var(--border-color);color:var(--text-primary);border-radius:3px;padding:4px 6px}
+    .tag{font-size:.7rem;border-radius:3px;padding:1px 6px}
+    .tag.auto{background:#164a2a;color:#5fe39a}.tag.manual{background:#4a3a16;color:#e3c25f}
+    .controls{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:var(--spacing-sm)}
+    .cmd{background:var(--bg-color);border:1px solid var(--border-color);border-radius:var(--radius-sm);
+      padding:8px;font-family:ui-monospace,Menlo,monospace;font-size:.78rem;white-space:pre-wrap;color:var(--text-muted)}
+    .manual{color:#e3c25f;font-size:.78rem;margin:4px 0}
+    button.tab{cursor:pointer}
+  </style>
+</head>
+<body>
+  <header class="topbar"><h1>AD Playbooks — editor &amp; tasker</h1>
+    <nav><a href="/static/index.html">Dashboard</a> · <a href="/static/ad-attack-paths.html">Attack Paths</a></nav>
+  </header>
+  <main class="container">
+    <div class="controls">
+      <input type="file" id="file" accept="application/json" title="Load recommended playbooks JSON">
+      <button id="new" class="tab">+ New playbook</button>
+      <button id="save" class="tab">Download edited JSON</button>
+    </div>
+    <div class="wrap">
+      <div class="side">
+        <h3 style="margin:.2rem 0">Playbooks</h3>
+        <div id="list"></div>
+      </div>
+      <div class="main" id="editor"><p class="legend">Load recommended playbooks (from
+        <code>purplesploit-cli ad-ingest … --playbooks playbooks.json</code>) or create a new one.</p></div>
+    </div>
+  </main>
+  <script>
+  let PBS=[], SEL=-1;
+  function esc(s){ return String(s==null?'':s).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c])); }
+  function renderList(){
+    const box=document.getElementById('list'); box.innerHTML='';
+    PBS.forEach((p,i)=>{ const d=document.createElement('div'); d.className='pb'+(i===SEL?' sel':'');
+      const auto=p.fully_automatable;
+      d.innerHTML=`<b>${esc(p.name||('playbook '+i))}</b> <span class="tag ${auto?'auto':'manual'}">${auto?'AUTO':'manual'}</span>`+
+        `<div class="legend">${(p.steps||[]).length} step(s)</div>`;
+      d.onclick=()=>{ SEL=i; renderList(); renderEditor(); }; box.appendChild(d); });
+  }
+  function renderEditor(){
+    const e=document.getElementById('editor'); if(SEL<0||!PBS[SEL]){ e.innerHTML=''; return; }
+    const p=PBS[SEL];
+    let h=`<label class="legend">Name</label>`+
+      `<input id="pbname" value="${esc(p.name)}" style="width:100%;margin-bottom:8px;background:var(--bg-color);border:1px solid var(--border-color);color:var(--text-primary);border-radius:3px;padding:6px">`;
+    h+=`<h4 style="margin:.4rem 0">Steps (executed via the ExecutionBroker, one gated call per step)</h4>`;
+    (p.steps||[]).forEach((s,si)=>{ h+=`<div class="step" data-si="${si}">`+
+      `<span>${esc(s.order||si+1)}</span>`+
+      `<input value="${esc(s.capability_id)}" data-k="capability_id">`+
+      `<input value="${esc((s.params||{}).target||'')}" data-k="target" placeholder="target">`+
+      `<span class="tag ${s.automation==='automatable'?'auto':'manual'}">${esc(s.automation)}</span>`+
+      `<button class="tab" data-del="${si}">del</button></div>`; });
+    h+=`<button class="tab" id="addstep">+ step</button>`;
+    if((p.manual_steps||[]).length){ h+=`<h4 style="margin:.6rem 0 .2rem">Manual steps (never auto-run)</h4>`;
+      p.manual_steps.forEach(m=>{ h+=`<div class="manual">• ${esc(m.from)} —[${esc(m.right||'')}]→ ${esc(m.to)} (${esc(m.automation)})</div>`; }); }
+    h+=`<h4 style="margin:.6rem 0 .2rem">Run</h4>`+
+       `<div class="cmd" id="cmd"></div>`;
+    e.innerHTML=h;
+    document.getElementById('pbname').oninput=ev=>{ p.name=ev.target.value; renderList(); };
+    e.querySelectorAll('.step input').forEach(inp=>inp.oninput=ev=>{
+      const si=+ev.target.closest('.step').dataset.si, k=ev.target.dataset.k;
+      if(k==='target'){ p.steps[si].params=p.steps[si].params||{}; p.steps[si].params.target=ev.target.value; }
+      else p.steps[si][k]=ev.target.value; renderCmd(); });
+    e.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{ p.steps.splice(+b.dataset.del,1); renderEditor(); });
+    const add=document.getElementById('addstep'); if(add) add.onclick=()=>{ (p.steps=p.steps||[]).push(
+      {order:(p.steps.length+1),capability_id:'validation/',params:{target:''},automation:'automatable'}); renderEditor(); };
+    renderCmd();
+  }
+  function renderCmd(){
+    const p=PBS[SEL]; const el=document.getElementById('cmd'); if(!el) return;
+    // The tasker executes each step through the broker (registry run), re-gated per step.
+    el.textContent = (p.steps||[]).map(s=>
+      `purplesploit-cli registry run ${s.capability_id} target=${(s.params||{}).target||'<target>'}  # ${s.automation}`
+    ).join('\n') || '# no automatable steps — see manual steps above';
+  }
+  function load(obj){ PBS = obj.playbooks || (Array.isArray(obj)?obj:[obj]); SEL=PBS.length?0:-1; renderList(); renderEditor(); }
+  document.getElementById('file').addEventListener('change',ev=>{ const f=ev.target.files[0]; if(!f)return;
+    const r=new FileReader(); r.onload=()=>{ try{ load(JSON.parse(r.result)); }catch(e){ alert('Invalid JSON: '+e);} }; r.readAsText(f); });
+  document.getElementById('new').onclick=()=>{ PBS.push({schema:'ad-playbook-1',name:'new playbook',steps:[],manual_steps:[],fully_automatable:false}); SEL=PBS.length-1; renderList(); renderEditor(); };
+  document.getElementById('save').onclick=()=>{ const blob=new Blob([JSON.stringify({playbooks:PBS},null,2)],{type:'application/json'});
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='ad-playbooks.json'; a.click(); };
+  </script>
+</body>
+</html>
