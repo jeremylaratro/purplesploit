@@ -16,11 +16,16 @@ def main(argv: list[str] | None = None) -> int | None:
         commands = parser.add_subparsers(metavar="COMMAND")
         commands.add_parser("validate", help="validation commands (use validate --help for the catalog)")
         commands.add_parser("registry", help="list, explain, and run the shared capability registry")
+        commands.add_parser("ad-ingest", help="merge BloodHound/ldapdomaindump/bloodyAD/aranum into one AD graph")
         commands.add_parser("report", help="generate an assessment report")
         commands.add_parser("playbook", help="generate an operator command book")
         parser.print_help()
         return 0
 
+    if args and args[0] == "ad-ingest":
+        from .interop.ad_ingest_cli import main as ad_ingest_main
+
+        return ad_ingest_main(args[1:])
     if args and args[0] == "registry":
         from .registry_cli import main as registry_main
 
