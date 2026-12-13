@@ -5,6 +5,14 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.7.0] - 2026-12-13
+
+### Added
+- **AD analysis engine — escalation analysis, visualization, and playbooks (S2-S5).** On top of the S1 canonical graph:
+  - **Context-driven escalation analysis (S2):** a versioned AD transition catalog (fact → derived-transition with prerequisites, effect, three-valued automation `automatable`/`manual_actionable`/`advisory`, confidence, cost), a classification pass (independent `controlled` / `high_value` / `operator_target`), and a multi-source cost-ranked capability-state search that identifies escalation paths from an owned principal to any high-value user/computer/service. Corrected AD semantics (`Owns`→WRITE-DACL, `GenericWrite` by target class, `GetChanges`∧`GetChangesAll`→DCSync, `AllowedToAct`→RBCD-S4U). Reachable via `purplesploit-cli ad-ingest --controlled <sid> [--target <sid>] --escalations paths.json`.
+  - **Attack-path visualization page (S3):** `/static/ad-attack-paths.html` — a self-contained, offline SVG graph viewer that renders the merged graph and highlights ranked escalation paths (owned/target/path styling), loading the `ad-ingest` JSON.
+  - **Playbook recommender, editor, and tasker (S4/S5):** a playbook schema + recommender (escalation path → runnable DAG of `validation/<TECHNIQUE>` steps; structural steps skipped, manual steps listed, never auto-executed), a file store, a broker-backed executor that makes one fresh gated `ExecutionBroker` call per step (no blanket confirmation), `--playbooks playbooks.json` CLI output, and `/static/ad-playbooks.html` to view/edit/create playbooks and show the per-step run commands.
+
 ## [8.6.0] - 2026-12-13
 
 ### Added

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PurpleSploit — AD Attack Paths</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=8.7.0">
+  <style>
+    /* Self-contained SVG graph viewer (offline, no external graph library). */
+    .wrap{display:grid;grid-template-columns:320px 1fr;gap:var(--spacing-md);height:calc(100vh - 120px)}
+    .side{overflow:auto;border:1px solid var(--border-color);border-radius:var(--radius-sm);padding:var(--spacing-sm)}
+    #graph{border:1px solid var(--border-color);border-radius:var(--radius-sm);background:var(--bg-color);width:100%;height:100%}
+    .path{border:1px solid var(--border-color);border-radius:var(--radius-sm);padding:8px;margin:6px 0;cursor:pointer;font-size:.82rem}
+    .path:hover,.path.sel{border-color:var(--primary-color);background:var(--bg-tertiary)}
+    .path .hd{display:flex;justify-content:space-between;gap:6px}
+    .tag{font-size:.7rem;border-radius:3px;padding:1px 6px}
+    .tag.auto{background:#164a2a;color:#5fe39a}.tag.manual{background:#4a3a16;color:#e3c25f}
+    .step{font-size:.75rem;color:var(--text-muted);margin:3px 0 0 8px}
+    .legend{font-size:.75rem;color:var(--text-muted);margin:6px 0}
+    .legend b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
+    .controls{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:var(--spacing-sm)}
+    text{font-family:ui-monospace,Menlo,monospace;fill:var(--text-primary)}
+    .edge{stroke:var(--border-color);stroke-width:1}
+    .edge.hot{stroke:var(--primary-color);stroke-width:2.5}
+    .n-owned{fill:#1f8f4e}.n-target{fill:#b23b3b}.n-mid{fill:#3a5675}.n-dim{fill:#2a2f3a}
+  </style>
+</head>
+<body>
+  <header class="topbar"><h1>AD Attack Paths</h1>
+    <nav><a href="/static/index.html">Dashboard</a> · <a href="/static/ad-playbooks.html">Playbooks</a></nav>
+  </header>
+  <main class="container">
+    <div class="controls">
+      <input type="file" id="file" accept="application/json" title="Load ad-ingest graph/escalations JSON">
+      <button id="demo" class="tab">Load from /ad/graph</button>
+      <span class="legend"><b class="" style="background:#1f8f4e"></b>owned
+        <b style="background:#b23b3b"></b>high-value target
+        <b style="background:#3a5675"></b>on a path</span>
+    </div>
+    <div class="wrap">
+      <div class="side">
+        <h3 style="margin:.2rem 0">Escalation paths</h3>
+        <div id="meta" class="legend"></div>
+        <div id="paths"></div>
+      </div>
+      <svg id="graph" viewBox="0 0 1000 800" preserveAspectRatio="xMidYMid meet"></svg>
+    </div>
+  </main>
+  <script>
+  // ---- state ----
+  let GRAPH = {nodes:[], edges:[]}, PATHS = [], SEL = -1, POS = {};
+  const SVG = document.getElementById('graph');
+
+  function nodeClass(n){
+    const p = n.properties||{};
+    if(p.controlled) return 'n-owned';
+    if(p.high_value||p.operator_target) return 'n-target';
+    return 'n-dim';
+  }
+  // deterministic layered layout: owned on the left, targets on the right, others by BFS depth
+  function layout(){
+    POS = {}; const W=1000,H=800, byId={}; GRAPH.nodes.forEach(n=>byId[n.id]=n);
+    const owned = GRAPH.nodes.filter(n=>(n.properties||{}).controlled).map(n=>n.id);
+    const depth = {}; owned.forEach(id=>depth[id]=0);
+    const adj = {}; GRAPH.edges.forEach(e=>{(adj[e.source]=adj[e.source]||[]).push(e.target);});
+    let frontier = owned.slice(), d=0;
+    while(frontier.length){ d++; let nxt=[];
+      frontier.forEach(u=>(adj[u]||[]).forEach(v=>{ if(depth[v]===undefined){depth[v]=d; nxt.push(v);} }));
+      frontier = nxt; if(d>12) break;
+    }
+    const maxd = Math.max(1, ...Object.values(depth));
+    const cols = {};
+    GRAPH.nodes.forEach(n=>{ const dd = depth[n.id]===undefined?maxd:depth[n.id]; (cols[dd]=cols[dd]||[]).push(n.id); });
+    Object.keys(cols).forEach(dd=>{ const ids=cols[dd]; ids.forEach((id,i)=>{
+      POS[id] = { x: 60 + (W-120)*(dd/(maxd||1)), y: 50 + (H-100)*((i+1)/(ids.length+1)) };
+    });});
+  }
+  function hotEdges(){ // edges on the selected path
+    const set = new Set();
+    if(SEL>=0 && PATHS[SEL]) PATHS[SEL].steps.forEach(s=>set.add(s.source_label+'>'+s.target_label));
+    return set;
+  }
+  function render(){
+    layout(); const hot = hotEdges(); const byId={}; GRAPH.nodes.forEach(n=>byId[n.id]=n);
+    const lbl = id => (byId[id]||{}).label || id;
+    let svg='';
+    GRAPH.edges.forEach(e=>{ const a=POS[e.source],b=POS[e.target]; if(!a||!b) return;
+      const isHot = hot.has(lbl(e.source)+'>'+lbl(e.target));
+      svg += `<line class="edge ${isHot?'hot':''}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`;
+    });
+    GRAPH.nodes.forEach(n=>{ const p=POS[n.id]; if(!p) return;
+      const onPath = SEL>=0 && PATHS[SEL] && PATHS[SEL].steps.some(s=>s.source_label===n.label||s.target_label===n.label);
+      let cls = nodeClass(n); if(onPath && cls==='n-dim') cls='n-mid';
+      svg += `<circle class="${cls}" cx="${p.x}" cy="${p.y}" r="9"><title>${esc(n.label)}</title></circle>`;
+      svg += `<text x="${p.x+12}" y="${p.y+4}" font-size="10">${esc(String(n.label||'').slice(0,28))}</text>`;
+    });
+    SVG.innerHTML = svg;
+  }
+  function renderPaths(){
+    const box=document.getElementById('paths'); box.innerHTML='';
+    document.getElementById('meta').textContent =
+      `${GRAPH.nodes.length} nodes · ${GRAPH.edges.length} edges · ${PATHS.length} path(s)`;
+    PATHS.forEach((p,i)=>{
+      const auto = p.fully_automatable;
+      const div=document.createElement('div'); div.className='path'+(i===SEL?' sel':'');
+      div.innerHTML = `<div class="hd"><span>${esc(p.start)} → <b>${esc(p.target)}</b></span>`+
+        `<span class="tag ${auto?'auto':'manual'}">${auto?'AUTO':'manual'}</span></div>`+
+        `<div class="step">cost ${esc(p.cost)} · ${esc(p.hops)} hop(s) · ${esc(p.terminal_effect||'')}</div>`+
+        p.steps.map(s=>`<div class="step">• ${esc(s.source_label)} —[${esc(s.right||s.technique||'')}]→ ${esc(s.target_label)} `+
+          `<i>(${esc(s.automation)})</i></div>`).join('');
+      div.onclick=()=>{ SEL = (SEL===i?-1:i); renderPaths(); render(); };
+      box.appendChild(div);
+    });
+  }
+  function esc(s){ return String(s==null?'':s).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c])); }
+
+  function ingest(obj){
+    // accepts {graph:{nodes,edges}, escalations:{paths}} or a bare graph, or {nodes,edges}
+    if(obj.graph){ GRAPH = obj.graph; } else if(obj.nodes){ GRAPH = obj; }
+    PATHS = (obj.escalations && obj.escalations.paths) || obj.paths || [];
+    SEL=-1; renderPaths(); render();
+  }
+  document.getElementById('file').addEventListener('change', ev=>{
+    const f=ev.target.files[0]; if(!f) return; const r=new FileReader();
+    r.onload=()=>{ try{ ingest(JSON.parse(r.result)); }catch(e){ alert('Invalid JSON: '+e); } }; r.readAsText(f);
+  });
+  document.getElementById('demo').addEventListener('click', async ()=>{
+    try{ const r=await fetch('/ad/graph'); if(!r.ok) throw new Error(r.status); ingest(await r.json()); }
+    catch(e){ alert('No /ad/graph endpoint (load a file produced by `purplesploit-cli ad-ingest -o graph.json --escalations paths.json`). '+e); }
+  });
+  </script>
+</body>
+</html>

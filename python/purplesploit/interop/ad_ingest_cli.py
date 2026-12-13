@@ -25,7 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bloodyad", metavar="JSON|ZIP", help="bloodyAD --json objects or --bh zip")
     parser.add_argument("--aranum", metavar="RUN_DIR", help="aranum run directory (network-enum overlay)")
     parser.add_argument("-o", "--output", metavar="GRAPH.json", help="write the merged graph JSON here")
-    parser.add_argument("--json", action="store_true", help="print the ingest summary as JSON")
+    parser.add_argument("--controlled", metavar="SID|NAME", action="append", default=[],
+                        help="a principal we own/hold creds for (repeatable) -> run escalation analysis")
+    parser.add_argument("--target", metavar="SID|NAME", action="append", default=[],
+                        help="an explicit high-value target for escalation analysis (repeatable)")
+    parser.add_argument("--escalations", metavar="PATHS.json", help="write ranked escalation paths JSON here")
+    parser.add_argument("--playbooks", metavar="PLAYBOOKS.json", help="write recommended playbooks JSON here")
+    parser.add_argument("--json", action="store_true", help="print the summary as JSON")
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     if not any((args.bloodhound, args.ldapdomaindump, args.bloodyad, args.aranum)):
@@ -42,8 +48,20 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.output, "w", encoding="utf-8") as fh:
             json.dump(safe, fh, indent=2)
 
+    escalations = None
+    if args.controlled or args.target:
+        from purplesploit.validation.ad_search import find_escalations
+        escalations = find_escalations(graph, controlled=args.controlled, operator_targets=args.target)
+        if args.escalations:
+            with open(args.escalations, "w", encoding="utf-8") as fh:
+                json.dump(escalations, fh, indent=2)
+        if args.playbooks:
+            from purplesploit.validation.ad_playbook import recommend_from_escalations
+            with open(args.playbooks, "w", encoding="utf-8") as fh:
+                json.dump({"playbooks": recommend_from_escalations(escalations)}, fh, indent=2)
+
     if args.json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps({"ingest": summary, "escalations": escalations}, indent=2))
     else:
         t = summary.get("totals", {})
         print(f"[+] AD graph: {t.get('nodes', 0)} nodes, {t.get('edges', 0)} edges")
@@ -52,6 +70,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    {src}: {summary[src]}")
         if args.output:
             print(f"[+] graph written to {args.output}")
+        if escalations is not None:
+            c = escalations["classification"]
+            print(f"[+] escalation analysis: {c} -> {escalations['path_count']} path(s)")
+            for p in escalations["paths"][:10]:
+                auto = "AUTO" if p["fully_automatable"] else "manual"
+                print(f"    [{auto}] {p['start']} -> {p['target']} "
+                      f"(cost {p['cost']}, {p['hops']} hop(s), {p['terminal_effect']})")
+            if args.escalations:
+                print(f"[+] escalation paths written to {args.escalations}")
     return 0
 
 
