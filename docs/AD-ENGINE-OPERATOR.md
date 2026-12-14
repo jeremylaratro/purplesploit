@@ -2,8 +2,22 @@
 
 The AD analysis engine ingests the common AD-collection outputs into one canonical attack graph,
 finds escalation paths from principals you control to high-value targets, and recommends
-playbooks. This guide covers the as-built v8.7.1 interface. It is read-only/offline except where
-you choose to execute a technique.
+playbooks. It is read-only/offline except where you choose to execute a technique.
+
+## 0. Quick start — `ad-auto` (one command)
+
+To analyze a BloodHound dump in one step and get a self-contained HTML report:
+
+```
+purplesploit-cli ad-auto <bloodhound.zip | dir | *.json> [-o OUT_DIR]
+```
+
+With no `--owned` it analyzes from **all principals** to every high-value target (and prints a note
+that `--owned <SID|name>` focuses the analysis and is usually more useful); `--owned` / `--target`
+(both repeatable) scope the start-set and targets. It writes `<name>-report.html` — one offline file
+with the attack graph, ranked escalation paths, a per-step `registry run` command, and a
+plain-English "why this works" per step — plus `graph.json`, `paths.json`, and `playbooks.json`. The
+sections below describe the underlying `ad-ingest` + manual flow and how to run a recommended step.
 
 ## 1. Produce the source data
 
@@ -83,8 +97,9 @@ field that is not independently verified until the broker gates the actual run.
 - **Control-only rights** (`WriteDacl`/`WriteOwner`/`Owns`) are reported as findings but are not
   yet traversed via a follow-on self-grant, so a path that depends on one may show as a `control`
   finding rather than a full chain.
-- **ADCS/ESC** and **node-fact Kerberoast/ASREP** are not yet part of the escalation catalog;
-  delegation / SID-history ingestion is being added incrementally. See
+- **Delegation and SID-history** ingestion shipped in v8.8.0 (constrained/RBCD delegation,
+  SID-history with correct authorization-vs-key traversal). **ADCS/ESC** and **node-fact
+  Kerberoast/ASREP** are not yet part of the escalation catalog. See
   `docs/reviews/AD-ENGINE-CLAUDE-AUDIT-13DEC2026.md` for the full backlog and status.
 
 Secrets (LAPS/gMSA/hashes/Kerberos keys/cert keys) are redacted at ingestion and never written to

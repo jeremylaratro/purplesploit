@@ -39,6 +39,17 @@ def test_sanitize_strips_raw_keys_from_node_and_edge_properties():
     assert not contains_secret_value(g.to_dict(), SENT)
 
 
+def test_sanitize_scrubs_secret_in_node_label():
+    # node.label is surfaced verbatim in the graph JSON, escalation labels, explanations and report
+    # commands; a credential carried in an object name must not survive the redaction boundary.
+    g = AttackGraph()
+    g.add_node(NodeType.USER, f"password={SENT}", identifier="S-lbl",
+               properties={"name": f"password={SENT}"})
+    sanitize_graph(g)
+    assert not contains_secret_value(g.to_dict(), SENT)
+    assert all(SENT not in (node.label or "") for node in g.nodes.values())
+
+
 def test_aranum_overlay_does_not_store_raw_attribute_bag():
     obs = [{"kind": "service", "target": "dc.corp.local", "port": 443, "service": "https",
             "attributes": {"hostname": "dc.corp.local", "url": f"https://a:{SENT}@dc/certsrv/",

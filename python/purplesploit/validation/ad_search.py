@@ -25,16 +25,16 @@ _OWNED_TRUE = {True, 1, "1", "true", "True", "yes", "Yes"}
 
 
 def _auto_start_ids(graph: AttackGraph, high_value_ids: set) -> set:
-    """Auto-mode (`ad-auto`) start-set when no principal is named: every BloodHound ``owned``-marked
-    principal if any are present, otherwise every non-high-value USER/COMPUTER principal. This
-    surfaces all escalation paths to high-value targets with no ``--owned``."""
+    """Auto-mode (`ad-auto`) start-set when no principal is named: every non-high-value USER/COMPUTER
+    principal, PLUS any BloodHound ``owned``-marked principal (even a high-value one you already
+    control). Owned marks never *narrow* the search -- a no-``--owned`` run is always "all
+    principals", so a stray owned marker in the dump cannot silently hide the rest (cyber review)."""
     principals = [n for n in graph.nodes.values()
                   if not n.metadata.get("merged_into")
                   and n.node_type in (NodeType.USER, NodeType.COMPUTER)]
     owned = {n.id for n in principals if (n.properties or {}).get("owned") in _OWNED_TRUE}
-    if owned:
-        return owned
-    return {n.id for n in principals if n.id not in high_value_ids}
+    base = {n.id for n in principals if n.id not in high_value_ids}
+    return base | owned
 
 
 @dataclass
@@ -84,7 +84,10 @@ def find_escalations(graph: AttackGraph, *, controlled=(), operator_targets=(),
         classification = classify(graph, controlled=controlled, operator_targets=operator_targets)
     start_ids = set(classification["controlled"])
     high_value = set(classification["high_value"]) | set(classification["operator_target"])
-    if not start_ids and auto_start:
+    # Auto-mode only when NO principal was requested. Gating on `controlled` (the request), not on
+    # the resolved start_ids, means a controlled selector that matches nothing (e.g. a typo) yields
+    # an empty result rather than silently widening to every principal (cyber review).
+    if auto_start and not controlled and not start_ids:
         start_ids = _auto_start_ids(graph, high_value)
     targets = high_value - start_ids
 

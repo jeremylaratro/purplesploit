@@ -50,11 +50,23 @@ def test_auto_start_excludes_high_value_principals(tmp_path):
     assert "DC01.CORP.LOCAL" not in labels           # the DC is a target, never an auto start
 
 
-def test_owned_marks_take_priority_as_start_set(tmp_path):
+def test_owned_marks_included_without_narrowing(tmp_path):
     graph = _graph(tmp_path / "a3", alice_props={"owned": True})
     hv = set(classify(graph)["high_value"])
-    start = _auto_start_ids(graph, hv)
-    assert {graph.nodes[i].label for i in start} == {"ALICE@CORP.LOCAL"}   # only the owned node
+    start = {graph.nodes[i].label for i in _auto_start_ids(graph, hv)}
+    # the owned node is a start, but a stray owned marker must NOT drop the other principals
+    assert "ALICE@CORP.LOCAL" in start and "BOB@CORP.LOCAL" in start
+    assert "DC01.CORP.LOCAL" not in start            # the high-value target is still not a start
+
+
+def test_owned_high_value_node_is_included_as_start(tmp_path):
+    graph = _graph(tmp_path / "a3b")
+    for node in graph.nodes.values():
+        if node.label == "DC01.CORP.LOCAL":
+            node.properties["owned"] = True           # you already control the DC
+    hv = set(classify(graph)["high_value"])
+    start = {graph.nodes[i].label for i in _auto_start_ids(graph, hv)}
+    assert "DC01.CORP.LOCAL" in start                 # an owned high-value node is still a start
 
 
 def test_explicit_controlled_ignores_auto_start(tmp_path):
@@ -62,6 +74,13 @@ def test_explicit_controlled_ignores_auto_start(tmp_path):
     res = find_escalations(graph, controlled=[BOB], auto_start=True)
     # BOB has no outbound escalation, and auto_start must not widen an explicit start-set
     assert all(p["start"] == "BOB@CORP.LOCAL" for p in res["paths"])
+
+
+def test_auto_start_skipped_when_controlled_given_but_unmatched(tmp_path):
+    graph = _graph(tmp_path / "a5")
+    # a controlled selector that resolves to nothing (e.g. a typo) must NOT silently widen to all
+    res = find_escalations(graph, controlled=["no-such-principal"], auto_start=True)
+    assert res["path_count"] == 0
 
 
 # ---- S2: explanation layer ----
