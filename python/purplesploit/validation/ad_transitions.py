@@ -81,8 +81,8 @@ def _acl_transitions(right: str, target_type: NodeType) -> list[tuple[Optional[s
         return [("TARGETED-KERBEROAST", "credential")]
     if r in ("addmember", "addself"):
         return [("ADD-MEMBER", "member")]
-    if r in ("allowedtoact",):                 # RBCD already configured -> S4U
-        return [("RBCD", "compromise")]
+    if r in ("allowedtoact",):                 # RBCD already configured -> S4U (manual: the
+        return [(None, "compromise")]          # RBCD executor CONFIGURES rbcd; cf. typed branch
     if r in ("addallowedtoact", "writeaccountrestrictions"):
         return [("RBCD", "control")]           # configure-RBCD (needs a controlled SPN acct)
     if r in ("readlapspassword", "synclapspassword"):
@@ -111,6 +111,44 @@ def _acl_transitions(right: str, target_type: NodeType) -> list[tuple[Optional[s
 _DCSYNC_RIGHTS = {"getchanges", "getchangesall", "ds-replication-get-changes",
                   "ds-replication-get-changes-all"}
 
+def _is_true(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v == 1
+    if isinstance(v, str):
+        return v.strip().casefold() in {"true", "1", "yes"}
+    return False
+
+
+def _truthy_prop(node, key: str) -> bool:
+    """A BloodHound boolean property (e.g. ``trustedtoauth``) read case-insensitively for both
+    the key and the value, so ``True`` / ``"true"`` / ``"TRUE"`` / ``"yes"`` / ``1`` all count."""
+    props = getattr(node, "properties", None) or {}
+    lk = key.casefold()
+    for k, v in props.items():
+        if str(k).casefold() == lk:
+            return _is_true(v)
+    return False
+
+
+def _domain_sid(node) -> Optional[str]:
+    """The domain portion of the node's first S-1-5-21 SID (RID stripped), or None.
+
+    Reads the same SID surface as ad_classify (primary + objectid/objectsid + alias SIDs)
+    so the cross-domain test holds for ldapdomaindump/bloodyAD nodes too."""
+    meta = getattr(node, "metadata", None) or {}
+    props = getattr(node, "properties", None) or {}
+    candidates = [meta.get("raw_source_id"), props.get("objectid"), props.get("objectsid")]
+    candidates.extend(meta.get("aliases", {}).get("sids", []))
+    for sid in candidates:
+        s = str(sid) if sid else ""
+        parts = s.split("-")
+        # a full object SID is S-1-5-21-<a>-<b>-<c>-<rid> (8 parts); the domain is the first 7
+        if s.startswith("S-1-5-21-") and len(parts) >= 8:
+            return "-".join(parts[:7])
+    return None
+
 
 def derive_transitions(graph: AttackGraph) -> list[Transition]:
     """Walk the AD graph and emit the traversable transition set."""
@@ -138,6 +176,53 @@ def derive_transitions(graph: AttackGraph) -> list[Transition]:
                                   technique="LSA-DUMP" if is_implemented("LSA-DUMP") else None,
                                   automation=_auto("LSA-DUMP"), confidence="inferred", cost=3.0,
                                   notes="stale credential exposure; requires host compromise first"))
+        elif et == EdgeType.ALLOWED_TO_DELEGATE:
+            # Protocol transition (TRUSTED_TO_AUTH_FOR_DELEGATION on the source) is what makes
+            # constrained delegation a push-button any-user compromise: S4U2self yields a
+            # forwardable ticket for an arbitrary user, then S4U2proxy to the target SPN.
+            # Without it, only a victim who Kerberos-authenticates to the source can be
+            # relayed -- still a compromise, but not automatable. This matches the engine's
+            # own probe, which refuses the PT recipe when the UAC flag is absent (HIGH 2).
+            if _truthy_prop(snode, "trustedtoauth"):
+                out.append(Transition(
+                    src, tgt, "compromise", right="AllowedToDelegate",
+                    technique="CONSTRAINED-DELEG-PT", automation=_auto("CONSTRAINED-DELEG-PT"),
+                    cost=2.0,
+                    notes="constrained delegation WITH protocol transition -> any-user S4U to target SPN",
+                ))
+            else:
+                out.append(Transition(
+                    src, tgt, "compromise", right="AllowedToDelegate", technique=None,
+                    automation=MANUAL, confidence="inferred", cost=2.0,
+                    notes=("constrained delegation without protocol transition; requires a "
+                           "Kerberos-authenticated victim to the source -> manual"),
+                ))
+        elif et == EdgeType.ALLOWED_TO_ACT:
+            out.append(Transition(
+                src, tgt, "compromise", right="AllowedToAct", technique=None,
+                automation=MANUAL, cost=2.0,
+                notes=("RBCD already configured -> S4U; a source without its own SPN needs the "
+                       "U2U variant (overwrites that account's key); the registered RBCD "
+                       "executor CONFIGURES rbcd, so treat as manual"),
+            ))
+        elif et == EdgeType.HAS_SID_HISTORY:
+            # SID history puts the target's SID in the holder's PAC -- authorization only, no
+            # key (the search restricts what that can chain into; HIGH 1). Across a domain or
+            # forest boundary SID filtering can strip it (RIDs < 1000 are always filtered), so
+            # a cross-domain carry is inferred, not observed (MEDIUM 4).
+            sdom, tdom = _domain_sid(snode), _domain_sid(tnode)
+            cross = bool(sdom and tdom and sdom != tdom)
+            out.append(Transition(
+                src, tgt, "member", right="HasSIDHistory", automation=STRUCTURAL, cost=0.0,
+                confidence="inferred" if cross else "observed",
+                notes=("cross-domain SID history -> subject to SID filtering across the trust"
+                       if cross else "SID history carries the target's privileges"),
+            ))
+        elif et == EdgeType.DUMP_SMSA_PASSWORD:
+            out.append(Transition(
+                src, tgt, "credential", right="DumpSMSAPassword", technique=None,
+                automation=MANUAL, confidence="inferred", cost=2.0,
+            ))
         elif et == EdgeType.ACL_RIGHT:
             for entry in (edge.properties.get("acl_entries") or []):
                 right = str(entry.get("right", "")).strip()

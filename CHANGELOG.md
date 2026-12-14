@@ -5,6 +5,17 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.8.0] - 2026-12-14
+
+### Added
+- **AD escalation analysis now ingests delegation and SID-history edges.** The BloodHound importer parses the previously-dropped SharpHound fields `AllowedToDelegate`, `AllowedToAct`, `HasSIDHistory`, and `DumpSMSAPassword` into typed graph edges (guarded/forgiving on malformed input), and the transition catalog maps them, so constrained/RBCD delegation and SID-history escalation paths are now findable.
+
+### Changed / correctness
+- **`AllowedToDelegate` is automatable protocol-transition only when the source actually has protocol transition** (`trustedtoauth`). Without it the edge is still a compromise but manual + inferred — matching the engine's own delegation probe, instead of labeling every constrained-delegation edge a push-button any-user compromise.
+- **SID history grants authorization, not the target's key.** The escalation search now distinguishes a key arrival (you hold the principal's key/host) from an authorization-only arrival (a group-membership or SID-history carry): a SID carry can traverse SID-gated edges (group membership, ACL rights, local-admin-by-SID) but not key-requiring ones (delegation, sessions, sMSA dump, a second — non-transitive — SID-history hop). This removes false `fully_automatable` paths.
+- **Foreign/uncollected SID-history principals are no longer dropped** — an unresolved SID (incl. SharpHound `Base` and bloodhound-python `Properties.sidhistory`) becomes a placeholder so a cross-domain Enterprise/Domain-Admins SID in `sidHistory` is still classified and reachable; cross-domain carries are marked `inferred` (SID filtering). Delegation/act/sMSA/SID-history endpoints are type-constrained to real principals, and Tier-0 RID classification requires a valid SID shape.
+- Implemented cross-family (Codex Daybreak Blue) from an Opus plan; cyber-reviewed across families (Mythos + Codex), with the correctness fixes above landed from those reviews.
+
 ## [8.7.1] - 2026-12-13
 
 ### Security

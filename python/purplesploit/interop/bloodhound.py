@@ -23,11 +23,20 @@ Raw IDs/types and synthetic stable observation IDs retain source provenance.
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
 
 from purplesploit.core.attack_graph import AttackGraph, EdgeType, NodeType
+
+# A well-formed Windows SID (numeric revision/authority/subauthorities). The SID-history fallback
+# only mints a placeholder for a real SID, so a junk identifier cannot become a tier-0 node.
+_SID_RE = re.compile(r"S-1-\d+(?:-\d+)+\Z")
+
+
+def _looks_like_sid(value: str) -> bool:
+    return bool(_SID_RE.match(value))
 
 
 OBJECT_TYPES = {"users": NodeType.USER, "groups": NodeType.GROUP,
@@ -213,6 +222,73 @@ def import_bloodhound(source: Any, graph: AttackGraph | None = None) -> AttackGr
             link(principal, node, EdgeType.ACL_RIGHT,
                  {"acl_entries": [{"right": right,
                                    "is_inherited": ace.get("IsInherited") is True}]})
+
+        def relationship_reference(value, default=None, allowed=None):
+            if isinstance(value, dict):
+                raw_id = value.get("ObjectIdentifier") or value.get("MemberId")
+            elif isinstance(value, str):
+                raw_id = value
+            else:
+                return None
+            if not isinstance(raw_id, str) or not raw_id:
+                return None
+            # Endpoint-type constraint, enforced BEFORE reference() can create a placeholder: a
+            # delegation/act/sMSA/SID-history edge must point at a real principal, never a
+            # group/domain/OU. Gating only after the fact would leave a stray tier-0 placeholder
+            # polluting classification (review MED 3/5).
+            if allowed is not None:
+                declared = None
+                if isinstance(value, dict):
+                    raw_type = value.get("ObjectType") or value.get("MemberType")
+                    declared = REFERENCE_TYPES.get(str(raw_type).lower()) if raw_type else None
+                # A field that authoritatively declares a disallowed endpoint type is rejected
+                # even when an earlier (possibly wrong) placeholder typed this SID otherwise --
+                # otherwise a USER placeholder could launder a Group-declared delegation edge.
+                if declared is not None and declared not in allowed:
+                    return None
+                # When we would mint a brand-new placeholder, reject a disallowed type up front.
+                if raw_id not in index:
+                    would_create = declared if declared is not None else default
+                    if would_create is not None and would_create not in allowed:
+                        return None
+            resolved = reference(value, default=default, provenance=provenance)
+            if resolved is None and default is not None and _looks_like_sid(raw_id):
+                # The declared ObjectType was unresolvable (e.g. SharpHound's "Base" for an
+                # uncollected foreign principal). Re-resolve by the bare SID with the default
+                # type so a placeholder is created and RID-based tier-0 classification can still
+                # flag it -- a foreign Enterprise/Domain-Admins SID in sidHistory must not be
+                # silently dropped (review HIGH 3). Gated on a real SID shape so a junk
+                # identifier (e.g. "S-1-5-NOT-A-SID-512") cannot mint a false tier-0 node.
+                resolved = reference(raw_id, default=default, provenance=provenance)
+            if resolved is not None and allowed is not None and resolved.node_type not in allowed:
+                return None
+            return resolved
+
+        _ACCOUNT = {NodeType.USER, NodeType.COMPUTER}
+        _PRINCIPAL = {NodeType.USER, NodeType.COMPUTER, NodeType.GROUP}
+        if node.node_type in _ACCOUNT:
+            for delegated in _rows(record.get("AllowedToDelegate", [])):
+                link(node, relationship_reference(delegated, allowed=_ACCOUNT),
+                     EdgeType.ALLOWED_TO_DELEGATE)
+            # SID history: the typed array AND Properties.sidhistory (the only place
+            # bloodhound-python records it), deduped. An unresolved foreign SID still becomes
+            # a placeholder so RID-based Tier-0 classification can flag it (review HIGH 3).
+            sid_history_values = list(_rows(record.get("HasSIDHistory", [])))
+            sid_history_values += list(_rows((record.get("Properties") or {}).get("sidhistory", [])))
+            seen_sid_history: set[str] = set()
+            for sid_history in sid_history_values:
+                ref = relationship_reference(sid_history, default=NodeType.USER, allowed=_PRINCIPAL)
+                if ref is None or ref.id in seen_sid_history:
+                    continue
+                seen_sid_history.add(ref.id)
+                link(node, ref, EdgeType.HAS_SID_HISTORY)
+        if node.node_type == NodeType.COMPUTER:
+            for principal in _rows(record.get("AllowedToAct", [])):
+                link(relationship_reference(principal, allowed=_ACCOUNT), node,
+                     EdgeType.ALLOWED_TO_ACT)
+            for managed_account in _rows(record.get("DumpSMSAPassword", [])):
+                link(node, relationship_reference(managed_account, default=NodeType.USER, allowed=_ACCOUNT),
+                     EdgeType.DUMP_SMSA_PASSWORD)
     return graph
 
 

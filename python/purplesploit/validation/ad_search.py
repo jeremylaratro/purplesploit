@@ -72,27 +72,55 @@ def find_escalations(graph: AttackGraph, *, controlled=(), operator_targets=(),
     for t in derive_transitions(graph):
         adj[t.source_id].append(t)
 
-    # State-based UCS: state = (node_id, compromised). Outbound privileges are expanded
-    # ONLY from a start or a state reached via a COMPROMISE-class effect -- a "control"
-    # arrival (WriteDacl/Owns/...) marks the node reached but is a leaf, so the search
-    # never falsely chains through an object you can only modify (HIGH 2). The two states
-    # per node also let a control route and a compromise route coexist (MEDIUM 5).
-    Start = tuple  # (node_id, bool)
-    dist: dict[tuple, float] = {(s, True): 0.0 for s in start_ids}
-    origin: dict[tuple, str] = {(s, True): s for s in start_ids}
+    # State-based UCS: state = (node_id, access). ``access`` is one of three levels, because
+    # how you arrived decides which of the node's outbound edges you may actually use:
+    #   KEY  -- you hold the principal's key / host (a start node, or an arrival via a
+    #           COMPROMISE-class effect that is NOT a bare SID carry). Expand everything.
+    #   AUTH -- you carry only the principal's SID/authorization (a ``member`` arrival:
+    #           group membership, or SID history). You may use SID-gated edges (group
+    #           membership, ACL rights the SID is granted, local-admin-by-SID), but NOT
+    #           edges that need the target's own key or host -- constrained/RBCD delegation,
+    #           a session on a host you have not compromised, an sMSA dump, or a second
+    #           (non-transitive) SID-history hop. SID history puts the target's SID in your
+    #           PAC; it does not hand you its key (cyber review HIGH 1).
+    #   CTRL -- a 'control' arrival (WriteDacl/Owns/...). Marks the node reached but is a
+    #           leaf -- never chains through an object you can only modify (review HIGH 2).
+    # Three access levels per node also let control, authorization and key routes coexist
+    # without a cheaper weaker route hiding a stronger one (MEDIUM 5).
+    KEY, AUTH, CTRL = 2, 1, 0
+    # Rights whose exploitation requires the arrived principal's own key or host, so a bare
+    # SID carry (AUTH) cannot use them. Compared case-folded against Transition.right, because
+    # a right can arrive as a canonical typed-edge name OR as a raw ACE RightName whose case
+    # varies by collector (e.g. an ACE "allowedtoact" must gate the same as the typed edge).
+    KEY_REQUIRING = {"allowedtodelegate", "allowedtoact", "hassession",
+                     "dumpsmsapassword", "hassidhistory"}
+
+    def _arrival(t) -> int:
+        # ``member`` = SID/authorization carry only (no key); other compromise effects give
+        # the key; anything else is a non-expanding control arrival.
+        if t.effect == "member":
+            return AUTH
+        if t.effect in COMPROMISE_EFFECTS:
+            return KEY
+        return CTRL
+
+    dist: dict[tuple, float] = {(s, KEY): 0.0 for s in start_ids}
+    origin: dict[tuple, str] = {(s, KEY): s for s in start_ids}
     prev: dict[tuple, tuple[tuple, Transition]] = {}
-    pq: list[tuple[float, tuple]] = [(0.0, (s, True)) for s in start_ids]
+    pq: list[tuple[float, tuple]] = [(0.0, (s, KEY)) for s in start_ids]
     heapq.heapify(pq)
     while pq:
         d, state = heapq.heappop(pq)
         if d > dist.get(state, inf) or d > max_cost:
             continue
-        u, comp = state
-        if not (comp or u in start_ids):
+        u, access = state
+        if access == CTRL and u not in start_ids:
             continue                                   # control-only arrival: do not expand
         for t in adj.get(u, []):
-            ncomp = (t.effect in COMPROMISE_EFFECTS) or (t.automation == STRUCTURAL)
-            nstate = (t.target_id, ncomp)
+            if access == AUTH and str(t.right).lower() in KEY_REQUIRING:
+                continue                               # SID carry cannot use a key/host edge
+            naccess = _arrival(t)
+            nstate = (t.target_id, naccess)
             nd = d + t.cost
             if nd <= max_cost and nd < dist.get(nstate, inf):
                 dist[nstate] = nd
@@ -101,12 +129,11 @@ def find_escalations(graph: AttackGraph, *, controlled=(), operator_targets=(),
                 heapq.heappush(pq, (nd, nstate))
 
     def _best_state(tgt):
-        # Prefer a COMPROMISE arrival (a real takeover) even if a control-only route is
-        # cheaper -- a cheaper 'control' route must not hide the compromise (review MED 5).
-        if (tgt, True) in dist:
-            return (tgt, True)
-        if (tgt, False) in dist:
-            return (tgt, False)
+        # Prefer the strongest arrival (a real key takeover) even if a weaker route is
+        # cheaper -- a cheaper 'control'/'auth' route must not hide a compromise (MED 5).
+        for access in (KEY, AUTH, CTRL):
+            if (tgt, access) in dist:
+                return (tgt, access)
         return None
 
     paths: list[EscalationPath] = []
