@@ -160,8 +160,15 @@ def sanitize_graph(graph) -> None:
     for node in graph.nodes.values():
         node.properties = redact(_deep_strip_raw(node.properties))
         node.metadata = redact(_deep_strip_raw(node.metadata))
+        # node.label is surfaced verbatim in to_dict(), escalation step labels, explanations and
+        # report commands; it is derived from the object's `name`, so it must pass the same
+        # value scrub as any string value -- a name carrying a credential must not leak.
+        if isinstance(node.label, str):
+            node.label = _scrub_value(node.label)
     for edge in graph.edges.values():
         edge.properties = redact(_deep_strip_raw(edge.properties))
+        if isinstance(getattr(edge, "label", None), str):
+            edge.label = _scrub_value(edge.label)
     # graph-level metadata is serialized by to_dict() too (e.g. BloodHound's retained
     # unsupported_records) -- it must pass the same boundary.
     graph.metadata = redact(_deep_strip_raw(graph.metadata))

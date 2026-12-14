@@ -5,6 +5,22 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.9.0] - 2026-12-14
+
+### Added
+- **`purplesploit-cli ad-auto` — one-command BloodHound escalation analysis.** Point it at a
+  BloodHound collector zip, directory, or JSON file(s) with no other flags and it ingests the data,
+  auto-finds every escalation path to a high-value target, and writes a single **self-contained HTML
+  report** (offline; no external scripts/fetches) with the attack graph, ranked paths, per-step
+  `registry run` commands, and a plain-English "why this works" for each step — plus `graph.json` /
+  `paths.json` / `playbooks.json`. With no `--owned` it analyzes from **all principals** (and prints
+  a note that `--owned <SID|name>` focuses the analysis); `--owned`/`--target` scope it. BloodHound
+  `owned`-marked principals are used as the start-set when present.
+- New building blocks: `validation.ad_search.find_escalations(auto_start=...)` (all-principals start
+  set), `validation.ad_explain` (deterministic, secret-free step/path explanations), and
+  `interop.ad_report.render_report` (the self-contained HTML renderer, all AD-derived text
+  HTML-escaped and all command values shell-quoted).
+
 ## [8.8.0] - 2026-12-14
 
 ### Added

@@ -16,10 +16,25 @@ from dataclasses import dataclass, field
 from math import inf
 from typing import Optional
 
-from purplesploit.core.attack_graph import AttackGraph
+from purplesploit.core.attack_graph import AttackGraph, NodeType
 from .ad_transitions import (Transition, derive_transitions, STRUCTURAL, AUTOMATABLE,
                              COMPROMISE_EFFECTS, CATALOG_VERSION)
 from .ad_classify import classify
+
+_OWNED_TRUE = {True, 1, "1", "true", "True", "yes", "Yes"}
+
+
+def _auto_start_ids(graph: AttackGraph, high_value_ids: set) -> set:
+    """Auto-mode (`ad-auto`) start-set when no principal is named: every non-high-value USER/COMPUTER
+    principal, PLUS any BloodHound ``owned``-marked principal (even a high-value one you already
+    control). Owned marks never *narrow* the search -- a no-``--owned`` run is always "all
+    principals", so a stray owned marker in the dump cannot silently hide the rest (cyber review)."""
+    principals = [n for n in graph.nodes.values()
+                  if not n.metadata.get("merged_into")
+                  and n.node_type in (NodeType.USER, NodeType.COMPUTER)]
+    owned = {n.id for n in principals if (n.properties or {}).get("owned") in _OWNED_TRUE}
+    base = {n.id for n in principals if n.id not in high_value_ids}
+    return base | owned
 
 
 @dataclass
@@ -56,17 +71,25 @@ class EscalationPath:
 
 
 def find_escalations(graph: AttackGraph, *, controlled=(), operator_targets=(),
-                     classification: Optional[dict] = None,
+                     classification: Optional[dict] = None, auto_start: bool = False,
                      max_cost: float = 25.0, top_k: int = 100) -> dict:
     """Find cost-ranked escalation paths from controlled principals to high-value targets.
 
     ``classification`` may be supplied (already run) or is computed from ``controlled`` /
-    ``operator_targets``. Returns {paths: [...], classification: {...}, catalog_version}.
+    ``operator_targets``. When ``auto_start`` is set and no principal is marked controlled, the
+    search starts from the auto start-set (``_auto_start_ids``) so a raw dump yields every path to
+    a high-value target. Returns {paths: [...], classification: {...}, catalog_version}.
     """
     if classification is None:
         classification = classify(graph, controlled=controlled, operator_targets=operator_targets)
     start_ids = set(classification["controlled"])
-    targets = (set(classification["high_value"]) | set(classification["operator_target"])) - start_ids
+    high_value = set(classification["high_value"]) | set(classification["operator_target"])
+    # Auto-mode only when NO principal was requested. Gating on `controlled` (the request), not on
+    # the resolved start_ids, means a controlled selector that matches nothing (e.g. a typo) yields
+    # an empty result rather than silently widening to every principal (cyber review).
+    if auto_start and not controlled and not start_ids:
+        start_ids = _auto_start_ids(graph, high_value)
+    targets = high_value - start_ids
 
     adj: dict[str, list[Transition]] = defaultdict(list)
     for t in derive_transitions(graph):
