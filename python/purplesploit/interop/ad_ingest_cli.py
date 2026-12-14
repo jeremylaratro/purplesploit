@@ -41,6 +41,14 @@ def main(argv: list[str] | None = None) -> int:
         bloodhound=args.bloodhound, ldapdomaindump=args.ldapdomaindump,
         bloodyad=args.bloodyad, aranum=args.aranum)
 
+    # Run the escalation analysis FIRST -- it classifies the graph in place (controlled /
+    # high_value / operator_target), so the graph written for the attack-path page carries
+    # those flags and the page can colour owned/target nodes (Claude audit defect 21).
+    escalations = None
+    if args.controlled or args.target:
+        from purplesploit.validation.ad_search import find_escalations
+        escalations = find_escalations(graph, controlled=args.controlled, operator_targets=args.target)
+
     if args.output:
         # Final redaction net over the whole serialization — covers the BloodHound
         # importer's retained Properties/unsupported records too (design F9).
@@ -48,10 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.output, "w", encoding="utf-8") as fh:
             json.dump(safe, fh, indent=2)
 
-    escalations = None
-    if args.controlled or args.target:
-        from purplesploit.validation.ad_search import find_escalations
-        escalations = find_escalations(graph, controlled=args.controlled, operator_targets=args.target)
+    if escalations is not None:
         if args.escalations:
             with open(args.escalations, "w", encoding="utf-8") as fh:
                 json.dump(escalations, fh, indent=2)

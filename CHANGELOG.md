@@ -5,6 +5,22 @@ All notable changes to PurpleSploit will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.7.1] - 2026-12-13
+
+### Security
+- **AD ingestion no longer leaks value-borne secrets.** Redaction was key-name-only, and the aranum overlay stored the whole attribute bag (URL userinfo, banners, GPP `cpassword`, finding `line`s) on the service node; `sanitize_graph` stripped raw keys from metadata only. Now: the overlay stores an allowlisted safe subset (no raw bag); `sanitize_graph` strips raw keys from node **and** edge properties too; `redact` scrubs credentials embedded in string values (URL userinfo, `cpassword`/`password:`/`pwd=`) and covers more key families; the allow-exact value check rejects hex/base64 (NT/AES) shapes. (Found by the multi-model Claude audit.)
+
+### Fixed
+- **BloodHound↔ldapdomaindump join** was broken — `adopt_existing()` ran after the LDAP importers, so same-SID principals duplicated. It now runs immediately after the BloodHound import, before the LDAP importers.
+- **`run_playbook` fail-closed hardening**: a broker without a verifiable `.registry` now runs nothing; `confirmed_steps` requires a real `int` index (`True`/`False`/floats are rejected — `0 in {False}` trap); the capability-id check uses `fullmatch` (rejects a trailing newline); step status is read from the real `PublicJobResult` shape so `on_fail: stop` fires.
+- **Identity**: a SID-less record (e.g. an aranum host by FQDN+IP) no longer bridges two machines that carry different SIDs.
+- **Classification** reads alias SIDs (where ldapdomaindump/bloodyAD keep them) and the BloodHound `isdc` key, and includes RID-500/502.
+- **Web**: the playbook page escapes a non-array `steps.length`; the suggested run-commands are shell-quoted and use the correct `--target` form; the `ad-ingest -o` graph is now classified before writing so the attack-path page colours owned/target nodes, and path highlighting matches by node id (not display label).
+
+### Known limitations / deferred (see docs/reviews/AD-ENGINE-CLAUDE-AUDIT-13DEC2026.md)
+- The attack-path page and the playbook **tasker** are a viewer/editor that load the `ad-ingest` JSON and show per-step run commands; they do **not** execute from the browser (no live `/ad/*` endpoints yet; `run_playbook` is a Python API). Earlier S3/S5 wording overstated this.
+- Control-only rights (`WriteDacl`/`WriteOwner`/`Owns`) are reported as findings but are not yet traversed via a follow-on self-grant step; ADCS/ESC, delegation, coercion/relay, and node-fact Kerberoast/ASREP ingestion remain the prioritized backlog. These are design decisions awaiting owner sign-off.
+
 ## [8.7.0] - 2026-12-13
 
 ### Added

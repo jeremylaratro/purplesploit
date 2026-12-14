@@ -48,7 +48,7 @@
     PBS.forEach((p,i)=>{ const d=document.createElement('div'); d.className='pb'+(i===SEL?' sel':'');
       const auto=p.fully_automatable;
       d.innerHTML=`<b>${esc(p.name||('playbook '+i))}</b> <span class="tag ${auto?'auto':'manual'}">${auto?'AUTO':'manual'}</span>`+
-        `<div class="legend">${(p.steps||[]).length} step(s)</div>`;
+        `<div class="legend">${(Array.isArray(p.steps)?p.steps:[]).length} step(s)</div>`;
       d.onclick=()=>{ SEL=i; renderList(); renderEditor(); }; box.appendChild(d); });
   }
   function renderEditor(){
@@ -79,11 +79,15 @@
       {order:(p.steps.length+1),capability_id:'validation/',params:{target:''},automation:'automatable'}); renderEditor(); };
     renderCmd();
   }
+  function sq(v){ return "'" + String(v==null?'':v).replace(/'/g,"'\\''") + "'"; }  // shell single-quote
   function renderCmd(){
     const p=PBS[SEL]; const el=document.getElementById('cmd'); if(!el) return;
-    // The tasker executes each step through the broker (registry run), re-gated per step.
-    el.textContent = (p.steps||[]).map(s=>
-      `purplesploit-cli registry run ${s.capability_id} target=${(s.params||{}).target||'<target>'}  # ${s.automation}`
+    // Suggested per-step commands (operator runs them; re-gated per step by the broker).
+    // Values are shell-single-quoted so a hostile AD-derived label can't inject on paste.
+    const steps = Array.isArray(p.steps)?p.steps:[];
+    el.textContent = steps.map(s=>
+      `purplesploit-cli registry run ${sq(s.capability_id)} --target ${sq((s.params||{}).target||'<target>')} `+
+      `--domain <d> --dc-ip <ip> --as-cred <selector> [--allow-destructive]  # ${s.automation}`
     ).join('\n') || '# no automatable steps — see manual steps above';
   }
   function load(obj){ PBS = obj.playbooks || (Array.isArray(obj)?obj:[obj]); SEL=PBS.length?0:-1; renderList(); renderEditor(); }
