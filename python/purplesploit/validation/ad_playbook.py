@@ -87,10 +87,13 @@ def validate_playbook(playbook: dict) -> list[str]:
         for i, s in enumerate(steps):
             if not isinstance(s, dict) or not isinstance(s.get("capability_id"), str):
                 errors.append(f"step {i}: missing capability_id")
-            elif not _CAP_RE.match(s["capability_id"]):
+            elif not _CAP_RE.fullmatch(s["capability_id"]):   # fullmatch: reject trailing newline
                 errors.append(f"step {i}: capability_id {s['capability_id']!r} is not a valid registry id")
             if not isinstance(s.get("params", {}), dict):
                 errors.append(f"step {i}: params must be an object")
+            order = s.get("order") if isinstance(s, dict) else None
+            if order is not None and type(order) is not int:
+                errors.append(f"step {i}: 'order' must be an integer")
     return errors
 
 
@@ -110,24 +113,31 @@ def run_playbook(playbook: dict, broker, runtime, *, execute: bool = False,
     authorize a second step. One fresh broker call per executed step; the broker is the
     only execution path."""
     do_execute = execute is True
-    confirmed = set(confirmed_steps or ())    # STEP INDICES (0-based, unique)
+    # int-strict: True/False/1.0 must NOT count as an index (bool/float `in {0}` traps).
+    confirmed = {i for i in (confirmed_steps or ()) if type(i) is int}
     registry = getattr(broker, "registry", None)
     results = []
-    steps = sorted(playbook.get("steps", []), key=lambda s: s.get("order", 0))
+    # Sort numerically by `order` (ints first, ascending), tolerating missing/non-int
+    # without raising and without lexicographic mis-ordering (`[1,10,2]` — fix-review NEW-2).
+    def _order_key(s):
+        o = s.get("order")
+        return (o is None, not isinstance(o, int), o if isinstance(o, int) else 0, str(o))
+    steps = sorted(playbook.get("steps", []), key=_order_key)
     for idx, step in enumerate(steps):
         cap = step.get("capability_id")
         base = {"index": idx, "order": step.get("order"), "capability_id": cap}
         if step.get("automation") != "automatable":
             results.append({**base, "skipped": "not_automatable"})
             continue
-        if not isinstance(cap, str) or not _CAP_RE.match(cap) or (
-                registry is not None and cap not in registry):
+        # FAIL CLOSED on the capability id: require an exact (fullmatch) registry id AND,
+        # when a registry is available, actual membership. A broker WITHOUT a `.registry`
+        # is treated as "cannot verify" -> reject every step (Claude audit D).
+        if (not isinstance(cap, str) or not _CAP_RE.fullmatch(cap)
+                or registry is None or cap not in registry):
             results.append({**base, "skipped": "unregistered_capability"})
             continue
-        # FAIL CLOSED: nothing runs in preview. A step executes ONLY when execute is True
-        # (identity) AND its unique index is explicitly confirmed -- so a non-mutating
-        # capability (LAPS/GMSA/DCSYNC read) never runs during a preview, and a single
-        # confirmation can never authorize a second step (duplicate order can't collide).
+        # Nothing runs in preview. Execute ONLY when execute is True (identity) AND this
+        # exact index is confirmed -- never blanket, never a non-mutating read in preview.
         if not (do_execute and idx in confirmed):
             results.append({**base, "planned": True})
             continue
@@ -135,9 +145,15 @@ def run_playbook(playbook: dict, broker, runtime, *, execute: bool = False,
         res = broker.run(cap, runtime,
                          target_or_finding={"target": target} if target else None,
                          confirm_destructive=True)   # operator confirmed THIS exact step
-        pub = getattr(res, "public", res)
+        # The real broker returns a PublicJobResult (no `.public`); support both shapes.
+        if hasattr(res, "public"):
+            pub = res.public
+        elif hasattr(res, "to_dict"):
+            pub = res.to_dict()
+        else:
+            pub = res
+        status = pub.get("status") if isinstance(pub, dict) else getattr(res, "status", None)
         results.append({**base, "confirmed": True, "result": pub})
-        status = (pub or {}).get("status") if isinstance(pub, dict) else None
         if step.get("on_fail") == "stop" and status in ("error", "incomplete", "denied"):
             break
     return {"executed": do_execute, "steps_run": len([r for r in results if "result" in r]),

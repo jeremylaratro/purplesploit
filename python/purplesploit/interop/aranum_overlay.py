@@ -135,10 +135,14 @@ def overlay_aranum(graph: AttackGraph, bundle: Any,
             continue
         state = str(merged.get("state") or "").lower()  # no default-to-open
         svc_id = f"{computer.label}:{port or ''}/{service or ''}"
+        # Store ONLY an allowlisted safe subset -- NOT the raw merged attribute bag, which
+        # can carry value-borne secrets (URL userinfo, banners, GPP cpassword, finding
+        # `line`s) under non-secret keys that key-based redaction won't catch (Claude audit A/14).
         svc_node = graph.add_node(
             NodeType.SERVICE, f"{service or 'service'} ({port})", identifier=svc_id,
             properties=redact({"port": port, "protocol": obs.get("protocol"), "service": service,
-                               "state": state or "unknown", "source": "aranum", "attributes": merged}),
+                               "state": state or "unknown", "source": "aranum",
+                               "categories": merged.get("categories"), "product": merged.get("product")}),
             metadata={"source_format": "aranum"})
         graph.add_edge(computer.id, svc_node.id, EdgeType.HAS_SERVICE, properties={"source": "aranum"})
         services += 1

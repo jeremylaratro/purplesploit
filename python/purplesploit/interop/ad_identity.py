@@ -126,6 +126,29 @@ class IdentityIndex:
                 continue  # recycled name / reused IP on a different SID -> not a match
             candidates.append(nid)
 
+        # A SID-less record (e.g. an aranum host by fqdn+ip) must not BRIDGE two candidates
+        # that carry different non-null SIDs -- they are different machines, and merging
+        # them fabricates paths (Claude audit defect 17). Keep only candidates compatible
+        # with a single SID: if the matches disagree on SID, attach to just one.
+        if not want_sid and len(candidates) > 1:
+            sid_groups = {}
+            for nid in candidates:
+                for s in (self._node_sids(self.graph.nodes[nid]) or {None}):
+                    sid_groups.setdefault(s, nid)
+            distinct_sids = {s for s in sid_groups if s is not None}
+            if len(distinct_sids) > 1:
+                # ambiguous: pick one deterministically, do NOT absorb the others
+                canonical = sorted(candidates)[0]
+                node = self.graph.nodes[canonical]
+                if properties:
+                    for k, v in properties.items():
+                        node.properties.setdefault(k, v)
+                # register only the keys that point at THIS node (don't steal the others')
+                reg_name = name if self._live(self._by_name.get(normalize_fqdn(name) or name)) == canonical else None
+                reg_ip = ip if self._live(self._by_ip.get(str(ip) if ip else "")) == canonical else None
+                self._register(canonical, None, reg_name, reg_ip)
+                return node
+
         if candidates:
             # canonical = a SID-bearing candidate if any, else the first (deterministic)
             canonical = next((c for c in candidates if self._node_sids(self.graph.nodes[c])), candidates[0])

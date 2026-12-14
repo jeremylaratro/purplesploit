@@ -36,6 +36,10 @@ def ingest_ad(*, bloodhound: Any = None, ldapdomaindump: Any = None,
         before = len(graph.nodes)
         import_bloodhound(bloodhound, graph)
         summary["bloodhound"] = {"nodes_added": len(graph.nodes) - before}
+        # Adopt BloodHound's `bloodhound:<SID>` nodes into the index NOW, before the LDAP
+        # importers run, so ldapdomaindump/bloodyAD principals join them by SID instead of
+        # creating a duplicate twin (Claude audit C/16).
+        summary["adopted_bloodhound"] = index.adopt_existing()
 
     if ldapdomaindump is not None:
         before = len(graph.nodes)
@@ -47,9 +51,8 @@ def ingest_ad(*, bloodhound: Any = None, ldapdomaindump: Any = None,
         import_bloodyad(bloodyad, graph, index)
         summary["bloodyad"] = {"nodes_after": len(graph.nodes), "added": len(graph.nodes) - before}
 
-    # Adopt every graph node into the index before the aranum overlay, so host/service
-    # facts join computers created by importers that bypass the index -- the BloodHound
-    # source AND bloodyAD's --bh zip path (diff review round-2 new HIGH).
+    # Re-adopt before the aranum overlay so host/service facts also join computers created
+    # by importers that bypass the index (bloodyAD's --bh zip path).
     summary["adopted"] = index.adopt_existing()
 
     if aranum is not None:

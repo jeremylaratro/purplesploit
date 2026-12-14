@@ -18,6 +18,7 @@ The guarantee is enforced in two complementary ways:
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 REDACTED = "[REDACTED:secret]"
@@ -37,8 +38,33 @@ _SECRET_SUBSTRINGS: tuple[str, ...] = (
     "msds-managedpassword", "managedpassword", "gmsa",
     "privatekey", "private_key", "pkcs12", "pfx", ".p12", ".pvk", "keymaterial",
     "dpapi", "masterkey", "master_key",
+    "cpassword", "ccache", "passphrase", "keypackage", "msfve", "mstpm",
+    "trustauthincoming", "trustauthoutgoing",
     "hash",   # bare: catches "hash", "nt", generic hash fields
 )
+
+# Value-content scrubbing: key-name redaction cannot catch a credential embedded in the
+# VALUE of a non-secret-named key (e.g. a URL's userinfo, a GPP cpassword, a banner line).
+# These patterns scrub the secret out of any string value (Claude audit A/14).
+_VALUE_SCRUBBERS: tuple[tuple[re.Pattern, str], ...] = (
+    # scheme length bounded to 15 so the prefix cannot backtrack quadratically on a long
+    # [a-z0-9+.-] run with no "://" (Claude fix-review NEW-1, a quadratic ReDoS).
+    (re.compile(r"([a-z][a-z0-9+.\-]{0,15}://)[^/\s:@]+:[^/\s@]+@"), r"\1" + REDACTED + "@"),  # URL userinfo
+    (re.compile(r"(?i)\bcpassword\b\s*[=:]\s*\"?[^\"\s]+"), "cpassword=" + REDACTED),       # GPP
+    (re.compile(r"(?i)\b(pass(?:word|phrase)?|pwd|secret|nthash|aes\d*key)\b\s*[=:]\s*\"?\S+"),
+     r"\1=" + REDACTED),
+)
+# A value under an _ALLOW_EXACT key is kept only if it is NOT credential-shaped.
+_HEXISH = re.compile(r"^[0-9a-fA-F]{16,}$")
+_B64ISH = re.compile(r"^[A-Za-z0-9+/]{24,}={0,2}$")
+# Free-text annotation keys that routinely carry stray credentials (GPP, pasted notes).
+# These get a stronger token scrub; it is scoped to these keys so legitimate hex-ish
+# values elsewhere (objectGUID, SIDs) are never touched (Claude fix-review residual #1).
+_FREETEXT_KEYS: frozenset[str] = frozenset({
+    "description", "info", "notes", "comment", "admindescription", "title", "memo",
+})
+_CRED_TOKEN = re.compile(r"\b([0-9a-fA-F]{32,}(?::[0-9a-fA-F]{32})?|[A-Za-z0-9+/]{24,}={0,2})\b")
+_PW_PHRASE = re.compile(r"(?i)\b(pass(?:word|phrase)?|pwd)\b[\s:=]+\S+")
 # Keys that *contain* a secret substring but are safe FACTS -- allowed only when the
 # value is simple (bool/int/None or a short opaque reference), else still redacted.
 _ALLOW_EXACT: frozenset[str] = frozenset({
@@ -55,7 +81,32 @@ _RAW_METADATA_KEYS: frozenset[str] = frozenset({
 def _is_simple_safe(value: Any) -> bool:
     if value is None or isinstance(value, (bool, int, float)):
         return True
-    return isinstance(value, str) and len(value) <= 64 and " " not in value
+    if not isinstance(value, str) or len(value) > 64 or " " in value:
+        return False
+    # reject credential-shaped values (NT/LM/AES hex, base64 blobs) under allow-exact keys
+    return not (_HEXISH.match(value) or _B64ISH.match(value))
+
+
+def _scrub_value(value: str) -> str:
+    if "://" in value:   # fast-path: only run the URL pattern when a scheme is present
+        value = _VALUE_SCRUBBERS[0][0].sub(_VALUE_SCRUBBERS[0][1], value)
+    for pattern, repl in _VALUE_SCRUBBERS[1:]:
+        value = pattern.sub(repl, value)
+    return value
+
+
+def _scrub_freetext(value: Any) -> Any:
+    """Strong scrub for known free-text keys: the generic value scrub PLUS bare
+    credential tokens (hex/NT:LM/base64) and `password <token>` phrases. Scoped to
+    free-text keys so objectGUID/SID-shaped values elsewhere are never redacted."""
+    if isinstance(value, str):
+        value = _scrub_value(value)
+        value = _CRED_TOKEN.sub(REDACTED, value)
+        value = _PW_PHRASE.sub(r"\1 " + REDACTED, value)
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_scrub_freetext(v) for v in value]
+    return redact(value)
 
 
 def is_secret_key(name: Any) -> bool:
@@ -79,11 +130,15 @@ def redact(obj: Any) -> Any:
                 out[key] = value if _is_simple_safe(value) else REDACTED
             elif is_secret_key(key):
                 out[key] = REDACTED
+            elif isinstance(low, str) and low in _FREETEXT_KEYS:
+                out[key] = _scrub_freetext(value)    # stronger token scrub for free-text
             else:
                 out[key] = redact(value)
         return out
     if isinstance(obj, (list, tuple)):
         return [redact(item) for item in obj]
+    if isinstance(obj, str):
+        return _scrub_value(obj)   # catch creds embedded in a non-secret-keyed value
     return obj
 
 
@@ -103,10 +158,10 @@ def sanitize_graph(graph) -> None:
     """The deny-by-default boundary: drop raw-record metadata blobs (node-, edge- AND
     graph-level), then redact every remaining property/metadata value in place."""
     for node in graph.nodes.values():
-        node.properties = redact(node.properties)
+        node.properties = redact(_deep_strip_raw(node.properties))
         node.metadata = redact(_deep_strip_raw(node.metadata))
     for edge in graph.edges.values():
-        edge.properties = redact(edge.properties)
+        edge.properties = redact(_deep_strip_raw(edge.properties))
     # graph-level metadata is serialized by to_dict() too (e.g. BloodHound's retained
     # unsupported_records) -- it must pass the same boundary.
     graph.metadata = redact(_deep_strip_raw(graph.metadata))

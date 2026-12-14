@@ -13,6 +13,7 @@ from purplesploit.core.attack_graph import AttackGraph, NodeStatus, NodeType
 
 # Tier-Zero / high-value well-known RIDs (suffix of the object SID).
 _TIER0_RIDS = {
+    "-500", "-502",                                     # Administrator, krbtgt
     "-512", "-519", "-518", "-516", "-521", "-498",   # DA, EA, SchemaA, DCs, RODCs, Ent RODCs
     "-544", "-548", "-549", "-550", "-551",            # Administrators, Account/Server/Print/Backup Operators
     "-526", "-527",                                     # Key Admins, Enterprise Key Admins
@@ -40,15 +41,21 @@ def _ids_of(node) -> set[str]:
     return out
 
 
-def _object_sid(node) -> str:
-    sid = node.metadata.get("raw_source_id") or node.properties.get("objectid") \
-        or node.properties.get("objectsid")
-    return str(sid) if sid else ""
+def _object_sids(node) -> list[str]:
+    """All SIDs for the node: primary + the identity-index alias SIDs where ldapdomaindump/
+    bloodyAD nodes keep theirs (Claude audit defect 8)."""
+    out = []
+    for v in (node.metadata.get("raw_source_id"), node.properties.get("objectid"),
+              node.properties.get("objectsid")):
+        if v:
+            out.append(str(v))
+    out.extend(str(s) for s in node.metadata.get("aliases", {}).get("sids", []))
+    return out
 
 
 def _is_high_value(node) -> tuple[bool, str]:
-    sid = _object_sid(node)
-    if any(sid.endswith(rid) for rid in _TIER0_RIDS):
+    sids = _object_sids(node)
+    if any(sid.endswith(rid) for sid in sids for rid in _TIER0_RIDS):
         return True, "tier0-rid"
     # EXACT name match (strip UPN domain / NETBIOS prefix), GROUP-type only -- substring
     # matching flagged ordinary accounts like "Domain Admins Audit" (cyber review MEDIUM 6).
@@ -61,7 +68,8 @@ def _is_high_value(node) -> tuple[bool, str]:
         return True, "admincount"
     if node.properties.get("highvalue") in (True, "true", "True"):
         return True, "bloodhound-highvalue"
-    if node.node_type == NodeType.COMPUTER and node.properties.get("is_dc"):
+    if node.node_type == NodeType.COMPUTER and (
+            node.properties.get("is_dc") or node.properties.get("isdc")):   # BloodHound key is 'isdc'
         return True, "domain-controller"
     return False, ""
 

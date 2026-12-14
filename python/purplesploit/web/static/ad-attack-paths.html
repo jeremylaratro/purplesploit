@@ -75,21 +75,22 @@
       POS[id] = { x: 60 + (W-120)*(dd/(maxd||1)), y: 50 + (H-100)*((i+1)/(ids.length+1)) };
     });});
   }
-  function hotEdges(){ // edges on the selected path
-    const set = new Set();
-    if(SEL>=0 && PATHS[SEL]) PATHS[SEL].steps.forEach(s=>set.add(s.source_label+'>'+s.target_label));
-    return set;
+  function hotEdges(){ // edges on the selected path — match by node id, not label
+    const set = new Set(), nodes = new Set();
+    if(SEL>=0 && PATHS[SEL]) PATHS[SEL].steps.forEach(s=>{
+      set.add(s.source+'>'+s.target); nodes.add(s.source); nodes.add(s.target);
+    });
+    return {edges:set, nodes:nodes};
   }
   function render(){
     layout(); const hot = hotEdges(); const byId={}; GRAPH.nodes.forEach(n=>byId[n.id]=n);
-    const lbl = id => (byId[id]||{}).label || id;
     let svg='';
     GRAPH.edges.forEach(e=>{ const a=POS[e.source],b=POS[e.target]; if(!a||!b) return;
-      const isHot = hot.has(lbl(e.source)+'>'+lbl(e.target));
+      const isHot = hot.edges.has(e.source+'>'+e.target);
       svg += `<line class="edge ${isHot?'hot':''}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`;
     });
     GRAPH.nodes.forEach(n=>{ const p=POS[n.id]; if(!p) return;
-      const onPath = SEL>=0 && PATHS[SEL] && PATHS[SEL].steps.some(s=>s.source_label===n.label||s.target_label===n.label);
+      const onPath = hot.nodes.has(n.id);
       let cls = nodeClass(n); if(onPath && cls==='n-dim') cls='n-mid';
       svg += `<circle class="${cls}" cx="${p.x}" cy="${p.y}" r="9"><title>${esc(n.label)}</title></circle>`;
       svg += `<text x="${p.x+12}" y="${p.y+4}" font-size="10">${esc(String(n.label||'').slice(0,28))}</text>`;
