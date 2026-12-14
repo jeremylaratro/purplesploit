@@ -159,6 +159,6 @@ def test_classify_tier0_via_alias_sid_and_rid_500():
     g = AttackGraph()
     # an ldapdomaindump-style node keeps its SID in metadata.aliases.sids
     g.add_node(NodeType.USER, "Administrator", identifier="admin",
-               metadata={"aliases": {"sids": ["S-1-5-21-X-500"], "names": [], "ips": []}})
+               metadata={"aliases": {"sids": ["S-1-5-21-1-1-1-500"], "names": [], "ips": []}})
     c = classify(g, controlled=[])
     assert c["counts"]["high_value"] == 1   # RID-500 via alias SID

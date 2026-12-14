@@ -7,9 +7,20 @@ replaces the earlier scheme where DOMAIN_ADMIN was both a start and a target.
 """
 from __future__ import annotations
 
+import re
 from typing import Iterable
 
 from purplesploit.core.attack_graph import AttackGraph, NodeStatus, NodeType
+
+# A well-formed Windows SID: revision + identifier authority + at least one subauthority, all
+# numeric (S-1-5-21-<a>-<b>-<c>-<rid>). Used so that only a real SID can carry a tier-0 RID -- a
+# crafted identifier like "S-1-5-NOT-A-SID-512" must not be mis-classified (cyber review).
+_SID_RE = re.compile(r"S-1-\d+(?:-\d+)+\Z")
+
+
+def _looks_like_sid(value: str) -> bool:
+    return bool(_SID_RE.match(value))
+
 
 # Tier-Zero / high-value well-known RIDs (suffix of the object SID).
 _TIER0_RIDS = {
@@ -55,7 +66,9 @@ def _object_sids(node) -> list[str]:
 
 def _is_high_value(node) -> tuple[bool, str]:
     sids = _object_sids(node)
-    if any(sid.endswith(rid) for sid in sids for rid in _TIER0_RIDS):
+    # Only a well-formed SID can carry a tier-0 RID, so a junk identifier that merely ends in
+    # e.g. "-512" (even one shaped like "S-1-5-NOT-A-SID-512") cannot be mis-classified.
+    if any(_looks_like_sid(sid) and sid.endswith(rid) for sid in sids for rid in _TIER0_RIDS):
         return True, "tier0-rid"
     # EXACT name match (strip UPN domain / NETBIOS prefix), GROUP-type only -- substring
     # matching flagged ordinary accounts like "Domain Admins Audit" (cyber review MEDIUM 6).
