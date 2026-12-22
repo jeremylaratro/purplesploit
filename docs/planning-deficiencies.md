@@ -1,7 +1,7 @@
 # Planning deficiencies
 
-Findings still open after a plan's second review round. This is a living document: add an entry when the
-round limit is reached, and audit every entry at the end of the run.
+Medium and lower findings still open after two review rounds. This is a living document: add an entry
+when the rounds are used up, and audit every entry at the end of the run.
 
 **Last audit:** none yet
 
@@ -11,8 +11,8 @@ round limit is reached, and audit every entry at the end of the run.
 - **Finding:** say what is wrong and what could happen, so it can be understood without the review.
 - **Disposition:** Open, Fixed (link the PR), Scheduled (name the version), or Closed (give the reason).
 - **At the audit**, no entry stays Open. Move Fixed and Closed entries under "Resolved".
-- Do not park a finding here if it could cause data loss, a security exposure or an irreversible action.
-  Leave that part unbuilt and ask the owner through the decision dashboard.
+- High and critical findings do not go here. They get one wider review round, then go to the owner, and
+  that part stays unbuilt until the owner decides.
 
 ## Resolved
 
