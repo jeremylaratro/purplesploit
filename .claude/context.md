@@ -75,8 +75,9 @@ git commit -m "type: concise message"   # Conventional commits
 ```
 
 **Before committing:**
-1. Run full test suite: `pytest tests/ -v`
-2. Check for regressions in core functionality
+1. Run the tests for what you changed: `pytest tests/<path> -v`. The full suite runs once, at the
+   end of a run of items (see "Delivery standard" in `CLAUDE.md`)
+2. Check for regressions in the code that uses it
 3. Update tests if changing existing behavior
 4. Add tests for new functionality
 

@@ -1,0 +1,5 @@
+{
+  "schema": "decision-dashboard/config/v1",
+  "project": "purplesploit",
+  "port": 8796
+}
