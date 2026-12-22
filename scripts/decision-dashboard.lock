@@ -1,0 +1,4 @@
+# The decision dashboard this repository uses. Read by scripts/decision-dashboard.sh.
+# source: a git URL or local path. ref: a full 40-character commit, never a branch.
+source=/srv/share/dev/decision-dashboard
+ref=d039379e726c082f27172358f6482d61d238ec3d

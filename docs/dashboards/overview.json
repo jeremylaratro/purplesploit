@@ -1,0 +1,49 @@
+{
+  "schema": "decision-dashboard/dashboard/v2",
+  "id": "overview",
+  "title": "PurpleSploit",
+  "subtitle": "Owner questions, release plan and core logic",
+  "snapshot": "21 DEC 2026",
+  "items": [],
+  "roadmap": {
+    "title": "Release planning",
+    "note": "Shipped versions come from CHANGELOG.md. The roadmap items below still need a version each.",
+    "updated": "2026-12-21",
+    "releases": [
+      {
+        "id": "v8-6-7",
+        "title": "AD analysis engine",
+        "version": "8.6.0–8.7.1",
+        "horizon": "past",
+        "status": "done",
+        "summary": "Ingestion, escalation analysis, attack-path view and playbooks, then hardening. Released 13 DEC 2026."
+      },
+      {
+        "id": "v8-8",
+        "title": "Delegation and SID history",
+        "version": "8.8.0",
+        "horizon": "past",
+        "status": "done",
+        "summary": "Imports delegation and SID-history edges with corrected escalation rules. Released 14 DEC 2026."
+      },
+      {
+        "id": "v8-9",
+        "title": "One-command AD report",
+        "version": "8.9.0",
+        "horizon": "past",
+        "status": "done",
+        "summary": "ad-auto finds every escalation path and writes an offline report. Released 14 DEC 2026."
+      },
+      {
+        "id": "plan-next",
+        "title": "Version the open roadmap work",
+        "version": "unassigned",
+        "horizon": "now",
+        "status": "planned",
+        "summary": "List what is left of tranches T0 to T4, the capability program and the deferred log, and give each item a version."
+      }
+    ],
+    "milestones": [],
+    "features": []
+  }
+}
