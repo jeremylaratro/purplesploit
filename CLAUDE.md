@@ -142,7 +142,7 @@ A **run** is everything the owner asked for in one go: steps a to f of a plan, o
 | Plan review | `codex-interop` or `llm-bridge`, one-shot and read-only; append the review to the plan or save it in `docs/reviews/` |
 | Planning deficiencies | `docs/planning-deficiencies.md`. `docs/PLAN-003-OPS-DEFERRED-LOG-16NOV2026.md` keeps the PLAN-003 entries |
 | Quick tests / full suite | From `python/`: `python -B -m pytest <files for the change>` / `python -m pytest tests` and the release certification in `docs/RELEASE_CHECKLIST.md` |
-| Dashboard | `scripts/decision-dashboard.sh serve` (port 8796), pinned by `scripts/decision-dashboard.lock`. Off the owner's host, set `DECISION_DASHBOARD_SOURCE`. Run `scripts/decision-dashboard.sh check` before committing dashboard changes |
+| Dashboard | `scripts/decision-dashboard.sh serve` (port 8796), pinned by `scripts/decision-dashboard.lock`. Fetching needs GitHub access to the private `jeremylaratro/decision-dashboard`, or `DECISION_DASHBOARD_SOURCE`. Run `scripts/decision-dashboard.sh check` before committing dashboard changes |
 | Knowledge graph | `graphify-out/` (git-ignored, built locally with the `graphify` skill) |
 | Model IDs | Claude: `claude-opus-5-6`, `claude-sonnet-5-6`, alias `fable`, cyber `claude-mythos-5-2`. Codex: `gpt-6.1-sol` or `gpt-6.2-sol`, cyber `gpt-6-sol --cyber-access-program daybreak_blue`, `gpt-6.1-terra`, `gpt-6-astra` (untested). Checked 21 DEC 2026: the `opus` and `sonnet` aliases resolve to 5.5, and `gpt-6.2-terra` was refused on this account. Launch through the `codex-interop` skill |
 | Owner-approved exceptions | None. The authorship policy above always applies, including to work written by a subagent or a peer model |
