@@ -32,7 +32,7 @@ public application with the habits of an internal one.
 | Where it runs | The operator's own machine or a service they control |
 | Who can reach it | The operator. The API listens on loopback by default |
 | What is worth protecting | Assessment data and credentials in the operator's data directory, and the integrity of published releases |
-| Confirmed by the owner | In part: the owner ruled on 27 OCT 2026 that the tool is not to be locked down. The posture itself is not confirmed yet |
+| Confirmed by the owner | 22 DEC 2026. On 27 OCT 2026 the owner also ruled that the tool is not to be locked down |
 
 ### Realistic threats
 
