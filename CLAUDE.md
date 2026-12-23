@@ -179,6 +179,6 @@ that depends on an attacker the threat model rules out is not a finding.
 | Knowledge graph | `graphify-out/` (git-ignored, built locally with the `graphify` skill) |
 | Model IDs | Claude: `claude-opus-5-6`, `claude-sonnet-5-6`, alias `fable`, cyber `claude-mythos-5-2`. Codex: `gpt-6.1-sol` or `gpt-6.2-sol`, cyber `gpt-6-sol --cyber-access-program daybreak_blue`, `gpt-6.1-terra`, `gpt-6-astra` (untested). Checked 21 DEC 2026: the `opus` and `sonnet` aliases resolve to 5.5, and `gpt-6.2-terra` was refused on this account. Launch through the `codex-interop` skill |
 | Threat model | `docs/THREAT-MODEL.md`. It sets how much security work a plan or review may ask for |
-| Project library | `docs/PROJECT-LIBRARY.md`: not built yet. The `project-library` skill builds it |
-| Template sync | RepoTemplate `c788023` (23 DEC 2026), with the `template-sync` skill |
+| Project library | `docs/PROJECT-LIBRARY.md`: skills `focused-tests`, `surface-parity-change`, `version-release`; agent `public-output-tracer` |
+| Template sync | RepoTemplate `88d8158` (23 DEC 2026), with the `template-sync` skill |
 | Owner-approved exceptions | None. The authorship policy above always applies, including to work written by a subagent or a peer model |
