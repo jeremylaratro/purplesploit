@@ -1,0 +1,4 @@
+name = "public-output-tracer"
+description = "Traces the values a PurpleSploit change produces to every place they are shown, saved or exported, and finds leaked credentials and readers that expect another shape. Use before review of a change to results, redaction, reports, history, the AD graph or web pages, or when asked \"can this leak a password?\"."
+model = "gpt-6.1-sol"
+developer_instructions = "Read .claude/agents/public-output-tracer.md first and follow the text below its frontmatter."
