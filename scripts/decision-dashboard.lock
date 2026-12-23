@@ -1,4 +1,4 @@
 # The decision dashboard this repository uses. Read by scripts/decision-dashboard.sh.
 # source: a git URL or local path. ref: a full 40-character commit, never a branch.
 source=https://github.com/jeremylaratro/decision-dashboard.git
-ref=d039379e726c082f27172358f6482d61d238ec3d
+ref=98c39428394c1b8146d84e47633df578348d2936

@@ -49,7 +49,7 @@ git config core.hooksPath .githooks
 
 ## Delivery standard (mandatory)
 
-<!-- delivery-standard:begin (v2, shared text: change it in RepoTemplate first, then copy) -->
+<!-- delivery-standard:begin (v3, shared text: change it in RepoTemplate first, then copy) -->
 These are the owner's standing rules. Where another rule in this repository about models, git, plans or
 testing disagrees, these win, unless the bindings table names it as an owner-approved exception.
 
@@ -80,6 +80,9 @@ integrates it and owns the result. Give every subagent a model that fits the dif
 - If a provider or model is unavailable, use the same tier on the other provider and say so.
 - Skills, agents and hooks from llm-utilities are installed for the user. Use them by name; never copy
   them into a repository.
+- **Each project keeps a small library of its own agents and skills**, for recurring work that needs
+  knowledge of that project. The `project-library` skill builds it: define the needs, research, author,
+  review, finalize. Build it once the project has real code, and review it at the end of a run.
 
 ### Finish one item before starting the next
 
@@ -176,5 +179,6 @@ that depends on an attacker the threat model rules out is not a finding.
 | Knowledge graph | `graphify-out/` (git-ignored, built locally with the `graphify` skill) |
 | Model IDs | Claude: `claude-opus-5-6`, `claude-sonnet-5-6`, alias `fable`, cyber `claude-mythos-5-2`. Codex: `gpt-6.1-sol` or `gpt-6.2-sol`, cyber `gpt-6-sol --cyber-access-program daybreak_blue`, `gpt-6.1-terra`, `gpt-6-astra` (untested). Checked 21 DEC 2026: the `opus` and `sonnet` aliases resolve to 5.5, and `gpt-6.2-terra` was refused on this account. Launch through the `codex-interop` skill |
 | Threat model | `docs/THREAT-MODEL.md`. It sets how much security work a plan or review may ask for |
-| Template sync | RepoTemplate `84dce6c` (22 DEC 2026), with the `template-sync` skill |
+| Project library | `docs/PROJECT-LIBRARY.md`: not built yet. The `project-library` skill builds it |
+| Template sync | RepoTemplate `c788023` (23 DEC 2026), with the `template-sync` skill |
 | Owner-approved exceptions | None. The authorship policy above always applies, including to work written by a subagent or a peer model |
