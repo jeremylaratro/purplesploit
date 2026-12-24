@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from purplesploit.core.module import ExternalToolModule
 from purplesploit.registry import (CapabilityRegistry, Runtime, build_registry,
                                     InputValidationError, PreparedCapability,
                                     CapabilitySpec, make_job_result)
@@ -40,9 +41,18 @@ def test_required_fields_missing_without_context_still_rejected(tmp_path):
         prepared.submit({})
 
 
-def test_real_psexec_submit_passes_validation_with_context(tmp_path):
+def test_real_psexec_submit_passes_validation_with_context(tmp_path, monkeypatch):
     """The review's exact repro: impacket/psexec + supplied target+cred + submit({})
-    must clear validation (not 'RHOST: a value is required')."""
+    must clear validation (not 'RHOST: a value is required'). The launch is faked:
+    this must never start an installed psexec against a host."""
+    launched = []
+
+    def fake_execute(self, command, timeout=None, background=False):
+        launched.append(command)
+        return {"success": False, "returncode": 1, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(ExternalToolModule, "check_tool_installed", lambda self: True)
+    monkeypatch.setattr(ExternalToolModule, "execute_command", fake_execute)
     fw = make_framework(tmp_path)
     reg = build_registry(framework=fw)
     if "module/impacket/psexec" not in reg:
@@ -51,11 +61,10 @@ def test_real_psexec_submit_passes_validation_with_context(tmp_path):
         "module/impacket/psexec", make_runtime(framework=fw),
         {"type": "network", "ip": "10.0.0.9", "name": "n"},
         {"username": "svc", "password": "pw", "domain": "lab.local"})
-    # Tool likely absent -> module returns a clean failure, but validation PASSED
-    # (no InputValidationError raised).
     result = prepared.submit({})
     assert result.surface_kind == "module"
-    assert result.status in {"success", "failed", "error"}
+    # Validation passed: the module got as far as launching, with the context values.
+    assert launched == [["impacket-psexec", "lab.local/svc:pw@10.0.0.9"]]
 
 
 # -- MEDIUM-1: input coercion ----------------------------------------------------
