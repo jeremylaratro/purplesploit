@@ -23,17 +23,12 @@ from any other directory tests that code instead. Always start in `python/` and 
 
 ## 2. Do not let a test contact a host
 
-`test_real_psexec_submit_passes_validation_with_context` submits a real module with a fixed private address and made-up
-credentials. If Impacket is on `PATH`, it starts the tool and waits about 35 seconds for the network. Leave it out whenever
-you select `tests/unit/registry`, or anything wider:
+Real modules start whatever tool is on `PATH`. A registry test once ran the installed `psexec.py` against a fixed address
+this way. Before you run a test that submits a real module, check that its launch is faked.
 
-```bash
-"$PY" -B -m pytest -q -p no:cacheprovider tests/unit/registry \
-  --deselect tests/unit/registry/test_review_fixes.py::test_real_psexec_submit_passes_validation_with_context
-```
-
-Say in the report that you left it out. A new test must inject `command_runner` or `aranum_runner` through
-`make_runtime` in `tests/unit/registry/_helpers.py`, or patch `execute_command`. "The tool is probably absent" is not isolation.
+A new test must inject `command_runner` or `aranum_runner` through
+`make_runtime` in `tests/unit/registry/_helpers.py`, or patch `execute_command`
+on `ExternalToolModule`, as `test_real_psexec_submit_passes_validation_with_context` does. "The tool is probably absent" is not isolation.
 
 ## 3. Pick the files
 
